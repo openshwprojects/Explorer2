@@ -1,37 +1,41 @@
 #pragma once
-// Farbfeld.h — suckless Farbfeld 16-bit RGBA (.ff / .farbfeld) Decoder
+// Farbfeld.h — suckless Farbfeld 16-bit Big-Endian RGBA (.ff / .farbfeld) Decoder
 
 namespace Formats {
 
 inline bool DecodeFarbfeld(const uint8_t* data, size_t size, ExtendedImageInfo& outInfo) {
-    if (size < 16 || std::memcmp(data, "farbfeld", 8) != 0) return false;
-    auto rdBE32 = [](const uint8_t* p) -> uint32_t {
-        return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-               (static_cast<uint32_t>(p[2]) << 8)  |  static_cast<uint32_t>(p[3]);
-    };
-    uint32_t w = rdBE32(data + 8);
-    uint32_t h = rdBE32(data + 12);
-    if (w == 0 || h == 0 || w > 8192 || h > 8192) return false;
-    if (16 + static_cast<size_t>(w) * h * 8 > size) return false;
+    if (!data || size < 24 || std::memcmp(data, "farbfeld", 8) != 0) return false;
 
+    const uint32_t w = ByteIO::RdU32BE(data + 8);
+    const uint32_t h = ByteIO::RdU32BE(data + 12);
+    if (w == 0 || h == 0 || w > kMaxRasterDimension || h > kMaxRasterDimension) return false;
+
+    const uint64_t totalPixels64 = static_cast<uint64_t>(w) * h;
+    if (totalPixels64 > 64ULL * 1024ULL * 1024ULL) return false;
+    const uint64_t payloadBytes = totalPixels64 * 8ULL;
+    if (payloadBytes > size - 16u) return false;
+
+    const size_t totalPixels = static_cast<size_t>(totalPixels64);
     outInfo.width = w;
     outInfo.height = h;
+    outInfo.origWidth = w;
+    outInfo.origHeight = h;
     outInfo.channels = 4;
     outInfo.bitsPerChannel = 16;
     outInfo.formatName = L"Farbfeld 16-bit RGBA (.ff)";
-    outInfo.bgraPixels.resize(static_cast<size_t>(w) * h * 4);
+    outInfo.bgraPixels.resize(totalPixels * 4u);
 
     const uint8_t* src = data + 16;
-    for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-        uint8_t r = src[i * 8 + 0];
-        uint8_t g = src[i * 8 + 2];
-        uint8_t b = src[i * 8 + 4];
-        uint8_t a = src[i * 8 + 6];
-        uint8_t* dst = &outInfo.bgraPixels[i * 4];
-        dst[0] = static_cast<uint8_t>((b * a) / 255);
-        dst[1] = static_cast<uint8_t>((g * a) / 255);
-        dst[2] = static_cast<uint8_t>((r * a) / 255);
-        dst[3] = a;
+    for (size_t i = 0; i < totalPixels; ++i) {
+        const uint32_t r16 = ByteIO::RdU16BE(src + i * 8u + 0u);
+        const uint32_t g16 = ByteIO::RdU16BE(src + i * 8u + 2u);
+        const uint32_t b16 = ByteIO::RdU16BE(src + i * 8u + 4u);
+        const uint32_t a16 = ByteIO::RdU16BE(src + i * 8u + 6u);
+        const uint8_t r = static_cast<uint8_t>((r16 + 128u) / 257u);
+        const uint8_t g = static_cast<uint8_t>((g16 + 128u) / 257u);
+        const uint8_t b = static_cast<uint8_t>((b16 + 128u) / 257u);
+        const uint8_t a = static_cast<uint8_t>((a16 + 128u) / 257u);
+        WritePremulBGRA(&outInfo.bgraPixels[i * 4u], r, g, b, a);
     }
     outInfo.valid = true;
     return true;

@@ -56,14 +56,25 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\FormatTestsDocsSystem.cpp ^
     src\FormatTests3DCadSci.cpp ^
     src\FormatTests3DGameConsole.cpp ^
+    src\FormatTests3DRiggedMesh.cpp ^
+    src\FormatTests3DTilesCfd.cpp ^
     src\FormatTestsImagesStudioRaw.cpp ^
     src\FormatTestsImagesGpuGame.cpp ^
+    src\FormatTestsImagesRasterHdr.cpp ^
+    src\FormatTestsImagesHomeCompMobile.cpp ^
     src\FormatTestsEdaVlsiFpga.cpp ^
     src\FormatTestsEdaWaveformsBus.cpp ^
+    src\FormatTestsEdaKiCadPld.cpp ^
+    src\FormatTestsEdaPldRfVlsi.cpp ^
     src\FormatTestsDocsAnalyticsForensics.cpp ^
     src\FormatTestsDocsGameLoc.cpp ^
+    src\FormatTestsDocsSubPcapTracker.cpp ^
+    src\FormatTestsDocsAndroidAudioSys.cpp ^
     src\FormatTestsArchivesSystemPak.cpp ^
+    src\FormatTestsArchivesRetroEngine.cpp ^
+    src\FormatTestsArchivesPkgMiddleware.cpp ^
     src\Mesh3DReadersEngineeringGame.cpp ^
+    src\Mesh3DReadersTilesCfd.cpp ^
     src\Mesh3DReadersVoxelSci.cpp ^
     src\Mesh3DReadersSkeletalScene.cpp ^
     src\Mesh3DReadersConsoleGame.cpp ^
@@ -71,13 +82,17 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\EdaReadersFpgaBoard.cpp ^
     src\EdaReadersSiliconDiag.cpp ^
     src\EdaReadersCircuitBench.cpp ^
+    src\EdaReadersPldRfVlsi.cpp ^
     src\ImageReadersWorkstationRetro.cpp ^
+    src\ImageReadersHomeCompMobile.cpp ^
     src\ImageReadersConsoleRetro.cpp ^
     src\ImageReadersGameTextures.cpp ^
     src\DocReadersAnalyticsForensics.cpp ^
+    src\DocReadersAndroidAudioSys.cpp ^
     src\DocReadersCatalogRpg.cpp ^
     src\DocReadersGameWorldLoc.cpp ^
     src\ArchiveReadersSystemRetro.cpp ^
+    src\ArchiveReadersPkgMiddleware.cpp ^
     src\ArchiveReadersClassicPak.cpp ^
     src\ArchiveReadersEnginePak.cpp ^
     src\ArchiveReadersStrategyFpsPak.cpp ^

@@ -176,6 +176,10 @@ bool InspectMeshFile(const std::wstring& fullPath, LoadedMesh3D& outMesh) {
     return outMesh.loadedOk;
 }
 
+bool ParseEmbeddedGlbSlice(const uint8_t* data, size_t size, LoadedMesh3D& outMesh) {
+    return Formats::ParseGltfOrGlbMesh(data, size, L"", L".glb", outMesh);
+}
+
 using Formats::MeshBuild3D::FinalizeMeshBoundsAndNormals;
 
 namespace {

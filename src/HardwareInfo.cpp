@@ -317,6 +317,27 @@ bool AtaSmartRead(HANDLE h, int driveNo, uint8_t feature, uint8_t* out512) {
     return true;
 }
 
+#ifdef _WIN32
+// SMART of an ATA drive for a process without administrator rights. IOCTL_STORAGE_PREDICT_FAILURE needs no access
+// rights on the handle, and for an ATA drive the disk driver answers it with the drive's own verdict (SMART RETURN
+// STATUS) and the 512-byte attribute table (SMART READ DATA) - the table SMART_RCV_DRIVE_DATA gives an elevated
+// process, only without the thresholds. Both commands only read. verdict: 0 passed, 1 failing.
+bool QueryAtaSmartWithoutAdmin(int index, uint8_t* attr512, int& verdict) {
+    HANDLE h = OpenPhysicalDrive(index, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PREDICT_FAILURE spf = {};
+    DWORD ret = 0;
+    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_PREDICT_FAILURE, nullptr, 0, &spf, sizeof(spf), &ret, nullptr);
+    CloseHandle(h);
+    // A driver that predicts failures some other way (SCSI sense data, a USB bridge) fills the 512 bytes with
+    // something else, or leaves them empty
+    if (!ok || ret < sizeof(spf) || !AtaSmart::LooksLikeAttributeTable(spf.VendorSpecific)) return false;
+    std::memcpy(attr512, spf.VendorSpecific, 512);
+    verdict = spf.PredictFailure ? 1 : 0;
+    return true;
+}
+#endif
+
 const wchar_t* AtaAttrName(int id) {
     switch (id) {
     case 1:   return L"Raw Read Error Rate";
@@ -711,6 +732,53 @@ void ApplySmartctl(HwPhysicalDisk& pd, const LinuxStorage::SmartctlReport& r) {
 }
 
 } // namespace LinuxSmart
+
+namespace AtaSmart {
+
+bool LooksLikeAttributeTable(const uint8_t* attr512) {
+    for (int i = 0; i < 30; ++i) {
+        const int id = attr512[2 + i * 12];
+        if (id == 9 || id == 12) return true;
+    }
+    return false;
+}
+
+void ApplyTable(HwPhysicalDisk& pd, const uint8_t* attr512, const uint8_t* thr512, int verdict) {
+    static const uint8_t kNoThresholds[512] = {};
+    pd.smartState = HwSmartState::Ok;
+    ParseAtaAttributes(attr512, thr512 ? thr512 : kNoThresholds, pd.smartAttrs);
+    if (!thr512) {
+        for (auto& a : pd.smartAttrs) a.threshold = -1;     // shown as "-"; no status is judged from it
+    }
+    if (verdict >= 0) {
+        // What the drive itself says about its attributes against its thresholds
+        HwSmartAttr row;
+        row.name = L"SMART Overall Health";
+        row.rawText = verdict ? L"FAILING" : L"PASSED";
+        row.status = verdict ? 2 : 0;
+        pd.smartAttrs.insert(pd.smartAttrs.begin(), std::move(row));
+    }
+
+    if (auto a = FindAttr(pd.smartAttrs, 9))   pd.powerOnHours = static_cast<int64_t>(a->raw & 0xFFFFFFFFull);
+    if (auto a = FindAttr(pd.smartAttrs, 12))  pd.powerCycles  = static_cast<int64_t>(a->raw & 0xFFFFFFFFull);
+    if (auto a = FindAttr(pd.smartAttrs, 241)) pd.bytesWritten = static_cast<int64_t>((a->raw & 0xFFFFFFFFFFFFull) * 512ull);
+    if (auto a = FindAttr(pd.smartAttrs, 242)) pd.bytesRead    = static_cast<int64_t>((a->raw & 0xFFFFFFFFFFFFull) * 512ull);
+    for (int id : { 177, 231, 233 }) {
+        if (auto a = FindAttr(pd.smartAttrs, id)) {
+            pd.lifeRemainingPct = std::clamp(a->current, 0, 100);
+            break;
+        }
+    }
+    if (pd.tempC < 0) {
+        const HwSmartAttr* ta = FindAttr(pd.smartAttrs, 194);
+        if (!ta) ta = FindAttr(pd.smartAttrs, 190);
+        const int t = ta ? static_cast<int>(ta->raw & 0xFF) : 0;
+        if (t > 0) SmartSetTemperature(pd, t);
+    }
+    SmartHealthFromRows(pd);
+}
+
+} // namespace AtaSmart
 
 namespace {
 
@@ -2251,48 +2319,37 @@ void HardwareInspector::RefreshDiskSmartOnVector(std::vector<HwPhysicalDisk>& di
             add(nm.c_str(), tempText(static_cast<int>(k) - 273), -1, k);
         }
     } else if (pd->busType == L"SATA" || pd->busType == L"Storage") {
-        HANDLE h = OpenPhysicalDrive(physIndex, GENERIC_READ | GENERIC_WRITE);
-        if (h == INVALID_HANDLE_VALUE) {
-            pd->smartState = (GetLastError() == ERROR_ACCESS_DENIED) ? HwSmartState::NeedsAdmin : HwSmartState::Unsupported;
-            return;
-        }
         // Only read. A "SMART ENABLE OPERATIONS" command used to go to every SATA drive first, each time the tab opened
         // and every hour from the recorder: it changes a setting of the drive, which looking at it never should. A
         // drive with SMART switched off now shows as unsupported.
         uint8_t attrBuf[512] = {};
         uint8_t thrBuf[512] = {};
-        bool okA = AtaSmartRead(h, physIndex, 0xD0, attrBuf);
-        bool okT = okA && AtaSmartRead(h, physIndex, 0xD1, thrBuf);
-        CloseHandle(h);
-        if (!okA) {
-            pd->smartState = HwSmartState::Unsupported;
-            return;
+        bool okA = false, okT = false;
+        DWORD openError = 0;
+        // Elevated: the legacy SMART commands, which also give the thresholds
+        HANDLE h = OpenPhysicalDrive(physIndex, GENERIC_READ | GENERIC_WRITE);
+        if (h != INVALID_HANDLE_VALUE) {
+            okA = AtaSmartRead(h, physIndex, 0xD0, attrBuf);
+            okT = okA && AtaSmartRead(h, physIndex, 0xD1, thrBuf);
+            CloseHandle(h);
+        } else {
+            openError = GetLastError();
         }
-        if (!okT) std::memset(thrBuf, 0, sizeof(thrBuf));
-
-        pd->smartState = HwSmartState::Ok;
-        ParseAtaAttributes(attrBuf, thrBuf, pd->smartAttrs);
-
-        if (auto a = FindAttr(pd->smartAttrs, 9))  pd->powerOnHours = static_cast<int64_t>(a->raw & 0xFFFFFFFFull);
-        if (auto a = FindAttr(pd->smartAttrs, 12)) pd->powerCycles  = static_cast<int64_t>(a->raw & 0xFFFFFFFFull);
-        if (auto a = FindAttr(pd->smartAttrs, 241)) pd->bytesWritten = static_cast<int64_t>((a->raw & 0xFFFFFFFFFFFFull) * 512ull);
-        if (auto a = FindAttr(pd->smartAttrs, 242)) pd->bytesRead    = static_cast<int64_t>((a->raw & 0xFFFFFFFFFFFFull) * 512ull);
-        for (int id : { 177, 231, 233 }) {
-            if (auto a = FindAttr(pd->smartAttrs, id)) {
-                pd->lifeRemainingPct = std::clamp(a->current, 0, 100);
-                break;
+        if (okA) {
+            AtaSmart::ApplyTable(*pd, attrBuf, okT ? thrBuf : nullptr, -1);
+        } else {
+            // Not elevated (or the legacy commands failed): the disk driver's failure prediction gives the same table
+            // without the thresholds, and the drive's own verdict. So a window that is not elevated shows SMART as
+            // well - and keeps drag and drop with the other programs, which Windows blocks for an elevated one.
+            int verdict = -1;
+#ifdef _WIN32
+            okA = QueryAtaSmartWithoutAdmin(physIndex, attrBuf, verdict);
+#endif
+            if (!okA) {
+                pd->smartState = (openError == ERROR_ACCESS_DENIED) ? HwSmartState::NeedsAdmin : HwSmartState::Unsupported;
+                return;
             }
-        }
-        if (pd->tempC < 0) {
-            const HwSmartAttr* ta = FindAttr(pd->smartAttrs, 194);
-            if (!ta) ta = FindAttr(pd->smartAttrs, 190);
-            if (ta) {
-                int t = static_cast<int>(ta->raw & 0xFF);
-                if (t > 0 && t < 150) {
-                    pd->tempC = t;
-                    pd->tempPeakC = std::max(pd->tempPeakC, t);
-                }
-            }
+            AtaSmart::ApplyTable(*pd, attrBuf, nullptr, verdict);
         }
     } else {
         pd->smartState = HwSmartState::Unsupported;
@@ -2326,27 +2383,38 @@ void HardwareInspector::UpdateDiskTemperatures() {
         HANDLE h = OpenPhysicalDrive(pd.index, 0);
         int t = -1, w = -1, c = -1;
         bool ok = false;
+        bool spunDown = false;
         if (h != INVALID_HANDLE_VALUE) {
             ok = QueryStorageTemperature(h, t, w, c);
+            // A hard disk in standby would spin up again for a SMART command: its temperature waits until it runs
+            BOOL on = TRUE;
+            spunDown = !ok && !pd.isNvme && GetDevicePowerState(h, &on) && !on;
             CloseHandle(h);
         }
-        if (!ok && !pd.isNvme && pd.smartState == HwSmartState::Ok && IsProcessElevated()) {
-            // Elevated: fall back to the SMART temperature attribute of SATA drives
-            HANDLE rw = OpenPhysicalDrive(pd.index, GENERIC_READ | GENERIC_WRITE);
-            if (rw != INVALID_HANDLE_VALUE) {
-                uint8_t attrBuf[512] = {};
-                if (AtaSmartRead(rw, pd.index, 0xD0, attrBuf)) {
-                    uint8_t thrBuf[512] = {};
-                    std::vector<HwSmartAttr> tmp;
-                    ParseAtaAttributes(attrBuf, thrBuf, tmp);
-                    const HwSmartAttr* ta = FindAttr(tmp, 194);
-                    if (!ta) ta = FindAttr(tmp, 190);
-                    if (ta) {
-                        int v = static_cast<int>(ta->raw & 0xFF);
-                        if (v > 0 && v < 150) { t = v; ok = true; }
-                    }
+        if (!ok && !spunDown && !pd.isNvme && pd.smartState == HwSmartState::Ok) {
+            // SATA drives whose driver reports no temperature: the SMART temperature attribute - through the legacy
+            // SMART command when elevated, otherwise through the disk driver's failure prediction (no rights needed)
+            uint8_t attrBuf[512] = {};
+            bool haveTable = false;
+            if (IsProcessElevated()) {
+                HANDLE rw = OpenPhysicalDrive(pd.index, GENERIC_READ | GENERIC_WRITE);
+                if (rw != INVALID_HANDLE_VALUE) {
+                    haveTable = AtaSmartRead(rw, pd.index, 0xD0, attrBuf);
+                    CloseHandle(rw);
                 }
-                CloseHandle(rw);
+            }
+            int verdict = -1;
+            if (!haveTable) haveTable = QueryAtaSmartWithoutAdmin(pd.index, attrBuf, verdict);
+            if (haveTable) {
+                uint8_t thrBuf[512] = {};
+                std::vector<HwSmartAttr> tmp;
+                ParseAtaAttributes(attrBuf, thrBuf, tmp);
+                const HwSmartAttr* ta = FindAttr(tmp, 194);
+                if (!ta) ta = FindAttr(tmp, 190);
+                if (ta) {
+                    int v = static_cast<int>(ta->raw & 0xFF);
+                    if (v > 0 && v < 150) { t = v; ok = true; }
+                }
             }
         }
         if (!ok) continue;

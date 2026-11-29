@@ -1011,6 +1011,93 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
                   L"Stage15.3D.StepUpgrade.SampleCompressedDomeSTPZ",
                   L"verts=" + std::to_wstring(mStpz.rawVertexCount) + L" maxY=" + std::to_wstring(mStpz.bboxMax.y));
 
+        // A torus face bounded to a quarter bend (u 0..90 degrees, the whole tube), like the bent wire pins of KiCad's
+        // DIP socket models. It used to come out as the whole torus ring. One tube circle is wrapped in a
+        // SURFACE_CURVE, which the edge sampler has to look through.
+        const char* stepTorusBend =
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n#3=DIRECTION('',(1.,0.,0.));\n"
+            "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5=TOROIDAL_SURFACE('',#4,2.,0.5);\n"
+            "#10=CARTESIAN_POINT('',(2.,0.,0.5));\n#11=CARTESIAN_POINT('',(0.,2.,0.5));\n"
+            "#12=VERTEX_POINT('',#10);\n#13=VERTEX_POINT('',#11);\n"
+            "#20=CARTESIAN_POINT('',(0.,0.,0.5));\n#21=AXIS2_PLACEMENT_3D('',#20,#2,#3);\n#22=CIRCLE('',#21,2.);\n"
+            "#23=EDGE_CURVE('',#12,#13,#22,.T.);\n"
+            "#30=CARTESIAN_POINT('',(0.,2.,0.));\n#33=AXIS2_PLACEMENT_3D('',#30,#3,#2);\n#34=CIRCLE('',#33,0.5);\n"
+            "#35=SURFACE_CURVE('',#34,(),.CURVE_3D.);\n#36=EDGE_CURVE('',#13,#13,#35,.T.);\n"
+            "#40=CARTESIAN_POINT('',(2.,0.,0.));\n#41=DIRECTION('',(0.,1.,0.));\n#42=AXIS2_PLACEMENT_3D('',#40,#41,#2);\n"
+            "#43=CIRCLE('',#42,0.5);\n#44=EDGE_CURVE('',#12,#12,#43,.T.);\n"
+            "#50=ORIENTED_EDGE('',*,*,#23,.T.);\n#51=ORIENTED_EDGE('',*,*,#36,.T.);\n"
+            "#52=ORIENTED_EDGE('',*,*,#23,.F.);\n#53=ORIENTED_EDGE('',*,*,#44,.T.);\n"
+            "#54=EDGE_LOOP('',(#50,#51,#52,#53));\n#55=FACE_OUTER_BOUND('',#54,.T.);\n"
+            "#56=ADVANCED_FACE('',(#55),#5,.T.);\n#57=OPEN_SHELL('',(#56));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n";
+        LoadedMesh3D mBend;
+        bool okBend = Model3DViewer::InspectMeshFile(writeText(L"torus_bend.step", stepTorusBend), mBend);
+        // Mesh coordinates are (x, z, -y) of the STEP ones. The bend spans x 0..2.5 and y 0..2.5; the whole ring
+        // would reach x = -2.5. A point of the outer equator at 45 degrees shows the surface itself was sampled
+        // (a flat fill of the edges would have no point there).
+        bool bendInner = false;
+        if (okBend && mBend.loadedOk) {
+            const float span = std::max({ mBend.bboxSize.x, mBend.bboxSize.y, mBend.bboxSize.z, 1e-5f });
+            for (const auto& v : mBend.vertices) {
+                const float x = v.x * span * 0.5f + (mBend.bboxMin.x + mBend.bboxMax.x) * 0.5f;
+                const float y = v.y * span * 0.5f + (mBend.bboxMin.y + mBend.bboxMax.y) * 0.5f;
+                const float z = v.z * span * 0.5f + (mBend.bboxMin.z + mBend.bboxMax.z) * 0.5f;
+                if (std::fabs(x - 1.7678f) < 0.02f && std::fabs(y) < 0.02f && std::fabs(z + 1.7678f) < 0.02f) bendInner = true;
+            }
+        }
+        tc.Record(okBend && mBend.loadedOk && bendInner && mBend.bboxMin.x > -0.01f && std::fabs(mBend.bboxMax.x - 2.5f) < 0.01f &&
+                  std::fabs(mBend.bboxMin.z + 2.5f) < 0.01f && mBend.bboxMax.z < 0.01f && std::fabs(mBend.bboxSize.y - 1.0f) < 0.01f,
+                  L"Stage15.3D.StepUpgrade.TrimmedTorusBend",
+                  L"tris=" + std::to_wstring(mBend.rawTriangleCount) + L" minX=" + std::to_wstring(mBend.bboxMin.x) +
+                  L" maxX=" + std::to_wstring(mBend.bboxMax.x) + L" inner=" + std::to_wstring(bendInner ? 1 : 0));
+
+        // A square whose bottom edge uses x 0..5 of a B-spline running from x = -4 to 10 (KiCad's DIP package pins
+        // have such edges). Sampling the whole curve drew the edge far past its vertices.
+        const char* stepPartSpline =
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=CARTESIAN_POINT('',(5.,0.,0.));\n"
+            "#3=CARTESIAN_POINT('',(5.,5.,0.));\n#4=CARTESIAN_POINT('',(0.,5.,0.));\n"
+            "#5=CARTESIAN_POINT('',(-4.,0.,0.));\n#6=CARTESIAN_POINT('',(3.,0.,0.));\n#7=CARTESIAN_POINT('',(10.,0.,0.));\n"
+            "#11=VERTEX_POINT('',#1);\n#12=VERTEX_POINT('',#2);\n#13=VERTEX_POINT('',#3);\n#14=VERTEX_POINT('',#4);\n"
+            "#20=B_SPLINE_CURVE_WITH_KNOTS('',2,(#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);\n"
+            "#21=DIRECTION('',(0.,1.,0.));\n#22=VECTOR('',#21,1.);\n#23=LINE('',#1,#22);\n"
+            "#30=EDGE_CURVE('',#11,#12,#20,.T.);\n#31=EDGE_CURVE('',#12,#13,#23,.T.);\n"
+            "#32=EDGE_CURVE('',#13,#14,#23,.T.);\n#33=EDGE_CURVE('',#14,#11,#23,.T.);\n"
+            "#40=ORIENTED_EDGE('',*,*,#30,.T.);\n#41=ORIENTED_EDGE('',*,*,#31,.T.);\n"
+            "#42=ORIENTED_EDGE('',*,*,#32,.T.);\n#43=ORIENTED_EDGE('',*,*,#33,.T.);\n"
+            "#44=EDGE_LOOP('',(#40,#41,#42,#43));\n#45=FACE_OUTER_BOUND('',#44,.T.);\n"
+            "#46=DIRECTION('',(0.,0.,1.));\n#47=DIRECTION('',(1.,0.,0.));\n#48=AXIS2_PLACEMENT_3D('',#1,#46,#47);\n"
+            "#49=PLANE('',#48);\n#50=ADVANCED_FACE('',(#45),#49,.T.);\n#51=OPEN_SHELL('',(#50));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n";
+        LoadedMesh3D mPart;
+        bool okPart = Model3DViewer::InspectMeshFile(writeText(L"part_spline.step", stepPartSpline), mPart);
+        tc.Record(okPart && mPart.loadedOk && mPart.bboxMin.x > -0.01f && std::fabs(mPart.bboxMax.x - 5.0f) < 0.01f,
+                  L"Stage15.3D.StepUpgrade.EdgeOnPartOfBSpline",
+                  L"minX=" + std::to_wstring(mPart.bboxMin.x) + L" maxX=" + std::to_wstring(mPart.bboxMax.x));
+
+        // A flat face between a line at x = cosh(1) and the hyperbola x = cosh(t), y = sinh(t), t -1..1 (hex nuts'
+        // chamfers end in HYPERBOLA edges). Drawn as a straight chord, the edge left no face at all; sampled, the
+        // face reaches the hyperbola's vertex at x = 1.
+        const char* stepHyperbola =
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n#3=DIRECTION('',(1.,0.,0.));\n"
+            "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5=PLANE('',#4);\n#6=HYPERBOLA('',#4,1.,1.);\n"
+            "#10=CARTESIAN_POINT('',(1.5430806,-1.1752012,0.));\n#11=CARTESIAN_POINT('',(1.5430806,1.1752012,0.));\n"
+            "#12=VERTEX_POINT('',#10);\n#13=VERTEX_POINT('',#11);\n"
+            "#20=DIRECTION('',(0.,1.,0.));\n#21=VECTOR('',#20,1.);\n#22=LINE('',#10,#21);\n"
+            "#30=EDGE_CURVE('',#12,#13,#6,.T.);\n#31=EDGE_CURVE('',#13,#12,#22,.T.);\n"
+            "#40=ORIENTED_EDGE('',*,*,#31,.F.);\n#41=ORIENTED_EDGE('',*,*,#30,.F.);\n"
+            "#42=EDGE_LOOP('',(#40,#41));\n#43=FACE_OUTER_BOUND('',#42,.T.);\n"
+            "#44=ADVANCED_FACE('',(#43),#5,.T.);\n#45=OPEN_SHELL('',(#44));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n";
+        LoadedMesh3D mHyp;
+        bool okHyp = Model3DViewer::InspectMeshFile(writeText(L"hyperbola_edge.step", stepHyperbola), mHyp);
+        tc.Record(okHyp && mHyp.loadedOk && std::fabs(mHyp.bboxMin.x - 1.0f) < 0.01f && std::fabs(mHyp.bboxMax.x - 1.5431f) < 0.01f,
+                  L"Stage15.3D.StepUpgrade.HyperbolaEdge",
+                  L"ok=" + std::to_wstring(okHyp && mHyp.loadedOk ? 1 : 0) + L" minX=" + std::to_wstring(mHyp.bboxMin.x) +
+                  L" maxX=" + std::to_wstring(mHyp.bboxMax.x));
+
         assertMeshRejected(L"Stage15.3D.StepUpgrade.RejectCorruptSTPZ",
             writeText(L"bad.stpz", "\x1F\x8B\x08\x00not_valid_gzip_stream"));
         assertMeshRejected(L"Stage15.3D.StepUpgrade.RejectEmptySTEP",

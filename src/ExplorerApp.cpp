@@ -116,6 +116,23 @@ static std::wstring DescribePaths(const std::vector<std::wstring>& paths) {
     return s + L"  in  " + PathUtils::GetParentPath(paths[0]);
 }
 
+static bool IsLockOrPermissionWin32Error(DWORD err, bool includeAccessAndDir = true) {
+    if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION   ||
+        err == ERROR_USER_MAPPED_FILE  || err == ERROR_CURRENT_DIRECTORY ||
+        err == ERROR_BUSY              || err == ERROR_OPEN_FILES        ||
+        err == ERROR_CANT_ACCESS_FILE)
+    {
+        return true;
+    }
+    if (includeAccessAndDir &&
+        (err == ERROR_ACCESS_DENIED || err == ERROR_DIR_NOT_EMPTY ||
+         err == ERROR_WRITE_PROTECT || err == ERROR_CANNOT_MAKE))
+    {
+        return true;
+    }
+    return false;
+}
+
 // Properties of a file or folder. Windows opens its own Properties sheet; Linux has none to open, so the item's
 // facts from stat() are listed in a message box: type, size, permissions, owner and times.
 static void ShowItemProperties(HWND hwnd, const std::wstring& path, Lang lang) {
@@ -1327,8 +1344,7 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         // open the Lock Inspector so the user can surgically unlock handles or close the process and retry in 1 click!
         if (!r->ok && !r->oldPath.empty() &&
             !IsVirtualFolder(r->oldPath) && !FtpClient::IsFtpPath(r->oldPath) && !RepoBrowser::IsRepoUrl(r->oldPath) &&
-            (r->error == ERROR_SHARING_VIOLATION || r->error == ERROR_LOCK_VIOLATION ||
-             r->error == ERROR_ACCESS_DENIED     || r->error == ERROR_DIR_NOT_EMPTY))
+            IsLockOrPermissionWin32Error(r->error, /*includeAccessAndDir=*/true))
         {
             const std::wstring oldPathCopy = r->oldPath;
             const std::wstring oldNameCopy = r->oldName;
@@ -1513,9 +1529,8 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 AppLog::Warn(L"Transfer", L"Job #" + std::to_wstring(ev.jobId) + L" finished with " +
                              std::to_wstring(ev.errorCount) + L" error(s) -> " + ev.targetDir);
                 for (const auto& fe : ev.firstErrors) {
-                    const bool isLockErr = (fe.win32Error == ERROR_SHARING_VIOLATION || fe.win32Error == ERROR_LOCK_VIOLATION ||
-                                            (ev.op == TransferOp::Move &&
-                                             (fe.win32Error == ERROR_ACCESS_DENIED || fe.win32Error == ERROR_DIR_NOT_EMPTY)));
+                    const bool isLockErr = IsLockOrPermissionWin32Error(
+                        fe.win32Error, /*includeAccessAndDir=*/ev.op == TransferOp::Move);
                     if (isLockErr && !fe.srcPath.empty() &&
                         !IsVirtualFolder(fe.srcPath) && !FtpClient::IsFtpPath(fe.srcPath) && !RepoBrowser::IsRepoUrl(fe.srcPath))
                     {
@@ -7577,6 +7592,8 @@ void ExplorerApp::DeleteSelectedItems(bool permanent) {
         KillTimer(m_hwnd, ID_TIMER_MEDIA);
 
         std::unordered_set<std::wstring> purgedKeys;
+        std::vector<std::wstring> failedBinPaths;
+        std::vector<TransferFileError> failedBinErrors;
         std::wstring failMsg;
         for (const auto& e : targets) {
             DWORD err = 0;
@@ -7584,8 +7601,14 @@ void ExplorerApp::DeleteSelectedItems(bool permanent) {
             if (FileEngine::DeleteRecycleBinItemPermanently(e.fullPath, &err)) {
                 purgedKeys.insert(e.normKey);
                 AppLog::Ok(L"RecycleBin", L"Purged permanently: " + e.name);
-            } else if (failMsg.size() < 600) {
-                failMsg += e.name + L"  (" + SystemErrorText(err) + L")\n";
+            } else {
+                failedBinPaths.push_back(e.fullPath);
+                if (failedBinErrors.size() < 8) {
+                    failedBinErrors.push_back({ e.fullPath, L"", err, SystemErrorText(err), 0 });
+                }
+                if (failMsg.size() < 600) {
+                    failMsg += e.name + L"  (" + SystemErrorText(err) + L")\n";
+                }
             }
         }
         if (!purgedKeys.empty()) {
@@ -7606,7 +7629,28 @@ void ExplorerApp::DeleteSelectedItems(bool permanent) {
             EnsureWorkAnimTimerState();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
-        if (!failMsg.empty()) {
+        if (!failedBinPaths.empty()) {
+            LockDialogCallbacks cb;
+            cb.isDeleteFailureMode = true;
+            cb.failureOp = LockFailureOpKind::Delete;
+            cb.failedDeleteCount = failedBinPaths.size();
+            cb.deleteErrors = failedBinErrors;
+            cb.retryDeleteJob = [this, failedBinPaths]() {
+                for (const auto& fp : failedBinPaths) {
+                    DWORD dummy = 0;
+                    FileEngine::DeleteRecycleBinItemPermanently(fp, &dummy);
+                }
+                RefreshCurrentFolder();
+            };
+            cb.onAdminDeleteSucceeded = [this, pl]() {
+                m_statusToast = pl ? L"\x2713 Usunięto z uprawnieniami Administratora"
+                                   : L"\x2713 Deleted with Administrator privileges";
+                m_statusToastExpireTick = GetTickCount64() + 3500;
+                RefreshCurrentFolder();
+            };
+            FileLockInspector::ShowFileLockInspectorDialog(
+                m_hwnd, m_hInstance, m_editFont, m_lang, failedBinPaths, cb);
+        } else if (!failMsg.empty()) {
             MessageBoxW(m_hwnd, failMsg.c_str(), s.dlgConfirmDeleteTitle, MB_OK | MB_ICONWARNING);
         }
         return;
@@ -7823,34 +7867,50 @@ void ExplorerApp::ShowDeleteFailures(const TransferCompletionEvent& ev) {
                           : (std::to_wstring(ev.errorCount) + L" item(s) could not be deleted:\n\n");
     bool sawLockOrAccess = false;
     std::vector<std::wstring> failedLocalPaths;
+    std::unordered_set<std::wstring> seenLocalKeys;
+    auto pushUniqueLocal = [&](const std::wstring& p) {
+        if (p.empty() || IsVirtualFolder(p) || FtpClient::IsFtpPath(p) || RepoBrowser::IsRepoUrl(p)) return;
+        if (seenLocalKeys.insert(PathUtils::NormalizePathKey(p)).second) {
+            failedLocalPaths.push_back(p);
+        }
+    };
+
     size_t shown = 0;
     for (const auto& e : ev.firstErrors) {
         if (ev.recycle && e.win32Error == ERROR_NOT_SUPPORTED && !ev.notRecyclablePaths.empty()) continue;
-        if (!e.srcPath.empty() && !IsVirtualFolder(e.srcPath) &&
-            !FtpClient::IsFtpPath(e.srcPath) && !RepoBrowser::IsRepoUrl(e.srcPath)) {
-            failedLocalPaths.push_back(e.srcPath);
-        }
+        pushUniqueLocal(e.srcPath);
         if (shown < 6) {
             msg += e.srcPath + L"\n    \x2192 " + e.message + L"\n";
         }
         ++shown;
-        if (e.win32Error == ERROR_SHARING_VIOLATION || e.win32Error == ERROR_ACCESS_DENIED ||
-            e.win32Error == ERROR_LOCK_VIOLATION    || e.win32Error == ERROR_DIR_NOT_EMPTY) {
+        if (IsLockOrPermissionWin32Error(e.win32Error, /*includeAccessAndDir=*/true)) {
             sawLockOrAccess = true;
         }
     }
     if (shown == 0) return;
 
-    if (sawLockOrAccess && !failedLocalPaths.empty()) {
-        // Include original top-level requested delete folders/files so CWD/handle locks on parent folders are caught too
-        for (const auto& sp : ev.sources) {
-            if (!sp.empty() && !IsVirtualFolder(sp) && !FtpClient::IsFtpPath(sp) && !RepoBrowser::IsRepoUrl(sp)) {
-                failedLocalPaths.push_back(sp);
+    // Include original top-level requested delete folders/files so CWD/handle locks on parent folders are caught too
+    for (const auto& sp : ev.sources) {
+        pushUniqueLocal(sp);
+    }
+
+    // Open the interactive Unlocker & Lock Inspector whenever a local delete failed due to a lock/permission block
+    // OR whenever any failed local item still exists on disk (allowing 1-click handle unlock, process close/kill,
+    // Admin UAC delete, reboot delete, or instant retry without hunting for the [Transfers] tab).
+    bool anyLocalStillPresent = sawLockOrAccess;
+    if (!anyLocalStillPresent) {
+        for (const auto& fp : failedLocalPaths) {
+            if (GetFileAttributesW(PathUtils::ToExtendedWinPath(fp).c_str()) != INVALID_FILE_ATTRIBUTES) {
+                anyLocalStillPresent = true;
+                break;
             }
         }
+    }
 
+    if (anyLocalStillPresent && !failedLocalPaths.empty()) {
         LockDialogCallbacks cb;
         cb.isDeleteFailureMode = true;
+        cb.failureOp = LockFailureOpKind::Delete;
         cb.failedDeleteCount = ev.errorCount;
         cb.deleteErrors = ev.firstErrors;
         cb.querySelfHold = [this]() -> SelfHoldInfo {
@@ -7884,6 +7944,7 @@ void ExplorerApp::ShowDeleteFailures(const TransferCompletionEvent& ev) {
         const int jobId = ev.jobId;
         cb.retryDeleteJob = [this, jobId]() {
             m_transfers.RetryFailedInJob(jobId);
+            UpdateTaskbarProgress();
             EnsureWorkAnimTimerState();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         };
@@ -8144,7 +8205,26 @@ void ExplorerApp::ConfirmAndDeleteRowItem(int itemIndex, bool permanent) {
 
         DWORD err = 0;
         if (!FileEngine::DeleteRecycleBinItemPermanently(itemCopy.fullPath, &err)) {
-            MessageBoxW(m_hwnd, SystemErrorText(err).c_str(), s.dlgConfirmDeleteTitle, MB_OK | MB_ICONWARNING);
+            const bool pl = (m_lang == Lang::PL);
+            const std::wstring binItemPath = itemCopy.fullPath;
+            LockDialogCallbacks cb;
+            cb.isDeleteFailureMode = true;
+            cb.failureOp = LockFailureOpKind::Delete;
+            cb.failedDeleteCount = 1u;
+            cb.deleteErrors = { { binItemPath, L"", err, SystemErrorText(err), 0 } };
+            cb.retryDeleteJob = [this, binItemPath]() {
+                DWORD dummy = 0;
+                FileEngine::DeleteRecycleBinItemPermanently(binItemPath, &dummy);
+                RefreshCurrentFolder();
+            };
+            cb.onAdminDeleteSucceeded = [this, pl]() {
+                m_statusToast = pl ? L"\x2713 Usunięto z uprawnieniami Administratora"
+                                   : L"\x2713 Deleted with Administrator privileges";
+                m_statusToastExpireTick = GetTickCount64() + 3500;
+                RefreshCurrentFolder();
+            };
+            FileLockInspector::ShowFileLockInspectorDialog(
+                m_hwnd, m_hInstance, m_editFont, m_lang, { binItemPath }, cb);
             return;
         }
 

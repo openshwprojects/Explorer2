@@ -50,7 +50,7 @@ inline void RenderSpiceWaveformsToBoard(
     }
 
     wchar_t xAxisLbl[160] = {};
-    swprintf_s(xAxisLbl, L"%hs: %.4g .. %.4g (%zu pts)",
+    swprintf_s(xAxisLbl, L"%.48hs: %.4g .. %.4g (%zu pts)",
                xVar.name.empty() ? (isAcFreqLog ? "frequency" : "time") : xVar.name.c_str(),
                xVar.values.front(), xVar.values.back(), nPts);
     out.labels.push_back({ kX0, totalH + 1.6f, 1.15f, EdaLayerId::TopSilk, xAxisLbl });
@@ -125,9 +125,9 @@ inline void RenderSpiceWaveformsToBoard(
                 : (ContainsTextCI(ch.unit, "current") ? " A" : " V");
         wchar_t chLbl[192] = {};
         if (!ch.unit.empty() && unitSuf[0] == '\0') {
-            swprintf_s(chLbl, L"%hs [%.3g..%.3g %hs]", ch.name.c_str(), vMin, vMax, ch.unit.c_str());
+            swprintf_s(chLbl, L"%.64hs [%.3g..%.3g %.16hs]", ch.name.c_str(), vMin, vMax, ch.unit.c_str());
         } else {
-            swprintf_s(chLbl, L"%hs [%.3g..%.3g%hs]", ch.name.c_str(), vMin, vMax, unitSuf);
+            swprintf_s(chLbl, L"%.64hs [%.3g..%.3g%.16hs]", ch.name.c_str(), vMin, vMax, unitSuf);
         }
         out.labels.push_back({ 0.5f, laneMid - 0.4f, 0.92f, lid, chLbl });
     }

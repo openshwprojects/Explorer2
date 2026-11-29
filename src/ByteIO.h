@@ -114,8 +114,11 @@ inline float HalfToFloat(uint16_t h) {
 
 // Endianness decided at run time (TIFF, DICOM and Godot resources say in the file which one they use)
 inline uint16_t RdU16(const uint8_t* p, bool bigEndian) { return bigEndian ? RdU16BE(p) : RdU16LE(p); }
+inline int16_t  RdI16(const uint8_t* p, bool bigEndian) { return static_cast<int16_t>(RdU16(p, bigEndian)); }
 inline uint32_t RdU32(const uint8_t* p, bool bigEndian) { return bigEndian ? RdU32BE(p) : RdU32LE(p); }
+inline int32_t  RdI32(const uint8_t* p, bool bigEndian) { return static_cast<int32_t>(RdU32(p, bigEndian)); }
 inline uint64_t RdU64(const uint8_t* p, bool bigEndian) { return bigEndian ? RdU64BE(p) : RdU64LE(p); }
+inline int64_t  RdI64(const uint8_t* p, bool bigEndian) { return static_cast<int64_t>(RdU64(p, bigEndian)); }
 inline float RdF32(const uint8_t* p, bool bigEndian) { return bigEndian ? RdF32BE(p) : RdF32LE(p); }
 inline double RdF64(const uint8_t* p, bool bigEndian) { return bigEndian ? RdF64BE(p) : RdF64LE(p); }
 
@@ -123,6 +126,8 @@ inline double RdF64(const uint8_t* p, bool bigEndian) { return bigEndian ? RdF64
 inline float RdFiniteF32LE(const uint8_t* p) { const float f = RdF32LE(p); return std::isfinite(f) ? f : 0.0f; }
 inline float RdFiniteF32BE(const uint8_t* p) { const float f = RdF32BE(p); return std::isfinite(f) ? f : 0.0f; }
 inline double RdFiniteF64LE(const uint8_t* p) { const double d = RdF64LE(p); return std::isfinite(d) ? d : 0.0; }
+inline float RdFiniteF32(const uint8_t* p, bool bigEndian) { const float f = RdF32(p, bigEndian); return std::isfinite(f) ? f : 0.0f; }
+inline double RdFiniteF64(const uint8_t* p, bool bigEndian) { const double d = RdF64(p, bigEndian); return std::isfinite(d) ? d : 0.0; }
 
 // bfloat16 (upper half of a binary32) -> float
 inline float BFloat16ToFloat(uint16_t bf) {

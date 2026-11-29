@@ -45,6 +45,14 @@ namespace Explorer2 {
 
 namespace EdaReaders {
 
+bool IsPldRfVlsiEdaExtension(const std::wstring& extLower);
+bool TryParsePldRfVlsiEda(
+    const std::wstring& extLower,
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& fullPath,
+    ParsedEdaBoard& outBoard);
+
 namespace {
 constexpr LoaderDispatch::EdaEntry kCircuitBenchEdaTable[] = {
     { L".qsch",  Formats::ParseQspiceSchematicQsch },
@@ -60,7 +68,8 @@ constexpr LoaderDispatch::EdaEntry kCircuitBenchEdaTable[] = {
 } // namespace
 
 bool IsCircuitBenchEdaExtension(const std::wstring& extLower) {
-    return LoaderDispatch::HasEdaExt(kCircuitBenchEdaTable, extLower);
+    return LoaderDispatch::HasEdaExt(kCircuitBenchEdaTable, extLower) ||
+           IsPldRfVlsiEdaExtension(extLower);
 }
 
 bool TryParseCircuitBenchEda(
@@ -71,7 +80,8 @@ bool TryParseCircuitBenchEda(
     ParsedEdaBoard& outBoard)
 {
     bool matched = false;
-    return LoaderDispatch::DispatchEda(kCircuitBenchEdaTable, extLower, data, size, fullPath, outBoard, matched);
+    const bool ok = LoaderDispatch::DispatchEda(kCircuitBenchEdaTable, extLower, data, size, fullPath, outBoard, matched);
+    return matched ? ok : TryParsePldRfVlsiEda(extLower, data, size, fullPath, outBoard);
 }
 
 } // namespace EdaReaders

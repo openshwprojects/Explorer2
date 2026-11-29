@@ -150,24 +150,16 @@ inline bool ParseOrExtractDebianDeb(
             return false;
         }
         outInfo->formatName = L"Debian Package (DEB)";
-        uint64_t totalUnp = 0;
-        for (const auto& e : tarInfo.entries) {
-            if (!e.isDirectory) totalUnp += e.uncompressedSize;
-        }
-        for (auto& e : tarInfo.entries) {
-            if (isPlainTar) {
+        if (isPlainTar) {
+            for (auto& e : tarInfo.entries) {
                 e.rawDataOffset += dataTarMember->payloadOffset;
                 e.compressionMethod = 0;
-            } else {
-                e.compressionMethod = 8;
-                if (!e.isDirectory) {
-                    e.compressedSize = (totalUnp > 0)
-                        ? ((static_cast<uint64_t>(dataTarMember->payloadSize) * e.uncompressedSize) / totalUnp)
-                        : dataTarMember->payloadSize;
-                }
             }
+        } else {
+            ProrateOuterStreamSizes(tarInfo.entries, dataTarMember->payloadSize);
         }
         outInfo->entries = std::move(tarInfo.entries);
+        FinalizeArchiveTotals(*outInfo);
         outInfo->valid = !outInfo->entries.empty();
         return outInfo->valid;
     }

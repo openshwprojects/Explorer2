@@ -127,6 +127,8 @@ static void AssertMeshRejected(TestCounter& tc, const wchar_t* testName, const s
 
 } // namespace
 
+void RunFormatTests3DRiggedMesh(TestCounter& tc);
+
 void RunFormatTests3DGameConsole(TestCounter& tc) {
     const std::wstring workDir = ScratchTestDir() + L"\\fmt3d_game_console";
     CreateDirectoryW(workDir.c_str(), nullptr);
@@ -2005,6 +2007,8 @@ void RunFormatTests3DGameConsole(TestCounter& tc) {
         DeleteFileW(f.c_str());
     }
     RemoveDirectoryW(workDir.c_str());
+
+    RunFormatTests3DRiggedMesh(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

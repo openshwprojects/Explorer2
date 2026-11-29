@@ -159,7 +159,8 @@ E2_DRACO_NOINLINE bool DispatchSkeletalAndGameEngines(
         if (Formats::BioWare3DDetail::IsLikelyBioWareBinaryMdl(data, size)) return Formats::ParseBioWareBinaryMdl(data, size, fullPath, mesh);
         if (Formats::BioWare3DDetail::IsLikelyBioWareAsciiMdl(sv)) return Formats::ParseBioWareAsciiMdl(sv, mesh);
         if (sv.find("FormatVersion") != std::string_view::npos && sv.find("Geoset") != std::string_view::npos) return Formats::ParseWarcraftAsciiMdl(sv, mesh);
-        if (size >= 4 && std::memcmp(data, "IDPO", 4) == 0) return Formats::ParseQuakeAliasMdl(data, size, mesh);
+        if (size >= 4 && (std::memcmp(data, "IDPO", 4) == 0 || std::memcmp(data, "RAPO", 4) == 0))
+            return Formats::ParseQuakeAliasMdl(data, size, mesh);
         return Formats::ParseValveSourceMdl(data, size, mesh);
     }
     outMatched = false;

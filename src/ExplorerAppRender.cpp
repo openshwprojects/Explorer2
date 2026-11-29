@@ -9171,7 +9171,7 @@ void ExplorerApp::DrawHardwareProView(const D2D1_RECT_F& rect) {
             if (a.hasNormalized) {
                 curTxt = std::to_wstring(a.current);
                 worstTxt = std::to_wstring(a.worst);
-                thrTxt = std::to_wstring(a.threshold);
+                thrTxt = a.threshold < 0 ? std::wstring(L"-") : std::to_wstring(a.threshold);     // -1: not known (read without admin rights)
                 drawClippedText(curTxt, D2D1::RectF(curX, ry + 1.0f, worstX, ry + tblRowH), m_fmtSmall, 0x0F172A);
                 drawClippedText(worstTxt, D2D1::RectF(worstX, ry + 1.0f, thrX, ry + tblRowH), m_fmtSmall, 0x475569);
                 drawClippedText(thrTxt, D2D1::RectF(thrX, ry + 1.0f, rawX, ry + tblRowH), m_fmtSmall, 0x475569);

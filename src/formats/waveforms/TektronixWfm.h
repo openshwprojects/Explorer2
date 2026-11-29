@@ -19,49 +19,26 @@ inline bool ParseTektronixWfmBoard(const uint8_t* data, size_t size, ParsedEdaBo
             int wfmVer = data[9] - '0';
             size_t minHdr = (wfmVer == 3) ? 838u : 780u;
             if (size < minHdr) return false;
-            bool be = isTekBe;
-
-            auto rdU16 = [&](size_t o) -> uint16_t {
-                return be ? static_cast<uint16_t>((static_cast<uint16_t>(data[o]) << 8) | data[o + 1])
-                          : DetailIndustrialAndWaveEda::RdU16LE(data + o);
-            };
-            auto rdU32 = [&](size_t o) -> uint32_t {
-                return be ? ((static_cast<uint32_t>(data[o]) << 24) |
-                             (static_cast<uint32_t>(data[o + 1]) << 16) |
-                             (static_cast<uint32_t>(data[o + 2]) << 8) |
-                             static_cast<uint32_t>(data[o + 3]))
-                          : DetailIndustrialAndWaveEda::RdU32LE(data + o);
-            };
-            auto rdU64 = [&](size_t o) -> uint64_t {
-                return be ? ((static_cast<uint64_t>(rdU32(o)) << 32) | rdU32(o + 4))
-                          : DetailIndustrialAndWaveEda::RdU64LE(data + o);
-            };
-            auto rdF64 = [&](size_t o) -> double {
-                uint64_t bits = rdU64(o);
-                double dv = 0.0;
-                std::memcpy(&dv, &bits, 8);
-                return dv;
-            };
-
+            const bool be = isTekBe;
             uint8_t bpp = data[15];
-            uint32_t curveBufOff = rdU32(16);
+            uint32_t curveBufOff = ByteIO::RdU32(data + 16, be);
             if ((bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8) || curveBufOff < minHdr || curveBufOff >= size) {
                 return false;
             }
 
             size_t ed1 = (wfmVer == 1) ? 154u : 168u;
-            double dimScale  = rdF64(ed1 + 0);
-            double dimOffset = rdF64(ed1 + 8);
-            int32_t expFmt   = static_cast<int32_t>(rdU32(ed1 + 72));
+            double dimScale  = ByteIO::RdF64(data + ed1 + 0, be);
+            double dimOffset = ByteIO::RdF64(data + ed1 + 8, be);
+            int32_t expFmt   = ByteIO::RdI32(data + ed1 + 72, be);
             if (!std::isfinite(dimScale) || std::fabs(dimScale) < 1e-18 || std::fabs(dimScale) > 1e12) dimScale = 1.0;
             if (!std::isfinite(dimOffset) || std::fabs(dimOffset) > 1e12) dimOffset = 0.0;
 
             size_t sStart = curveBufOff;
             size_t sEnd   = size;
             size_t cobj   = curveBufOff - 30u;
-            uint32_t dStartOff = rdU32(cobj + 14);
-            uint32_t dPostOff  = rdU32(cobj + 18);
-            if (dPostOff > dStartOff && curveBufOff + static_cast<size_t>(dPostOff) <= size &&
+            uint32_t dStartOff = ByteIO::RdU32(data + cobj + 14, be);
+            uint32_t dPostOff  = ByteIO::RdU32(data + cobj + 18, be);
+            if (dPostOff > dStartOff && dPostOff <= size - curveBufOff &&
                 (dPostOff - dStartOff) >= static_cast<uint32_t>(bpp) * 2u)
             {
                 sStart = curveBufOff + static_cast<size_t>(dStartOff);
@@ -79,25 +56,20 @@ inline bool ParseTektronixWfmBoard(const uint8_t* data, size_t size, ParsedEdaBo
                 if (bpp == 1) {
                     raw = (expFmt == 7) ? static_cast<double>(data[off]) : static_cast<double>(static_cast<int8_t>(data[off]));
                 } else if (bpp == 2) {
-                    uint16_t u = rdU16(off);
-                    raw = static_cast<double>(static_cast<int16_t>(u));
+                    raw = static_cast<double>(ByteIO::RdI16(data + off, be));
                 } else if (bpp == 4) {
-                    uint32_t u = rdU32(off);
                     if (expFmt == 4) {
-                        float fv = 0.0f; std::memcpy(&fv, &u, 4);
-                        raw = std::isfinite(fv) ? static_cast<double>(fv) : 0.0;
+                        raw = static_cast<double>(ByteIO::RdFiniteF32(data + off, be));
                     } else if (expFmt == 2) {
-                        raw = static_cast<double>(u);
+                        raw = static_cast<double>(ByteIO::RdU32(data + off, be));
                     } else {
-                        raw = static_cast<double>(static_cast<int32_t>(u));
+                        raw = static_cast<double>(ByteIO::RdI32(data + off, be));
                     }
                 } else {
-                    uint64_t u = rdU64(off);
                     if (expFmt == 5 || expFmt == 6) {
-                        double dv = 0.0; std::memcpy(&dv, &u, 8);
-                        raw = std::isfinite(dv) ? dv : 0.0;
+                        raw = ByteIO::RdFiniteF64(data + off, be);
                     } else {
-                        raw = static_cast<double>(static_cast<int64_t>(u));
+                        raw = static_cast<double>(ByteIO::RdI64(data + off, be));
                     }
                 }
                 samples.push_back(static_cast<float>(raw * dimScale + dimOffset));

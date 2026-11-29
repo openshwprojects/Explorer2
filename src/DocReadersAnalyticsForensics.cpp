@@ -68,8 +68,16 @@ constexpr LoaderDispatch::DocEntry kAnalyticsForensicsDocTable[] = {
 };
 } // namespace
 
+bool IsAndroidOrAudioSysDocExtension(const std::wstring& extLower);
+bool TryParseAndroidOrAudioSysDoc(
+    const std::vector<uint8_t>& raw,
+    const std::wstring& extLower,
+    const std::wstring& fullPath,
+    ParsedOfficeDocument& outDoc);
+
 bool IsAnalyticsOrForensicsDocExtension(const std::wstring& extLower) {
-    return LoaderDispatch::HasDocExt(kAnalyticsForensicsDocTable, extLower);
+    return LoaderDispatch::HasDocExt(kAnalyticsForensicsDocTable, extLower) ||
+           IsAndroidOrAudioSysDocExtension(extLower);
 }
 
 bool TryParseAnalyticsOrForensicsDoc(
@@ -78,9 +86,9 @@ bool TryParseAnalyticsOrForensicsDoc(
     const std::wstring& fullPath,
     ParsedOfficeDocument& outDoc)
 {
-    (void)fullPath;
     bool matched = false;
-    return LoaderDispatch::DispatchDoc(kAnalyticsForensicsDocTable, raw, extLower, outDoc, matched);
+    const bool ok = LoaderDispatch::DispatchDoc(kAnalyticsForensicsDocTable, raw, extLower, outDoc, matched);
+    return matched ? ok : TryParseAndroidOrAudioSysDoc(raw, extLower, fullPath, outDoc);
 }
 
 } // namespace DocReaders

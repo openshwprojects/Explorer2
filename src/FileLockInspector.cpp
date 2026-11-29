@@ -393,8 +393,6 @@ struct PipeSafeBatchState {
     BatchHandleItem*              reqItems = nullptr;
     size_t                        reqStartIdx = 0;
     size_t                        reqEndIdx = 0;
-    const NormalizedTargets*      prefilterTargets = nullptr;
-    const DosDevicePathMapper*    dosMapper = nullptr;
     std::atomic<size_t>           curIdx{ 0 };
     std::atomic<uint64_t>         progressSeq{ 0 };
     std::atomic<bool>             inKernelFileProbe{ false };
@@ -404,8 +402,10 @@ struct PipeSafeBatchState {
     bool                          reqDone = false;
     bool                          quit = false;
     std::atomic<bool>             abandoned{ false };
-    // Keep storage alive if a worker is abandoned mid-batch on a synchronous pipe!
+    // Keep all referenced storage alive if a worker is abandoned mid-batch on a synchronous pipe/IRP!
     std::shared_ptr<std::vector<BatchHandleItem>> pinnedItems;
+    std::shared_ptr<const NormalizedTargets>      pinnedTargets;
+    std::shared_ptr<const DosDevicePathMapper>    pinnedMapper;
 };
 
 inline void CancelThreadSyncIoCompat(HANDLE hThread) {
@@ -437,8 +437,8 @@ public:
         const std::shared_ptr<std::vector<BatchHandleItem>>& items,
         size_t startIdx,
         size_t endIdx,
-        const NormalizedTargets* prefilterTargets,
-        const DosDevicePathMapper* dosMapper,
+        const std::shared_ptr<const NormalizedTargets>& prefilterTargets,
+        const std::shared_ptr<const DosDevicePathMapper>& dosMapper,
         ULONGLONG overallDeadlineTick,
         bool& outProcOpenFailed,
         size_t& outStalledAtIdx,
@@ -456,9 +456,9 @@ public:
             st->reqItems = items->data();
             st->reqStartIdx = startIdx;
             st->reqEndIdx = endIdx;
-            st->prefilterTargets = prefilterTargets;
-            st->dosMapper = dosMapper;
             st->pinnedItems = items;
+            st->pinnedTargets = prefilterTargets;
+            st->pinnedMapper = dosMapper;
             st->curIdx.store(startIdx, std::memory_order_release);
             st->inKernelFileProbe.store(false, std::memory_order_release);
             const uint64_t initialSeq = st->progressSeq.load(std::memory_order_acquire);
@@ -498,6 +498,8 @@ public:
 
             outProcOpenFailed = st->procOpenFailed.load(std::memory_order_acquire);
             st->pinnedItems.reset();
+            st->pinnedTargets.reset();
+            st->pinnedMapper.reset();
             st->reqItems = nullptr;
         }
         return true;
@@ -506,7 +508,7 @@ public:
     bool VerifySingleDiskHandle(
         uint32_t pid,
         ULONG_PTR handleVal,
-        const DosDevicePathMapper& dosMapper,
+        const std::shared_ptr<const DosDevicePathMapper>& dosMapper,
         std::wstring& outPath,
         bool& outTimedOut)
     {
@@ -517,7 +519,7 @@ public:
         bool procFailed = false;
         size_t stalledIdx = SIZE_MAX;
         const bool finished = RunPidSubrange(
-            pid, vec, 0, 1, /*prefilterTargets=*/nullptr, &dosMapper,
+            pid, vec, 0, 1, /*prefilterTargets=*/nullptr, dosMapper,
             GetTickCount64() + 500ULL, procFailed, stalledIdx, /*stallSliceMs=*/150u);
         if (!finished) {
             outTimedOut = true;
@@ -561,8 +563,8 @@ private:
                 uint32_t pid = 0;
                 BatchHandleItem* items = nullptr;
                 size_t sIdx = 0, eIdx = 0;
-                const NormalizedTargets* prefilter = nullptr;
-                const DosDevicePathMapper* mapper = nullptr;
+                std::shared_ptr<const NormalizedTargets> prefilter;
+                std::shared_ptr<const DosDevicePathMapper> mapper;
                 std::shared_ptr<std::vector<BatchHandleItem>> keepAlive;
                 {
                     std::unique_lock<std::mutex> lk(st->mtx);
@@ -575,8 +577,8 @@ private:
                     items = st->reqItems;
                     sIdx = st->reqStartIdx;
                     eIdx = st->reqEndIdx;
-                    prefilter = st->prefilterTargets;
-                    mapper = st->dosMapper;
+                    prefilter = st->pinnedTargets;
+                    mapper = st->pinnedMapper;
                     keepAlive = st->pinnedItems;
                     st->hasReq = false;
                 }
@@ -610,6 +612,12 @@ private:
                             st->inKernelFileProbe.store(true, std::memory_order_release);
                             const DWORD fType = GetFileType(hDup);
                             st->progressSeq.fetch_add(1u, std::memory_order_release);
+                            if (st->abandoned.load(std::memory_order_acquire)) {
+                                st->inKernelFileProbe.store(false, std::memory_order_release);
+                                CloseHandle(hDup);
+                                closeCachedProc();
+                                return;
+                            }
 
                             if (fType == FILE_TYPE_DISK) {
                                 bool mayMatch = true;
@@ -619,6 +627,12 @@ private:
                                     const LONG status = nt.QueryObject(
                                         hDup, 1u /*ObjectNameInformation*/, objNameBuf, sizeof(objNameBuf) - sizeof(wchar_t), &retLen);
                                     st->progressSeq.fetch_add(1u, std::memory_order_release);
+                                    if (st->abandoned.load(std::memory_order_acquire)) {
+                                        st->inKernelFileProbe.store(false, std::memory_order_release);
+                                        CloseHandle(hDup);
+                                        closeCachedProc();
+                                        return;
+                                    }
                                     if (status >= 0 && retLen >= sizeof(E2_UNICODE_STRING)) {
                                         const auto* us = reinterpret_cast<const E2_UNICODE_STRING*>(objNameBuf);
                                         if (!us->Buffer || us->Length == 0) {
@@ -1140,6 +1154,8 @@ void InspectFileLocks(
                 });
 
                 PipeSafeHandleResolver resolver;
+                const auto sharedNormTargets = std::make_shared<const NormalizedTargets>(normTargets);
+                const auto sharedDosMapper   = std::make_shared<const DosDevicePathMapper>(dosMapper);
                 std::unordered_map<PVOID, std::pair<std::wstring, bool>> kernelObjCache;
                 std::unordered_set<uint32_t> unopenablePids;
                 const ULONGLONG pass1Deadline = GetTickCount64() + 600ULL;
@@ -1216,7 +1232,7 @@ void InspectFileLocks(
                         size_t stalledAt = SIZE_MAX;
                         const bool finished = resolver.RunPidSubrange(
                             pid, batch, curStart, batch->size(),
-                            &normTargets, &dosMapper, deadlineTick,
+                            sharedNormTargets, sharedDosMapper, deadlineTick,
                             procFailed, stalledAt);
                         if (procFailed) {
                             unopenablePids.insert(pid);
@@ -1824,6 +1840,7 @@ bool CloseRemoteFileHandles(
     const uint32_t selfPid = GetCurrentProcessId();
     DosDevicePathMapper dosMapper;
     dosMapper.Initialize();
+    const auto sharedDosMapper = std::make_shared<const DosDevicePathMapper>(dosMapper);
     PipeSafeHandleResolver resolver;
 
     // Take a fresh kernel handle-table snapshot so we can double-verify live ObjectTypeIndex & OBJ_PROTECT_CLOSE (0x1)
@@ -1933,7 +1950,7 @@ bool CloseRemoteFileHandles(
         // TOCTOU Check #2: Pipe-safe duplicate WITHOUT DUPLICATE_CLOSE_SOURCE, verify FILE_TYPE_DISK & exact path match!
         std::wstring livePath;
         bool timedOut = false;
-        const bool verifiedDisk = resolver.VerifySingleDiskHandle(req.pid, req.handleValue, dosMapper, livePath, timedOut);
+        const bool verifiedDisk = resolver.VerifySingleDiskHandle(req.pid, req.handleValue, sharedDosMapper, livePath, timedOut);
         if (!verifiedDisk || timedOut) {
             CloseHandle(hProc);
             allOk = false;

@@ -59,13 +59,6 @@ inline bool IsExtendedImageExt(std::wstring_view extLower) {
            extLower == L".cur"  || extLower == L".wal"  || extLower == L".wad"  || extLower == L".spr"  || extLower == L".lmp"  || extLower == L".art" ||
            extLower == L".bntx" || extLower == L".gxt"  || extLower == L".gtf"  || extLower == L".nut"  || extLower == L".tex"  || extLower == L".vtex_c" ||
            extLower == L".pdn"  || extLower == L".jls"  || extLower == L".sketch" ||
-           extLower == L".pix"  || extLower == L".als"  || extLower == L".rle"  || extLower == L".miff" ||
-           extLower == L".viff" || extLower == L".xv"   || extLower == L".info" ||
-           extLower == L".pi1"  || extLower == L".pi2"  || extLower == L".pi3"  ||
-           extLower == L".pc1"  || extLower == L".pc2"  || extLower == L".pc3"  ||
-           extLower == L".koa"  || extLower == L".kla"  || extLower == L".scr"  ||
-           extLower == L".xpr"  || extLower == L".stex" || extLower == L".ctex" ||
-           extLower == L".bimage" || extLower == L".xwd" ||
            IsConsoleOrGameImageExt(extLower);
 }
 

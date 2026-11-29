@@ -51,6 +51,7 @@ add_library(e2_readers_obj OBJECT
     ${E2_SRC}/ArchiveReadersClassicPak.cpp
     ${E2_SRC}/ArchiveReadersEnginePak.cpp
     ${E2_SRC}/ArchiveReadersStrategyFpsPak.cpp
+    ${E2_SRC}/ArchiveReadersPkgMiddleware.cpp
     ${E2_SRC}/ArchiveReadersSystemRetro.cpp
     ${E2_SRC}/DocReaders.cpp
     ${E2_SRC}/DocReadersSecurityBin.cpp
@@ -59,6 +60,7 @@ add_library(e2_readers_obj OBJECT
     ${E2_SRC}/DocReadersCatalogRpg.cpp
     ${E2_SRC}/DocReadersGameWorldLoc.cpp
     ${E2_SRC}/DocReadersAnalyticsForensics.cpp
+    ${E2_SRC}/DocReadersAndroidAudioSys.cpp
     ${E2_SRC}/EdaReaders.cpp
     ${E2_SRC}/EdaReadersAsicBitstream.cpp
     ${E2_SRC}/EdaReadersScopeAuto.cpp
@@ -66,10 +68,12 @@ add_library(e2_readers_obj OBJECT
     ${E2_SRC}/EdaReadersFpgaBoard.cpp
     ${E2_SRC}/EdaReadersSiliconDiag.cpp
     ${E2_SRC}/EdaReadersCircuitBench.cpp
+    ${E2_SRC}/EdaReadersPldRfVlsi.cpp
     ${E2_SRC}/ImageFormatLoader.cpp
     ${E2_SRC}/ImageReadersConsoleRetro.cpp
     ${E2_SRC}/ImageReadersGameTextures.cpp
     ${E2_SRC}/ImageReadersWorkstationRetro.cpp
+    ${E2_SRC}/ImageReadersHomeCompMobile.cpp
     ${E2_SRC}/Mesh3DReaders.cpp
     ${E2_SRC}/Mesh3DReadersCadBrep.cpp
     ${E2_SRC}/Mesh3DReadersRiggedEngine.cpp
@@ -77,6 +81,7 @@ add_library(e2_readers_obj OBJECT
     ${E2_SRC}/Mesh3DReadersSkeletalScene.cpp
     ${E2_SRC}/Mesh3DReadersConsoleGame.cpp
     ${E2_SRC}/Mesh3DReadersEngineeringGame.cpp
+    ${E2_SRC}/Mesh3DReadersTilesCfd.cpp
     ${E2_SRC}/StreamCodecs.cpp
     ${E2_SRC}/ZipDeflate.cpp
     ${E2_HAL_SRC}/Win32HalCore.cpp
@@ -107,18 +112,28 @@ add_library(e2_viewers_tests_obj OBJECT
     ${E2_SRC}/FormatTests3D.cpp
     ${E2_SRC}/FormatTests3DCadSci.cpp
     ${E2_SRC}/FormatTests3DGameConsole.cpp
+    ${E2_SRC}/FormatTests3DRiggedMesh.cpp
+    ${E2_SRC}/FormatTests3DTilesCfd.cpp
     ${E2_SRC}/FormatTestsEda.cpp
     ${E2_SRC}/FormatTestsEdaVlsiFpga.cpp
     ${E2_SRC}/FormatTestsEdaWaveformsBus.cpp
+    ${E2_SRC}/FormatTestsEdaKiCadPld.cpp
+    ${E2_SRC}/FormatTestsEdaPldRfVlsi.cpp
     ${E2_SRC}/FormatTestsImages.cpp
     ${E2_SRC}/FormatTestsImagesStudioRaw.cpp
     ${E2_SRC}/FormatTestsImagesGpuGame.cpp
+    ${E2_SRC}/FormatTestsImagesRasterHdr.cpp
+    ${E2_SRC}/FormatTestsImagesHomeCompMobile.cpp
     ${E2_SRC}/FormatTestsDocs.cpp
     ${E2_SRC}/FormatTestsDocsSystem.cpp
     ${E2_SRC}/FormatTestsDocsAnalyticsForensics.cpp
     ${E2_SRC}/FormatTestsDocsGameLoc.cpp
+    ${E2_SRC}/FormatTestsDocsSubPcapTracker.cpp
+    ${E2_SRC}/FormatTestsDocsAndroidAudioSys.cpp
     ${E2_SRC}/FormatTestsArchives.cpp
     ${E2_SRC}/FormatTestsArchivesSystemPak.cpp
+    ${E2_SRC}/FormatTestsArchivesRetroEngine.cpp
+    ${E2_SRC}/FormatTestsArchivesPkgMiddleware.cpp
     ${E2_SRC}/SelfTestVcs.cpp)
 
 target_include_directories(e2_viewers_tests_obj PRIVATE ${E2_HAL_INC} ${E2_SRC})

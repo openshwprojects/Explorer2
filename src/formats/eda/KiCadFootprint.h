@@ -4,6 +4,8 @@
 
 inline bool ParseKiCadFootprint(std::string_view txt, ParsedEdaBoard& out) {
     using namespace DetailKiCadSExpr;
+    if (txt.find('\0') != std::string_view::npos) return false;
+    txt = ReaderText::StripUtf8Bom(txt);
     if (txt.find("(kicad_pcb") != std::string_view::npos ||
         txt.find("(kicad_sch") != std::string_view::npos) {
         return false;
@@ -25,7 +27,10 @@ inline bool ParseKiCadFootprint(std::string_view txt, ParsedEdaBoard& out) {
         while (kwEnd < txt.size() && txt[kwEnd] > ' ' && txt[kwEnd] != '(' && txt[kwEnd] != ')') ++kwEnd;
         std::string_view kw = txt.substr(openP + 1, kwEnd - (openP + 1));
 
-        if (kw == "segment" || kw == "gr_line" || kw == "gr_rect") {
+        if (kw == "segment" || kw == "arc" || kw == "gr_line" || kw == "gr_rect" ||
+            kw == "gr_circle" || kw == "gr_arc" || kw == "gr_poly" ||
+            kw == "fp_line" || kw == "fp_rect" || kw == "fp_circle" || kw == "fp_arc" || kw == "fp_poly")
+        {
             size_t closeP = FindMatchingParen(txt, openP);
             if (closeP == std::string_view::npos) break;
             ParseKiCadGraphicSExprBlock(kw, txt.substr(openP, closeP - openP + 1), out);
@@ -45,6 +50,7 @@ inline bool ParseKiCadFootprint(std::string_view txt, ParsedEdaBoard& out) {
     }
 
     FinalizeBoardBounds(out);
-    out.valid = (!out.traces.empty() || !out.pads.empty() || !out.components.empty() || !out.vias.empty());
+    out.valid = (!out.traces.empty() || !out.pads.empty() || !out.components.empty() ||
+                 !out.vias.empty()   || !out.circles.empty());
     return out.valid;
 }

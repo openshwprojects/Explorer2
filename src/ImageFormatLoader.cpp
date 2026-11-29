@@ -153,6 +153,19 @@ namespace {
 #include "formats/images/Svgz.h"
 #include "formats/images/Dicom.h"
 
+namespace {
+
+inline bool FinalizeDecodedImage(bool ok, uint32_t maxDimension, ExtendedImageInfo& outInfo) {
+    if (ok && outInfo.valid) {
+        DownscaleIfRequested(maxDimension, outInfo);
+        return true;
+    }
+    outInfo = {};
+    return false;
+}
+
+} // namespace
+
 bool ImageFormatLoader::IsExtendedImageExtension(const std::wstring& extLower) {
     return ImageExt::IsExtendedImageExt(extLower);
 }
@@ -165,7 +178,7 @@ bool ImageFormatLoader::DecodeImageMemory(
     ExtendedImageInfo& outInfo)
 try {
     outInfo = {};
-    if (!data || size < 6) return false;
+    if (!data || size < 4) return false;
 
     bool ok = false;
     // Check magic signatures first so even misnamed files decode reliably
@@ -226,7 +239,7 @@ try {
         ok = Formats::DecodeFITS(data, size, outInfo);
     } else if (extLower == L".pam" || (size >= 16 && data[0] == 'P' && data[1] == '7')) {
         ok = Formats::DecodePAM(data, size, outInfo);
-    } else if (extLower == L".pfm" || (size >= 16 && data[0] == 'P' && (data[1] == 'F' || data[1] == 'f'))) {
+    } else if (extLower == L".pfm" || (size >= 14 && data[0] == 'P' && (data[1] == 'F' || data[1] == 'f'))) {
         ok = Formats::DecodePFM(data, size, outInfo);
     } else if (extLower == L".sgi" || extLower == L".rgb" || extLower == L".bw" || extLower == L".rgba") {
         ok = Formats::DecodeSGI(data, size, outInfo);
@@ -438,12 +451,7 @@ try {
         ok = TryDecodeConsoleOrGameImage(data, size, extLower, maxDimension, outInfo);
     }
 
-    if (ok && outInfo.valid) {
-        DownscaleIfRequested(maxDimension, outInfo);
-        return true;
-    }
-    outInfo = {};
-    return false;
+    return FinalizeDecodedImage(ok, maxDimension, outInfo);
 } E2_READER_CATCH(L"Image reader", extLower, { outInfo = ExtendedImageInfo(); return false; })
 
 bool ImageFormatLoader::DecodeImageFile(
@@ -458,22 +466,12 @@ try {
     }
     std::wstring ext = PathUtils::GetExtension(fullPath);
     if (ext == L".art") {
-        if (Formats::DecodeBuildEngineArt(bytes.data(), bytes.size(), fullPath, outInfo) && outInfo.valid) {
-            DownscaleIfRequested(maxDimension, outInfo);
-            return true;
-        }
-        outInfo = {};
-        return false;
+        return FinalizeDecodedImage(Formats::DecodeBuildEngineArt(bytes.data(), bytes.size(), fullPath, outInfo), maxDimension, outInfo);
     }
     if (ext == L".uasset" ||
         (bytes.size() >= 64 && ReadU32LE(bytes.data()) == 0x9E2A83C1u && static_cast<int32_t>(ReadU32LE(bytes.data() + 4)) < 0))
     {
-        if (Formats::DecodeUnrealTexture2D(bytes.data(), bytes.size(), fullPath, outInfo) && outInfo.valid) {
-            DownscaleIfRequested(maxDimension, outInfo);
-            return true;
-        }
-        outInfo = {};
-        return false;
+        return FinalizeDecodedImage(Formats::DecodeUnrealTexture2D(bytes.data(), bytes.size(), fullPath, outInfo), maxDimension, outInfo);
     }
     return DecodeImageMemory(bytes.data(), bytes.size(), ext, maxDimension, outInfo);
 } E2_READER_CATCH(L"Image reader", fullPath, { outInfo = ExtendedImageInfo(); return false; })

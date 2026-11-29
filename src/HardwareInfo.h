@@ -151,7 +151,7 @@ struct HwSmartAttr {
     bool hasNormalized = false;
     int current = 0;
     int worst = 0;
-    int threshold = 0;
+    int threshold = 0;          // -1: not known (an ATA table read without administrator rights has no thresholds)
     uint64_t raw = 0;
     std::wstring rawText;
     bool prefail = false;
@@ -223,6 +223,16 @@ namespace LinuxSmart {
 void ApplyUdisksAta(HwPhysicalDisk& pd, const LinuxStorage::UdisksDriveSmart& drive, const std::vector<LinuxStorage::UdisksAtaAttr>& attrs);
 void ApplyNvmeHealth(HwPhysicalDisk& pd, const LinuxStorage::NvmeHealth& health);
 void ApplySmartctl(HwPhysicalDisk& pd, const LinuxStorage::SmartctlReport& report);
+}
+
+// Windows: the SMART attribute table of an ATA drive (SMART READ DATA, 512 bytes) put into a disk's fields. thr512 is
+// the threshold table (SMART READ THRESHOLDS), or null when there is none - a table read without administrator rights
+// has none, and the thresholds then show as not known (-1). verdict is the drive's own assessment (SMART RETURN
+// STATUS): -1 not read, 0 passed, 1 failing; when read it is the first row. Built on every platform, so that the
+// self-tests can check it.
+namespace AtaSmart {
+bool LooksLikeAttributeTable(const uint8_t* attr512);     // has power-on hours (9) or power cycles (12) among its entries
+void ApplyTable(HwPhysicalDisk& pd, const uint8_t* attr512, const uint8_t* thr512, int verdict);
 }
 
 struct HwThermalSensor {

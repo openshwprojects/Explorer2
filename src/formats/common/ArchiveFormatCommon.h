@@ -117,6 +117,37 @@ inline bool Base64DecodeBlock(std::string_view in, std::vector<uint8_t>& out) {
     return !out.empty();
 }
 
+inline void FinalizeArchiveTotals(ArchiveSummaryInfo& info) {
+    info.totalFiles = 0;
+    info.totalFolders = 0;
+    info.totalUncompressedBytes = 0;
+    info.totalCompressedBytes = 0;
+    for (const auto& e : info.entries) {
+        if (e.isDirectory) {
+            ++info.totalFolders;
+        } else {
+            ++info.totalFiles;
+            info.totalUncompressedBytes += e.uncompressedSize;
+            info.totalCompressedBytes += e.compressedSize;
+        }
+    }
+}
+
+inline void ProrateOuterStreamSizes(std::vector<ArchiveItemEntry>& entries, uint64_t outerBytes, uint16_t method = 8) {
+    uint64_t totalUnp = 0;
+    for (const auto& e : entries) {
+        if (!e.isDirectory) totalUnp += e.uncompressedSize;
+    }
+    for (auto& e : entries) {
+        if (!e.isDirectory) {
+            e.compressedSize = (totalUnp > 0)
+                ? ((outerBytes * e.uncompressedSize) / totalUnp)
+                : outerBytes;
+            e.compressionMethod = method;
+        }
+    }
+}
+
 } // namespace DetailDiskAndGameArc
 
 namespace DetailUnixAndLegacyArc {

@@ -216,14 +216,8 @@ bool InspectCompressedStreamOrTar(
         case StreamKind::Zstd:  outInfo.formatName = L"TAR.ZST"; break;
         default:                outInfo.formatName = L"TAR"; break;
         }
-        uint64_t totalUnp = 0;
-        for (const auto& e : outInfo.entries) if (!e.isDirectory) totalUnp += e.uncompressedSize;
-        for (auto& e : outInfo.entries) {
-            if (!e.isDirectory) {
-                e.compressedSize = (totalUnp > 0) ? ((static_cast<uint64_t>(size) * e.uncompressedSize) / totalUnp) : size;
-                e.compressionMethod = 8; // Compressed outer stream
-            }
-        }
+        Formats::DetailDiskAndGameArc::ProrateOuterStreamSizes(outInfo.entries, size);
+        Formats::DetailDiskAndGameArc::FinalizeArchiveTotals(outInfo);
         outInfo.valid = true;
         return true;
     }
@@ -990,15 +984,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
 
     if (!parsed || !outInfo.valid) return false;
 
-    for (const auto& e : outInfo.entries) {
-        if (e.isDirectory) {
-            ++outInfo.totalFolders;
-        } else {
-            ++outInfo.totalFiles;
-            outInfo.totalUncompressedBytes += e.uncompressedSize;
-            outInfo.totalCompressedBytes += e.compressedSize;
-        }
-    }
+    Formats::DetailDiskAndGameArc::FinalizeArchiveTotals(outInfo);
 
     {
         std::lock_guard<std::mutex> lock(g_archiveCacheMutex);
@@ -1151,6 +1137,10 @@ try {
         return true;
     }
 
+    if (size >= 32 && std::memcmp(data + 7, "**ACE**", 7) == 0) {
+        return Formats::ExtractWinAceArchiveEntry(data, size, normTarget, outBytes);
+    }
+
     auto tryExtractUnixOrLegacyArc = [&]() -> bool {
         if (normTarget.empty()) return false;
         if (size >= 32 && std::memcmp(data, "UnityFS\0", 8) == 0) {
@@ -1197,6 +1187,27 @@ try {
         }
         if (size >= 34 && data[0] == 0x60 && data[1] == 0xEA) {
             return Formats::ExtractArjArchiveEntry(data, size, normTarget, outBytes);
+        }
+        if ((size >= 96 && std::memcmp(data, "GDPC", 4) == 0) ||
+            (size >= 108 && std::memcmp(data + size - 4, "GDPC", 4) == 0))
+        {
+            return Formats::ExtractGodotPckEntry(data, size, normTarget, outBytes);
+        }
+        if (size >= 12 && std::memcmp(data, "PACK", 4) == 0) {
+            return Formats::ExtractQuakePakEntry(data, size, normTarget, outBytes);
+        }
+        if (size >= 16 && std::memcmp(data, "KenSilverman", 12) == 0) {
+            return Formats::ExtractBuildEngineGrpEntry(data, size, normTarget, outBytes);
+        }
+        if (size >= 120 && std::memcmp(data, "RIM V1.0", 8) == 0) {
+            return Formats::ExtractBioWareRimEntry(data, size, normTarget, outBytes);
+        }
+        if (size >= 160 &&
+            (std::memcmp(data, "ERF ", 4) == 0 || std::memcmp(data, "MOD ", 4) == 0 ||
+             std::memcmp(data, "HAK ", 4) == 0 || std::memcmp(data, "NWM ", 4) == 0 ||
+             std::memcmp(data, "SAV ", 4) == 0))
+        {
+            return Formats::ExtractBioWareErfEntry(data, size, extLower, normTarget, outBytes);
         }
         return false;
     };

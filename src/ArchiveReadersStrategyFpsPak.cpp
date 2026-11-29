@@ -59,9 +59,24 @@ constexpr LoaderDispatch::ArchiveEntry kStrategyFpsPakArchiveTable[] = {
 
 } // namespace
 
+bool IsPkgMiddlewareArchiveExtension(const std::wstring& extLower);
+bool TryInspectPkgMiddlewareArchive(
+    const std::wstring& archivePath,
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& extLower,
+    ArchiveSummaryInfo& outInfo);
+bool TryExtractPkgMiddlewareArchive(
+    const std::wstring& archivePath,
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& extLower,
+    const std::wstring& normTarget,
+    std::vector<uint8_t>& outBytes);
+
 bool IsStrategyFpsPakArchiveExtension(const std::wstring& extLower) {
     return LoaderDispatch::HasArchiveExt(kStrategyFpsPakArchiveTable, extLower) ||
-           IsSystemRetroArchiveExtension(extLower);
+           IsPkgMiddlewareArchiveExtension(extLower);
 }
 
 bool TryInspectStrategyFpsPakArchive(
@@ -73,7 +88,7 @@ bool TryInspectStrategyFpsPakArchive(
 {
     bool matched = false;
     const bool ok = LoaderDispatch::DispatchArchiveInspect(kStrategyFpsPakArchiveTable, data, size, extLower, outInfo, matched);
-    return matched ? ok : TryInspectSystemRetroArchive(archivePath, data, size, extLower, outInfo);
+    return matched ? ok : TryInspectPkgMiddlewareArchive(archivePath, data, size, extLower, outInfo);
 }
 
 bool TryExtractStrategyFpsPakArchive(
@@ -86,7 +101,7 @@ bool TryExtractStrategyFpsPakArchive(
 {
     bool matched = false;
     const bool ok = LoaderDispatch::DispatchArchiveExtract(kStrategyFpsPakArchiveTable, data, size, extLower, normTarget, outBytes, matched);
-    return matched ? ok : TryExtractSystemRetroArchive(archivePath, data, size, extLower, normTarget, outBytes);
+    return matched ? ok : TryExtractPkgMiddlewareArchive(archivePath, data, size, extLower, normTarget, outBytes);
 }
 
 } // namespace Explorer2::ArchiveReaders

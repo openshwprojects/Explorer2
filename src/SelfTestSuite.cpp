@@ -6093,6 +6093,31 @@ Objects:  {
                                     L"; two folders: " + std::to_wstring(twoGot.size()) + (okTwo ? L" path(s) ok" : L" path(s) WRONG") +
                                     L"; missing file: " + (missingGaveNothing ? L"no object" : L"object made");
         tc.Record(okOne && okTwo && missingGaveNothing, L"Stage13.Test43_DragOut_ShellDataObject_HDrop", detail);
+
+#ifdef _WIN32
+        // Test 13.43b: the same files with their folder written with forward slashes ("C:/...", typed or pasted that way
+        // in the address bar). Windows' file functions take such a path, its shell does not, so nothing in that folder
+        // could be dragged out (the user's report of 2026-11-27: every drag out of "W:/WaitingRoom\...\chosen" was
+        // refused). The data object is made with backslashes now, and a typed "W:/folder" opens as "W:\folder".
+        {
+            std::wstring s1 = f1, s2 = f2;
+            std::replace(s1.begin(), s1.end(), L'\\', L'/');
+            std::replace(s2.begin(), s2.end(), L'\\', L'/');
+            IDataObject* slashed = FileEngine::CreateShellDataObject({ s1, s2 });
+            const std::vector<std::wstring> slashGot = hdropPaths(slashed);
+            if (slashed) slashed->Release();
+            const bool okSlashed = sameSet(slashGot, { f1, f2 }) &&
+                std::none_of(slashGot.begin(), slashGot.end(), [](const std::wstring& p) { return p.find(L'/') != std::wstring::npos; });
+            const bool okResolve =
+                FileEngine::ResolveAddressInput(L"W:/WaitingRoom\\Funai_LH7-M32BB\\chosen") == L"W:\\WaitingRoom\\Funai_LH7-M32BB\\chosen" &&
+                FileEngine::ResolveAddressInput(L"w:/") == L"w:\\" &&
+                FileEngine::ResolveAddressInput(L"//nas/Main/") == L"\\\\nas\\Main" &&
+                FileEngine::ResolveAddressInput(L"ftp://example.com/pub/") == L"ftp://example.com/pub";
+            tc.Record(okSlashed && okResolve, L"Stage13.Test43b_DragOut_FolderWrittenWithForwardSlashes",
+                      L"data object: " + std::to_wstring(slashGot.size()) + (okSlashed ? L" path(s) ok" : L" path(s) WRONG") +
+                      L"; typed W:/ paths: " + (okResolve ? L"backslashes" : L"WRONG"));
+        }
+#endif
     }
 
     // Test 13.44: the "Programy" list is read on a worker thread and the read ends (a registry error used to be
@@ -9446,6 +9471,83 @@ static void RunStage16Tests(TestCounter& tc) {
                       L", dllFound=" + std::to_wstring(dllFound));
         }
 
+        // Test 16.37d: Recycle-Bin & permanent delete jobs on a live locked file must map Shell CopyEngine
+        // HRESULT 0x80270027 (COPYENGINE_E_SHARING_VIOLATION_SRC) to ERROR_SHARING_VIOLATION (never raw
+        // ERROR_GEN_FAILURE) so ShowDeleteFailures always opens the Unlocker dialog, and RetryFailedInJob
+        // removes the file cleanly once unlocked.
+        {
+            const std::wstring lockedBinTarget = lockRoot + L"\\locked_for_kosz.exe";
+            PathUtils::WriteFileBytes(lockedBinTarget, "MZ_LOCKED_RECYCLE_TEST", 22);
+            const std::wstring readyBin = lockRoot + L"\\rdy_kosz.flg";
+            PROCESS_INFORMATION piKosz = {};
+            bool errMappedForUnlocker = false;
+            bool retryDeletedCleanly = false;
+
+            if (spawnLockHelper(L"file", lockedBinTarget, readyBin, piKosz)) {
+                TransferManager tmKosz;
+                tmKosz.Initialize(nullptr);
+                const bool hasBin = !TransferManager::PathHasNoRecycleBin(lockedBinTarget);
+                const int jid = tmKosz.EnqueueDelete({ lockedBinTarget }, /*permanent=*/!hasBin);
+                TransferCompletionEvent doneEv = {};
+                bool gotEv = false;
+                const ULONGLONG tEnd = GetTickCount64() + 6000ULL;
+                while (GetTickCount64() < tEnd && !gotEv) {
+                    auto evs = tmKosz.TakeCompletionEvents();
+                    for (const auto& ev : evs) {
+                        if (ev.jobId == jid) { doneEv = ev; gotEv = true; break; }
+                    }
+                    if (!gotEv) Sleep(15);
+                }
+
+                if (gotEv && doneEv.finalState == TransferJobState::CompletedWithErrors && !doneEv.firstErrors.empty()) {
+                    const DWORD wErr = doneEv.firstErrors[0].win32Error;
+                    // Either Recycle Bin mapped 0x80270027 -> ERROR_SHARING_VIOLATION / ERROR_ACCESS_DENIED,
+                    // or this volume has Recycle Bin disabled (ERROR_NOT_SUPPORTED in notRecyclablePaths).
+                    errMappedForUnlocker =
+                        (wErr == ERROR_SHARING_VIOLATION || wErr == ERROR_ACCESS_DENIED ||
+                         (!doneEv.notRecyclablePaths.empty() && wErr == ERROR_NOT_SUPPORTED));
+                }
+
+                FileLockInspector::TerminateLockingProcesses({ piKosz.dwProcessId }, 2000u);
+                WaitForSingleObject(piKosz.hProcess, 2000u);
+                closeProcHandles(piKosz);
+
+                if (gotEv && doneEv.notRecyclablePaths.empty()) {
+                    if (tmKosz.RetryFailedInJob(jid)) {
+                        const ULONGLONG tRetry = GetTickCount64() + 6000ULL;
+                        while (GetTickCount64() < tRetry) {
+                            auto evs = tmKosz.TakeCompletionEvents();
+                            bool fin = false;
+                            for (const auto& ev : evs) {
+                                if (ev.jobId == jid) {
+                                    retryDeletedCleanly = (ev.finalState == TransferJobState::Completed) &&
+                                                          (GetFileAttributesW(lockedBinTarget.c_str()) == INVALID_FILE_ATTRIBUTES);
+                                    fin = true;
+                                }
+                            }
+                            if (fin) break;
+                            Sleep(15);
+                        }
+                        FileEngine feClean;
+                        const std::wstring wantOrig = PathUtils::NormalizePathKey(lockedBinTarget);
+                        for (const FileEntry& be : feClean.EnumerateDirectory(L"RECYCLE_BIN", true, true, Lang::PL)) {
+                            if (PathUtils::NormalizePathKey(be.originalPath) == wantOrig) {
+                                FileEngine::DeleteRecycleBinItemPermanently(be.fullPath);
+                            }
+                        }
+                    }
+                } else {
+                    retryDeletedCleanly = TransferManager::DeleteTreeNow(lockedBinTarget);
+                }
+                tmKosz.Shutdown();
+            }
+
+            tc.Record(errMappedForUnlocker && retryDeletedCleanly,
+                      L"Stage16.Test37d_RecycleBinDeleteOnLockedFile_MapsShellErrorForUnlocker",
+                      L"errMapped=" + std::to_wstring(errMappedForUnlocker) +
+                      L", retryDeleted=" + std::to_wstring(retryDeletedCleanly));
+        }
+
         TransferManager::DeleteTreeNow(lockRoot);
     }
 
@@ -9997,6 +10099,66 @@ static void RunStage16Tests(TestCounter& tc) {
                   L", scrollbarsInteractive=" + std::to_wstring(scrollbarsInteractive ? 1 : 0) +
                   L", colResizeWorks=" + std::to_wstring(colResizeWorks ? 1 : 0) +
                   L", docScrollbarWorks=" + std::to_wstring(docScrollbarWorks ? 1 : 0));
+    }
+    {
+        // SATA SMART without administrator rights: the disk driver's failure prediction (IOCTL_STORAGE_PREDICT_FAILURE)
+        // gives the drive's attribute table without its thresholds, and the drive's own verdict. What the disk panel
+        // makes of such a table.
+        uint8_t table[512] = {};
+        table[0] = 0x10;                                  // revision 16
+        auto put = [&table](int slot, int id, uint16_t flags, int current, int worst, uint64_t raw) {
+            uint8_t* e = table + 2 + slot * 12;
+            e[0] = static_cast<uint8_t>(id);
+            e[1] = static_cast<uint8_t>(flags & 0xFF);
+            e[2] = static_cast<uint8_t>(flags >> 8);
+            e[3] = static_cast<uint8_t>(current);
+            e[4] = static_cast<uint8_t>(worst);
+            for (int b = 0; b < 6; ++b) e[5 + b] = static_cast<uint8_t>(raw >> (8 * b));
+        };
+        put(0, 5, 0x0033, 100, 100, 0);                   // reallocated sectors (pre-failure)
+        put(1, 9, 0x0032, 58, 58, 18465);                 // power-on hours
+        put(2, 12, 0x0032, 99, 99, 1828);                 // power cycles
+        put(3, 194, 0x0002, 196, 100, 27ull | (12ull << 16) | (45ull << 32));   // 27 C now (lowest 12, highest 45)
+        put(4, 197, 0x0022, 100, 100, 2);                 // 2 pending sectors: a warning
+        uint8_t empty[512] = {};
+        uint8_t tempOnly[512] = {};
+        std::memcpy(tempOnly, table, 2);
+        std::memcpy(tempOnly + 2, table + 2 + 3 * 12, 12);   // only a temperature entry: nothing to trust as an ATA table
+        bool ok = AtaSmart::LooksLikeAttributeTable(table) && !AtaSmart::LooksLikeAttributeTable(empty) &&
+                  !AtaSmart::LooksLikeAttributeTable(tempOnly);
+
+        auto row = [](const HwPhysicalDisk& pd, int id) -> const HwSmartAttr* {
+            for (const auto& a : pd.smartAttrs) if (a.id == id) return &a;
+            return nullptr;
+        };
+        HwPhysicalDisk passed;
+        AtaSmart::ApplyTable(passed, table, nullptr, 0);
+        bool thresholdsUnknown = true;
+        for (const auto& a : passed.smartAttrs) if (a.id > 0 && a.threshold != -1) thresholdsUnknown = false;
+        ok = ok && passed.smartState == HwSmartState::Ok && passed.smartAttrs.size() == 6 &&
+             passed.smartAttrs[0].id == 0 && passed.smartAttrs[0].name == L"SMART Overall Health" &&
+             passed.smartAttrs[0].rawText == L"PASSED" && passed.smartAttrs[0].status == 0 && thresholdsUnknown &&
+             passed.powerOnHours == 18465 && passed.powerCycles == 1828 && passed.tempC == 27 &&
+             row(passed, 197) && row(passed, 197)->status == 1 && passed.healthLevel == 1;
+
+        // The drive says it is failing: the panel says so, thresholds or not
+        HwPhysicalDisk failing;
+        AtaSmart::ApplyTable(failing, table, nullptr, 1);
+        ok = ok && !failing.smartAttrs.empty() && failing.smartAttrs[0].rawText == L"FAILING" &&
+             failing.smartAttrs[0].status == 2 && failing.healthLevel == 2;
+
+        // Elevated, with the threshold table: no verdict row, known thresholds, and a pre-failure value at its threshold
+        // fails
+        uint8_t thr[512] = {};
+        thr[2] = 5;
+        thr[3] = 100;                                     // reallocated sectors: threshold 100, value 100
+        HwPhysicalDisk elevated;
+        AtaSmart::ApplyTable(elevated, table, thr, -1);
+        ok = ok && elevated.smartAttrs.size() == 5 && row(elevated, 5) && row(elevated, 5)->threshold == 100 &&
+             row(elevated, 5)->status == 2 && row(elevated, 9) && row(elevated, 9)->threshold == 0 && elevated.healthLevel == 2;
+        tc.Record(ok, L"Stage16.Test44_AtaSmart_TableWithoutAdmin_ThresholdsUnknownAndVerdict",
+                  L"rows=" + std::to_wstring(passed.smartAttrs.size()) + L", health=" + std::to_wstring(passed.healthLevel) +
+                  L", failingHealth=" + std::to_wstring(failing.healthLevel) + L", elevatedHealth=" + std::to_wstring(elevated.healthLevel));
     }
 }
 

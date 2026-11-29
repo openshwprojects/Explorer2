@@ -4156,15 +4156,118 @@ RecycleBatchResult RecycleBatchViaShell(const std::vector<std::wstring>& paths, 
     return result;
 }
 
+bool IsShellNotRecyclableHresult(HRESULT hr) {
+    switch (static_cast<uint32_t>(hr)) {
+    case 0x80270036u: // COPYENGINE_E_RECYCLE_FORCE_NUKE
+    case 0x80270037u: // COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+    case 0x80270038u: // COPYENGINE_E_RECYCLE_PATH_TOO_LONG
+    case 0x8027003Au: // COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::wstring DescribeShellError(HRESULT hr, DWORD& outWin32) {
     if (HRESULT_FACILITY(hr) == FACILITY_WIN32) {
         outWin32 = static_cast<DWORD>(HRESULT_CODE(hr));
         return FormatWin32Err(outWin32);
     }
+
+    // Map Windows Shell IFileOperation CopyEngine (FACILITY_SHELL = 0x27, <sherrors.h>) and
+    // COM Storage (FACILITY_STORAGE = 0x03) HRESULTs to canonical Win32 error codes so callers
+    // (such as FileLockInspector / ShowDeleteFailures) detect file locks and ACL blocks reliably.
+    switch (static_cast<uint32_t>(hr)) {
+    case 0x80270027u: // COPYENGINE_E_SHARING_VIOLATION_SRC
+    case 0x80270028u: // COPYENGINE_E_SHARING_VIOLATION_DEST
+    case 0x80030020u: // STG_E_SHAREVIOLATION
+        outWin32 = ERROR_SHARING_VIOLATION;
+        return FormatWin32Err(outWin32);
+
+    case 0x80030021u: // STG_E_LOCKVIOLATION
+        outWin32 = ERROR_LOCK_VIOLATION;
+        return FormatWin32Err(outWin32);
+
+    case 0x80270002u: // COPYENGINE_E_REQUIRES_ELEVATION
+    case 0x80270021u: // COPYENGINE_E_ACCESS_DENIED_SRC
+    case 0x80270022u: // COPYENGINE_E_ACCESS_DENIED_DEST
+    case 0x8027003Fu: // COPYENGINE_E_ACCESSDENIED_READONLY
+    case 0x80030005u: // STG_E_ACCESSDENIED
+        outWin32 = ERROR_ACCESS_DENIED;
+        return FormatWin32Err(outWin32);
+
+    case 0x8027003Du: // COPYENGINE_E_DIR_NOT_EMPTY
+        outWin32 = ERROR_DIR_NOT_EMPTY;
+        return FormatWin32Err(outWin32);
+
+    case 0x80270000u: // COPYENGINE_E_USER_CANCELLED
+    case 0x80270001u: // COPYENGINE_E_CANCELLED
+    case 0x80004004u: // E_ABORT
+        outWin32 = ERROR_CANCELLED;
+        return FormatWin32Err(outWin32);
+
+    case 0x8027001Du: // COPYENGINE_E_PATH_TOO_DEEP_SRC
+    case 0x8027001Eu: // COPYENGINE_E_PATH_TOO_DEEP_DEST
+    case 0x8027003Bu: // COPYENGINE_E_NEWFILE_NAME_TOO_LONG
+    case 0x8027003Cu: // COPYENGINE_E_NEWFOLDER_NAME_TOO_LONG
+        outWin32 = ERROR_FILENAME_EXCED_RANGE;
+        return FormatWin32Err(outWin32);
+
+    case 0x80270023u: // COPYENGINE_E_PATH_NOT_FOUND_SRC
+    case 0x80270024u: // COPYENGINE_E_PATH_NOT_FOUND_DEST
+        outWin32 = ERROR_PATH_NOT_FOUND;
+        return FormatWin32Err(outWin32);
+
+    case 0x80270025u: // COPYENGINE_E_NET_DISCONNECT_SRC
+    case 0x80270026u: // COPYENGINE_E_NET_DISCONNECT_DEST
+    case 0x80270035u: // COPYENGINE_E_CANT_REACH_SOURCE
+        outWin32 = ERROR_BAD_NETPATH;
+        return FormatWin32Err(outWin32);
+
+    case 0x8027000Du: // COPYENGINE_E_FILE_TOO_LARGE
+        outWin32 = ERROR_FILE_TOO_LARGE;
+        return FormatWin32Err(outWin32);
+
+    case 0x8027000Eu: // COPYENGINE_E_REMOVABLE_FULL
+    case 0x80270032u: // COPYENGINE_E_DISK_FULL
+    case 0x80270033u: // COPYENGINE_E_DISK_FULL_CLEAN
+        outWin32 = ERROR_DISK_FULL;
+        return FormatWin32Err(outWin32);
+
+    case 0x8027000Fu: case 0x80270010u: case 0x80270011u:
+    case 0x80270012u: case 0x80270013u: case 0x80270014u:
+    case 0x80270015u: case 0x80270016u: case 0x80270017u:
+    case 0x80270018u: case 0x80270019u: case 0x8027001Au:
+        outWin32 = ERROR_WRITE_PROTECT;
+        return FormatWin32Err(outWin32);
+
+    default:
+        break;
+    }
+
     outWin32 = ERROR_GEN_FAILURE;
     wchar_t buf[48] = {};
     swprintf_s(buf, L"HRESULT 0x%08X", static_cast<unsigned>(hr));
     return buf;
+}
+
+// Non-destructive probe for DELETE access & share compatibility when the shell leaves an item behind
+// without reporting a specific Win32 reason (opening with DELETE alone never marks or removes the file).
+DWORD ProbeNonDestructiveDeleteBlockReason(const std::wstring& path) {
+#ifdef _WIN32
+    HANDLE h = CreateFileW(ToExtPath(path).c_str(), DELETE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err != 0 && !IsGoneError(err)) return err;
+        return ERROR_GEN_FAILURE;
+    }
+    CloseHandle(h);
+#else
+    (void)path;
+#endif
+    return ERROR_GEN_FAILURE;
 }
 
 #ifndef _WIN32
@@ -4398,18 +4501,39 @@ void TransferManager::RunRecycleBinPhase(InternalJob& job) {
             } else if (auto it = std::find_if(res.failed.begin(), res.failed.end(),
                                               [&](const std::pair<std::wstring, HRESULT>& f) { return f.first == key; });
                        it != res.failed.end()) {
-                DWORD code = 0;
-                std::wstring msg = DescribeShellError(it->second, code);
-                item.failed = true;
-                addError(item.srcPath, code, msg);
+                if (IsShellNotRecyclableHresult(it->second)) {
+                    item.failed = true;
+                    {
+                        std::lock_guard<std::mutex> jlk(job.jobMutex);
+                        job.notRecyclablePaths.push_back(item.srcPath);
+                    }
+                    addError(item.srcPath, ERROR_NOT_SUPPORTED, kNotRecyclable);
+                } else {
+                    DWORD code = 0;
+                    std::wstring msg = DescribeShellError(it->second, code);
+                    if (code == ERROR_GEN_FAILURE) {
+                        const DWORD probed = ProbeNonDestructiveDeleteBlockReason(item.srcPath);
+                        if (probed != ERROR_GEN_FAILURE) {
+                            code = probed;
+                            msg = FormatWin32Err(code);
+                        }
+                    }
+                    item.failed = true;
+                    addError(item.srcPath, code, msg);
+                }
             } else if (job.cancelled.load(std::memory_order_relaxed)) {
                 // left in place, not an error
             } else if (res.stoppedEarly && batch.size() > 1) {
                 putBack.push_back(idx);   // never reached: an earlier item ended the batch
             } else {
+                const DWORD probed = ProbeNonDestructiveDeleteBlockReason(item.srcPath);
                 item.failed = true;
-                addError(item.srcPath, ERROR_GEN_FAILURE,
-                         L"Element nadal istnieje po przeniesieniu do Kosza / The item is still there after the move to the Recycle Bin");
+                if (probed != ERROR_GEN_FAILURE) {
+                    addError(item.srcPath, probed, FormatWin32Err(probed));
+                } else {
+                    addError(item.srcPath, ERROR_GEN_FAILURE,
+                             L"Element nadal istnieje po przeniesieniu do Kosza / The item is still there after the move to the Recycle Bin");
+                }
             }
         }
 

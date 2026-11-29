@@ -4,7 +4,16 @@
 namespace Formats {
 
 inline bool ParseBvhSkeletonMesh(std::string_view sv, LoadedMesh3D& mesh) {
+    if (sv.size() < 16) return false;
+    const size_t nulScan = std::min<size_t>(sv.size(), 8192u);
+    for (size_t i = 0; i < nulScan; ++i) {
+        if (sv[i] == '\0') return false;
+    }
+    sv = ReaderText::StripUtf8Bom(sv);
     if (sv.find("HIERARCHY") == std::string_view::npos && sv.find("OFFSET") == std::string_view::npos) return false;
+
+    mesh.vertices.clear();
+    mesh.tris.clear();
     mesh.formatName = L"Biovision Hierarchy Motion Capture (.bvh)";
 
     std::vector<Vec3f> stack;
@@ -13,57 +22,61 @@ inline bool ParseBvhSkeletonMesh(std::string_view sv, LoadedMesh3D& mesh) {
     struct BoneSeg { Vec3f a; Vec3f b; };
     std::vector<BoneSeg> bones;
 
+    bool inMotion = false;
     size_t pos = 0;
-    while (pos < sv.size() && bones.size() < 4000) {
-        size_t eol = sv.find('\n', pos);
-        if (eol == std::string_view::npos) eol = sv.size();
-        std::string_view ln = sv.substr(pos, eol - pos);
-        pos = eol + 1;
-        while (!ln.empty() && (ln.front() == ' ' || ln.front() == '\t')) ln.remove_prefix(1);
-        while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.remove_suffix(1);
+    while (pos < sv.size() && bones.size() < 8000u) {
+        std::string_view ln;
+        if (!ReaderText::NextLineSv(sv, pos, ln)) break;
+        ln = ReaderText::TrimCrTabSpace(ln);
         if (ln.empty()) continue;
 
-        if (ln.rfind("MOTION", 0) == 0) break;
-        if (ln.find('{') != std::string_view::npos) {
-            stack.push_back(stack.back());
-        } else if (ln.find('}') != std::string_view::npos) {
-            if (stack.size() > 1) stack.pop_back();
-        } else if (ln.rfind("OFFSET", 0) == 0) {
-            float ox = 0.0f, oy = 0.0f, oz = 0.0f;
-            if (sscanf_s(std::string(ln.substr(6)).c_str(), "%f %f %f", &ox, &oy, &oz) == 3) {
-                Vec3f parent = (stack.size() >= 2) ? stack[stack.size() - 2] : Vec3f{ 0, 0, 0 };
-                Vec3f cur = { parent.x + ox, parent.y + oy, parent.z + oz };
-                stack.back() = cur;
-                // The ROOT's OFFSET only places the skeleton: there is no bone from the origin to it
-                if (stack.size() > 2 && ox * ox + oy * oy + oz * oz > 1e-5f) {
-                    bones.push_back({ parent, cur });
+        if (!inMotion) {
+            if (ln.rfind("MOTION", 0) == 0) {
+                inMotion = true;
+                continue;
+            }
+            if (ln.find('{') != std::string_view::npos) {
+                if (stack.size() < 256u) stack.push_back(stack.back());
+            }
+            if (ln.rfind("OFFSET", 0) == 0) {
+                std::string_view rest = ln.substr(6);
+                std::string_view tx, ty, tz;
+                float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+                if (ReaderText::NextTokenSv(rest, tx) && ReaderText::ParseFloatSv(tx, ox) &&
+                    ReaderText::NextTokenSv(rest, ty) && ReaderText::ParseFloatSv(ty, oy) &&
+                    ReaderText::NextTokenSv(rest, tz) && ReaderText::ParseFloatSv(tz, oz))
+                {
+                    const Vec3f parent = (stack.size() >= 2u) ? stack[stack.size() - 2u] : Vec3f{ 0, 0, 0 };
+                    const Vec3f cur = { parent.x + ox, parent.y + oy, parent.z + oz };
+                    stack.back() = cur;
+                    // ROOT's OFFSET places the skeleton root; bones connect parent joints to child/End Site joints
+                    if (stack.size() > 2u && (ox * ox + oy * oy + oz * oz) > 1e-6f) {
+                        bones.push_back({ parent, cur });
+                    }
                 }
+            }
+            if (ln.find('}') != std::string_view::npos) {
+                if (stack.size() > 1u) stack.pop_back();
+            }
+        } else {
+            if (ReaderText::StartsWithCI(ln, "Frames:")) {
+                std::string_view fRest = ln.substr(7);
+                std::string_view fTok;
+                uint64_t frames = 0;
+                if (ReaderText::NextTokenSv(fRest, fTok) && ReaderText::ParseUint64Sv(fTok, frames) &&
+                    frames > 0 && frames <= 10000000ULL)
+                {
+                    mesh.animFrameCount = static_cast<size_t>(frames);
+                }
+                break;
             }
         }
     }
+
     if (bones.empty()) return false;
 
     for (const auto& b : bones) {
-        float dx = b.b.x - b.a.x, dy = b.b.y - b.a.y, dz = b.b.z - b.a.z;
-        float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-        float r = std::max(0.4f, len * 0.12f);
-        Vec3f mid = { (b.a.x + b.b.x) * 0.5f, (b.a.y + b.b.y) * 0.5f, (b.a.z + b.b.z) * 0.5f };
-        uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
-        // Octahedral bone prism from parent joint (b.a) through mid-ring to child joint (b.b)
-        mesh.vertices.push_back(b.a);
-        mesh.vertices.push_back(b.b);
-        mesh.vertices.push_back({ mid.x + r, mid.y,     mid.z     });
-        mesh.vertices.push_back({ mid.x - r, mid.y,     mid.z     });
-        mesh.vertices.push_back({ mid.x,     mid.y,     mid.z + r });
-        mesh.vertices.push_back({ mid.x,     mid.y,     mid.z - r });
-        mesh.tris.push_back({ base + 0, base + 4, base + 2, {} });
-        mesh.tris.push_back({ base + 0, base + 2, base + 5, {} });
-        mesh.tris.push_back({ base + 0, base + 5, base + 3, {} });
-        mesh.tris.push_back({ base + 0, base + 3, base + 4, {} });
-        mesh.tris.push_back({ base + 1, base + 2, base + 4, {} });
-        mesh.tris.push_back({ base + 1, base + 5, base + 2, {} });
-        mesh.tris.push_back({ base + 1, base + 3, base + 5, {} });
-        mesh.tris.push_back({ base + 1, base + 4, base + 3, {} });
+        MeshBuild3D::AppendOctahedralBonePrism(mesh, b.a, b.b, 0.12f, 0.02f);
     }
     return !mesh.tris.empty();
 }

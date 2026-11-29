@@ -37,19 +37,9 @@ inline bool InspectPosixTarOrTarGz(
     outInfo.formatName = (extLower == L".ova") ? L"OVA Virtual Appliance (.ova)" :
                          (isGzip ? L"TAR.GZ" : L"TAR");
     if (isGzip) {
-        uint64_t totalUnp = 0;
-        for (const auto& e : outInfo.entries) {
-            if (!e.isDirectory) totalUnp += e.uncompressedSize;
-        }
-        for (auto& e : outInfo.entries) {
-            if (!e.isDirectory) {
-                e.compressedSize = (totalUnp > 0)
-                    ? ((static_cast<uint64_t>(size) * e.uncompressedSize) / totalUnp)
-                    : size;
-                e.compressionMethod = 8;
-            }
-        }
+        DetailDiskAndGameArc::ProrateOuterStreamSizes(outInfo.entries, size);
     }
+    DetailDiskAndGameArc::FinalizeArchiveTotals(outInfo);
     outInfo.valid = true;
     return true;
 }

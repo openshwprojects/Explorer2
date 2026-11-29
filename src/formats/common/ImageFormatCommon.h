@@ -2438,15 +2438,16 @@ inline void CollectAllZipEntryNames(const uint8_t* data, size_t size, std::vecto
     }
     if (outNames.empty()) {
         size_t p = 0;
-        while (p + 30 <= size && DetailLayeredAndHdrImg::RdU32LE(data + p) == 0x04034B50u) {
+        while (size - p >= 30u && DetailLayeredAndHdrImg::RdU32LE(data + p) == 0x04034B50u) {
             uint16_t flags = DetailLayeredAndHdrImg::RdU16LE(data + p + 6);
             uint32_t cSize = DetailLayeredAndHdrImg::RdU32LE(data + p + 18);
             uint16_t fnLen = DetailLayeredAndHdrImg::RdU16LE(data + p + 26);
             uint16_t exLen = DetailLayeredAndHdrImg::RdU16LE(data + p + 28);
-            if (p + 30u + fnLen > size) break;
+            if (fnLen > size - p - 30u) break;
             outNames.emplace_back(reinterpret_cast<const char*>(data + p + 30), fnLen);
-            if ((flags & 0x08u) != 0 || p + 30u + fnLen + exLen + cSize > size) break;
-            p += 30u + fnLen + exLen + cSize;
+            const uint64_t step64 = 30ULL + fnLen + exLen + cSize;
+            if ((flags & 0x08u) != 0 || step64 > size - p) break;
+            p += static_cast<size_t>(step64);
         }
     }
 }
@@ -5787,7 +5788,13 @@ inline bool DecodePsOrPdfArtwork(const uint8_t* data, size_t size, const std::ws
 
 struct StitchPt { float x, y; int colorIdx; bool jump; };
 
-inline bool RenderEmbroideryStitches(const std::vector<StitchPt>& pts, const std::wstring& label, ExtendedImageInfo& outInfo) {
+inline bool RenderEmbroideryStitches(
+    const std::vector<StitchPt>& pts,
+    const std::wstring& label,
+    ExtendedImageInfo& outInfo,
+    const uint8_t (*customPalette)[3] = nullptr,
+    int customPaletteCount = 0)
+{
     if (pts.empty()) return false;
     bool hasNonJumpStitch = false;
     for (size_t i = 1; i < pts.size(); ++i) {
@@ -5832,10 +5839,19 @@ inline bool RenderEmbroideryStitches(const std::vector<StitchPt>& pts, const std
         int y0 = static_cast<int>(H * 0.5f + (pts[i - 1].y - midY) * scale);
         int x1 = static_cast<int>(W * 0.5f + (pts[i].x - midX) * scale);
         int y1 = static_cast<int>(H * 0.5f + (pts[i].y - midY) * scale);
-        int ci = pts[i].colorIdx % 12;
-        DetailVectorAndRawImg::DrawLineBGRA(
-            outInfo.bgraPixels, W, H, x0, y0, x1, y1,
-            kThreadColors[ci][0], kThreadColors[ci][1], kThreadColors[ci][2], 2);
+        uint8_t tr = 248, tg = 250, tb = 252;
+        if (customPalette && customPaletteCount > 0) {
+            const int ci = std::clamp(pts[i].colorIdx, 0, customPaletteCount - 1);
+            tr = customPalette[ci][0];
+            tg = customPalette[ci][1];
+            tb = customPalette[ci][2];
+        } else {
+            const int ci = ((pts[i].colorIdx % 12) + 12) % 12;
+            tr = kThreadColors[ci][0];
+            tg = kThreadColors[ci][1];
+            tb = kThreadColors[ci][2];
+        }
+        DetailVectorAndRawImg::DrawLineBGRA(outInfo.bgraPixels, W, H, x0, y0, x1, y1, tr, tg, tb, 2);
     }
     outInfo.valid = true;
     return true;

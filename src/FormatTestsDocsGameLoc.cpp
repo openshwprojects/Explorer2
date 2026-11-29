@@ -51,6 +51,8 @@ inline uint64_t HashDocContent(const ParsedOfficeDocument& d) {
 
 } // namespace
 
+void RunFormatTestsDocsSubPcapTracker(TestCounter& tc);
+
 void RunFormatTestsDocsGameLoc(TestCounter& tc) {
     const std::wstring docsDir   = TestDataDir() + L"\\docs";
     const std::wstring dataDir   = TestDataDir() + L"\\data";
@@ -606,6 +608,8 @@ void RunFormatTestsDocsGameLoc(TestCounter& tc) {
 
     for (const auto& f : createdDocFiles) DeleteFileW(f.c_str());
     RemoveDirectoryW(workDir.c_str());
+
+    RunFormatTestsDocsSubPcapTracker(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

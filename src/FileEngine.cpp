@@ -2856,6 +2856,20 @@ bool FileEngine::CopyTextToClipboard(HWND hwnd, const std::wstring& text) {
     return true;
 }
 
+// Windows' shell (SHParseDisplayName and the like) refuses a path written with forward slashes - "W:/folder\file.jpg"
+// gives E_INVALIDARG - while the file functions take either separator. So a folder typed or pasted as "W:/folder"
+// opened and listed fine, but nothing in it could be dragged out to Chrome or the desktop. Drive and UNC paths get
+// backslashes; anything else (FTP, repository URLs, Linux paths) is left as it is.
+static std::wstring WithWindowsSeparators(std::wstring path) {
+#ifdef _WIN32
+    const wchar_t d = path.empty() ? L'\0' : path[0];
+    const bool drive = path.size() >= 2 && path[1] == L':' && ((d >= L'A' && d <= L'Z') || (d >= L'a' && d <= L'z'));
+    const bool unc = path.size() >= 2 && (path[0] == L'\\' || path[0] == L'/') && (path[1] == L'\\' || path[1] == L'/');
+    if (drive || unc) std::replace(path.begin(), path.end(), L'/', L'\\');
+#endif
+    return path;
+}
+
 // Items of one folder are passed relative to it, as Windows Explorer does; items from different folders (search
 // results) relative to the desktop, the root of the shell namespace.
 IDataObject* FileEngine::CreateShellDataObject(const std::vector<std::wstring>& paths) {
@@ -2863,7 +2877,7 @@ IDataObject* FileEngine::CreateShellDataObject(const std::vector<std::wstring>& 
     absolute.reserve(paths.size());
     for (const auto& p : paths) {
         PIDLIST_ABSOLUTE pidl = nullptr;
-        if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) absolute.push_back(pidl);
+        if (SUCCEEDED(SHParseDisplayName(WithWindowsSeparators(p).c_str(), nullptr, &pidl, 0, nullptr)) && pidl) absolute.push_back(pidl);
     }
     if (absolute.empty()) return nullptr;
 
@@ -3000,7 +3014,9 @@ std::wstring FileEngine::ResolveAddressInput(std::wstring_view rawInput, const s
         }
     }
 
-    std::wstring clean = PathUtils::TrimTrailingSlashes(s);
+    // "W:/folder" becomes "W:\folder": every navigation comes through here, the saved last folder at start-up as well,
+    // and the paths of the listed items are built from the folder's (see WithWindowsSeparators)
+    std::wstring clean = WithWindowsSeparators(PathUtils::TrimTrailingSlashes(s));
 #ifndef _WIN32
     if (clean == L"~" || clean.rfind(L"~/", 0) == 0 || clean.rfind(L"~\\", 0) == 0) {
         const char* home = std::getenv("HOME");

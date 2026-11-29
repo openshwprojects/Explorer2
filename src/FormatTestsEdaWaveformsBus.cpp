@@ -16,6 +16,8 @@
 
 namespace Explorer2::SelfTestSuite {
 
+void RunFormatTestsEdaKiCadPld(TestCounter& tc);
+
 namespace {
 
 using namespace ::Explorer2::TestBytes;
@@ -1365,6 +1367,8 @@ void RunFormatTestsEdaWaveformsBus(TestCounter& tc) {
 
     for (const auto& f : createdFiles) DeleteFileW(f.c_str());
     RemoveDirectoryW(workDir.c_str());
+
+    RunFormatTestsEdaKiCadPld(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

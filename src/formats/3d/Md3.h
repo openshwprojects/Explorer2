@@ -4,68 +4,86 @@
 
 namespace Formats {
 
-// Returns true when the file was handled here; `mesh` then holds the result (or its status message).
-// false: not this format, the caller tries the next reader.
 inline bool ParseMd3File(const std::wstring& ext, const std::vector<uint8_t>& buf, uint64_t fileSize, LoadedMesh3D& mesh,
                  uint64_t generation, const std::atomic<uint64_t>* activeGen) {
     using MeshBuild3D::FinalizeMeshBoundsAndNormals;
-    (void)ext; (void)fileSize; (void)generation; (void)activeGen;
-    // 6. Quake III MD3 Parser (.md3 - magic "IDP3" 0x33504449, version 15)
-    // Header: ident, version, name[64], flags (72), frames (76), tags (80), surfaces (84), skins (88),
-    // then the offsets of frames (92), tags (96), surfaces (100) and the end (104). A surface: ident,
-    // name[64], flags (68), frames (72), shaders (76), vertices (80), triangles (84), then the offsets of
-    // triangles (88), shaders (92), texture coordinates (96), vertices (100) and the end (104).
-    if (ext == L".md3" || (buf.size() >= 108 && std::memcmp(buf.data(), "IDP3", 4) == 0)) {
-        if (buf.size() >= 108 && std::memcmp(buf.data(), "IDP3", 4) == 0) {
-            int32_t version = 0, numFrames = 0, numSurfaces = 0, ofsSurfaces = 0;
-            std::memcpy(&version, buf.data() + 4, 4);
-            std::memcpy(&numFrames, buf.data() + 76, 4);
-            std::memcpy(&numSurfaces, buf.data() + 84, 4);
-            std::memcpy(&ofsSurfaces, buf.data() + 100, 4);
-            if (numSurfaces > 0 && ofsSurfaces >= 108 && static_cast<size_t>(ofsSurfaces) < buf.size()) {
-                mesh.formatName = L"Quake III Model (.md3)";
-                mesh.animFrameCount = static_cast<size_t>(std::max(1, numFrames));
-                size_t surfOff = static_cast<size_t>(ofsSurfaces);
-                for (int s = 0; s < numSurfaces && surfOff + 108 <= buf.size(); ++s) {
-                    const uint8_t* sp = buf.data() + surfOff;
-                    if (std::memcmp(sp, "IDP3", 4) != 0) break;
-                    int32_t sVerts = 0, sTris = 0, ofsTris = 0, ofsXyz = 0, ofsEnd = 0;
-                    std::memcpy(&sVerts, sp + 80, 4);
-                    std::memcpy(&sTris,  sp + 84, 4);
-                    std::memcpy(&ofsTris, sp + 88, 4);
-                    std::memcpy(&ofsXyz,  sp + 100, 4);
-                    std::memcpy(&ofsEnd,  sp + 104, 4);
-                    if (sVerts > 0 && sTris > 0 &&
-                        ofsXyz > 0 && surfOff + ofsXyz + static_cast<size_t>(sVerts) * 8 <= buf.size() &&
-                        ofsTris > 0 && surfOff + ofsTris + static_cast<size_t>(sTris) * 12 <= buf.size())
-                    {
-                        uint32_t baseV = static_cast<uint32_t>(mesh.vertices.size());
-                        const uint8_t* vp = sp + ofsXyz;
-                        for (int v = 0; v < sVerts; ++v) {
-                            int16_t xyz[4] = {};
-                            std::memcpy(xyz, vp + v * 8, 8);
-                            mesh.vertices.push_back({ xyz[0] / 64.0f, xyz[2] / 64.0f, -xyz[1] / 64.0f });
-                        }
-                        const uint8_t* tp = sp + ofsTris;
-                        for (int t = 0; t < sTris; ++t) {
-                            int32_t idx[3] = {};
-                            std::memcpy(idx, tp + t * 12, 12);
-                            if (idx[0] >= 0 && idx[0] < sVerts && idx[1] >= 0 && idx[1] < sVerts && idx[2] >= 0 && idx[2] < sVerts) {
-                                mesh.tris.push_back({ baseV + static_cast<uint32_t>(idx[0]),
-                                                      baseV + static_cast<uint32_t>(idx[2]),
-                                                      baseV + static_cast<uint32_t>(idx[1]), {} });
-                            }
-                        }
-                    }
-                    if (ofsEnd <= 0) break;
-                    surfOff += static_cast<size_t>(ofsEnd);
+    (void)fileSize; (void)generation; (void)activeGen;
+    if (ext != L".md3" && (buf.size() < 108 || std::memcmp(buf.data(), "IDP3", 4) != 0)) return false;
+    if (buf.size() < 108 || std::memcmp(buf.data(), "IDP3", 4) != 0) return false;
+
+    const int32_t version     = ByteIO::RdI32LE(buf.data() + 4);
+    const int32_t numFrames   = ByteIO::RdI32LE(buf.data() + 76);
+    const int32_t numSurfaces = ByteIO::RdI32LE(buf.data() + 84);
+    const int32_t ofsSurfaces = ByteIO::RdI32LE(buf.data() + 100);
+    if (version != 15 || numSurfaces <= 0 || numSurfaces > 1024 ||
+        ofsSurfaces < 108 || static_cast<uint64_t>(ofsSurfaces) >= buf.size())
+    {
+        return false;
+    }
+
+    std::string modelName;
+    for (size_t i = 0; i < 64u; ++i) {
+        const uint8_t c = buf[8u + i];
+        if (c == 0u) break;
+        if (c >= 0x20u && c <= 0x7Eu) modelName.push_back(static_cast<char>(c));
+    }
+
+    mesh.vertices.clear();
+    mesh.tris.clear();
+    mesh.formatName = modelName.empty()
+        ? L"Quake III Model (.md3)"
+        : (L"Quake III Model (.md3 \u2014 " + PathUtils::Utf8ToWide(modelName) + L")");
+    mesh.animFrameCount = static_cast<size_t>(std::max<int32_t>(1, numFrames));
+
+    uint64_t surfOff = static_cast<uint64_t>(ofsSurfaces);
+    for (int32_t s = 0; s < numSurfaces && surfOff + 108ULL <= buf.size(); ++s) {
+        const uint8_t* sp = buf.data() + static_cast<size_t>(surfOff);
+        if (std::memcmp(sp, "IDP3", 4) != 0) break;
+
+        const int32_t sVerts  = ByteIO::RdI32LE(sp + 80);
+        const int32_t sTris   = ByteIO::RdI32LE(sp + 84);
+        const int32_t ofsTris = ByteIO::RdI32LE(sp + 88);
+        const int32_t ofsXyz  = ByteIO::RdI32LE(sp + 100);
+        const int32_t ofsEnd  = ByteIO::RdI32LE(sp + 104);
+
+        if (sVerts > 0 && sVerts <= 65536 && sTris > 0 && sTris <= 131072 &&
+            ofsXyz >= 108 && ofsTris >= 108)
+        {
+            const uint64_t xyzEnd  = surfOff + static_cast<uint64_t>(ofsXyz)  + static_cast<uint64_t>(sVerts) * 8ULL;
+            const uint64_t trisEnd = surfOff + static_cast<uint64_t>(ofsTris) + static_cast<uint64_t>(sTris)  * 12ULL;
+            if (xyzEnd <= buf.size() && trisEnd <= buf.size()) {
+                const uint32_t baseV = static_cast<uint32_t>(mesh.vertices.size());
+                const uint8_t* vp = sp + static_cast<size_t>(ofsXyz);
+                for (int32_t v = 0; v < sVerts; ++v) {
+                    const int16_t x = ByteIO::RdI16LE(vp + static_cast<size_t>(v) * 8u + 0u);
+                    const int16_t y = ByteIO::RdI16LE(vp + static_cast<size_t>(v) * 8u + 2u);
+                    const int16_t z = ByteIO::RdI16LE(vp + static_cast<size_t>(v) * 8u + 4u);
+                    mesh.vertices.push_back({ x / 64.0f, z / 64.0f, -y / 64.0f });
                 }
-                FinalizeMeshBoundsAndNormals(mesh);
-                if (mesh.loadedOk) return true;
+                const uint8_t* tp = sp + static_cast<size_t>(ofsTris);
+                for (int32_t t = 0; t < sTris; ++t) {
+                    const int32_t i0 = ByteIO::RdI32LE(tp + static_cast<size_t>(t) * 12u + 0u);
+                    const int32_t i1 = ByteIO::RdI32LE(tp + static_cast<size_t>(t) * 12u + 4u);
+                    const int32_t i2 = ByteIO::RdI32LE(tp + static_cast<size_t>(t) * 12u + 8u);
+                    if (i0 >= 0 && i0 < sVerts && i1 >= 0 && i1 < sVerts && i2 >= 0 && i2 < sVerts &&
+                        i0 != i1 && i1 != i2 && i0 != i2)
+                    {
+                        mesh.tris.push_back({ baseV + static_cast<uint32_t>(i0),
+                                              baseV + static_cast<uint32_t>(i2),
+                                              baseV + static_cast<uint32_t>(i1), {} });
+                    }
+                }
             }
         }
+        if (ofsEnd < 108) break;
+        surfOff += static_cast<uint64_t>(ofsEnd);
     }
-    return false;
+    if (mesh.tris.empty()) {
+        mesh.vertices.clear();
+        return false;
+    }
+    FinalizeMeshBoundsAndNormals(mesh);
+    return mesh.loadedOk;
 }
 
 } // namespace Formats

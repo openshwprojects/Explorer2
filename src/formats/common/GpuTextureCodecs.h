@@ -32,8 +32,8 @@ inline void WritePremulBGRA(uint8_t* dst, uint8_t r, uint8_t g, uint8_t b, uint8
 }
 
 inline void DownscaleIfRequested(uint32_t maxDimension, ExtendedImageInfo& info) {
-    info.origWidth = info.width;
-    info.origHeight = info.height;
+    if (info.origWidth == 0) info.origWidth = info.width;
+    if (info.origHeight == 0) info.origHeight = info.height;
     if (maxDimension == 0 || (info.width <= maxDimension && info.height <= maxDimension)) {
         return;
     }

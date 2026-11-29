@@ -133,11 +133,21 @@ constexpr LoaderDispatch::ImageEntry kWorkstationRetroImageTable[] = {
 
 namespace ImageExt {
 
+bool IsHomeCompOrMobileImageExt(std::wstring_view extLower);
+
 bool IsWorkstationOrRetroImageExt(std::wstring_view extLower) {
-    return LoaderDispatch::HasImageExt(kWorkstationRetroImageTable, extLower);
+    return LoaderDispatch::HasImageExt(kWorkstationRetroImageTable, extLower) ||
+           IsHomeCompOrMobileImageExt(extLower);
 }
 
 } // namespace ImageExt
+
+bool TryDecodeHomeCompOrMobileImage(
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& extLower,
+    uint32_t maxDimension,
+    ExtendedImageInfo& outInfo);
 
 bool TryDecodeWorkstationOrRetroImage(
     const uint8_t* data,
@@ -147,7 +157,8 @@ bool TryDecodeWorkstationOrRetroImage(
     ExtendedImageInfo& outInfo)
 {
     bool matched = false;
-    return LoaderDispatch::DispatchImage(kWorkstationRetroImageTable, data, size, extLower, maxDimension, outInfo, matched);
+    const bool ok = LoaderDispatch::DispatchImage(kWorkstationRetroImageTable, data, size, extLower, maxDimension, outInfo, matched);
+    return matched ? ok : TryDecodeHomeCompOrMobileImage(data, size, extLower, maxDimension, outInfo);
 }
 
 } // namespace Explorer2

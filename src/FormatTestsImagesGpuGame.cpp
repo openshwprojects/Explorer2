@@ -63,6 +63,8 @@ void AssertImgRejected(TestCounter& tc, const wchar_t* testName, const std::vect
 
 } // namespace
 
+void RunFormatTestsImagesRasterHdr(TestCounter& tc);
+
 void RunFormatTestsImagesGpuGame(TestCounter& tc) {
     const std::wstring imagesDir = TestDataDir() + L"\\images";
 
@@ -943,6 +945,8 @@ void RunFormatTestsImagesGpuGame(TestCounter& tc) {
         AssertImgRejected(tc, L"Stage15.Images.XWindowDumpXwd_RejectTruncatedScanlines",
                           std::vector<uint8_t>(xwdPseudo.begin(), xwdPseudo.begin() + 132u), L".xwd");
     }
+
+    RunFormatTestsImagesRasterHdr(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

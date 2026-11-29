@@ -68,8 +68,17 @@ constexpr LoaderDispatch::MeshEntry kEngineeringGameMeshTable[] = {
 };
 } // namespace
 
+bool IsTilesOrCfd3DExtension(const std::wstring& extLower);
+bool TryParseTilesOrCfdMesh(
+    const std::wstring& extLower,
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& fullPath,
+    LoadedMesh3D& outMesh);
+
 bool IsEngineeringOrGame3DExtension(const std::wstring& extLower) {
-    return LoaderDispatch::HasMeshExt(kEngineeringGameMeshTable, extLower);
+    return LoaderDispatch::HasMeshExt(kEngineeringGameMeshTable, extLower) ||
+           IsTilesOrCfd3DExtension(extLower);
 }
 
 bool TryParseEngineeringOrGameMesh(
@@ -80,7 +89,8 @@ bool TryParseEngineeringOrGameMesh(
     LoadedMesh3D& outMesh)
 {
     bool matched = false;
-    return LoaderDispatch::DispatchMesh(kEngineeringGameMeshTable, extLower, data, size, fullPath, outMesh, matched);
+    const bool ok = LoaderDispatch::DispatchMesh(kEngineeringGameMeshTable, extLower, data, size, fullPath, outMesh, matched);
+    return matched ? ok : TryParseTilesOrCfdMesh(extLower, data, size, fullPath, outMesh);
 }
 
 } // namespace MeshReaders
