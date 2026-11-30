@@ -220,7 +220,7 @@ inline bool ParseDreamSourceLabDsl(
         }
 
         if (sampleCursor > 0ULL) {
-            maxSampleIdx = std::max(maxSampleIdx, sampleCursor - 1ULL);
+            maxSampleIdx = std::max<uint64_t>(maxSampleIdx, sampleCursor - 1ULL);
             sigs.push_back(std::move(ws));
         }
     }

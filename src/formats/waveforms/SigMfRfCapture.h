@@ -146,7 +146,7 @@ inline bool ParseSigMfRfCapture(
     const double maxFreq  = centerHz + sampleRate * 0.5;
     uint64_t maxSampleEnd = std::max<uint64_t>(1000ULL, decodedSamples);
     for (const auto& a : annots) maxSampleEnd = std::max(maxSampleEnd, a.sampleStart + a.sampleCount);
-    for (const auto& c : captures) maxSampleEnd = std::max(maxSampleEnd, c.sampleStart + 1000ULL);
+    for (const auto& c : captures) maxSampleEnd = std::max<uint64_t>(maxSampleEnd, c.sampleStart + 1000ULL);
 
     const float frameW = 84.0f;
     const float specH  = 34.0f;

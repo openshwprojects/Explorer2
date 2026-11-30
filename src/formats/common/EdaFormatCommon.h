@@ -39,7 +39,8 @@ inline void ListCompanionFilesByExt(
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
 #else
-    const std::string dirUtf8 = PathUtils::WideToUtf8(dir);
+    // NativePath turns '\' into '/' (callers and the self-tests build paths like "/tmp/x\name.sch"), as FindFirstFileW does
+    const std::string dirUtf8 = Compat::NativePath(dir.c_str());
     DIR* dp = opendir(dirUtf8.c_str());
     if (!dp) return;
     while (struct dirent* ent = readdir(dp)) {

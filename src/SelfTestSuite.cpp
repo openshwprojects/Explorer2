@@ -9475,6 +9475,8 @@ static void RunStage16Tests(TestCounter& tc) {
         // HRESULT 0x80270027 (COPYENGINE_E_SHARING_VIOLATION_SRC) to ERROR_SHARING_VIOLATION (never raw
         // ERROR_GEN_FAILURE) so ShowDeleteFailures always opens the Unlocker dialog, and RetryFailedInJob
         // removes the file cleanly once unlocked.
+        // Windows only: Linux has no share modes, so a file another process holds open is deleted at once.
+#ifdef _WIN32
         {
             const std::wstring lockedBinTarget = lockRoot + L"\\locked_for_kosz.exe";
             PathUtils::WriteFileBytes(lockedBinTarget, "MZ_LOCKED_RECYCLE_TEST", 22);
@@ -9547,6 +9549,7 @@ static void RunStage16Tests(TestCounter& tc) {
                       L"errMapped=" + std::to_wstring(errMappedForUnlocker) +
                       L", retryDeleted=" + std::to_wstring(retryDeletedCleanly));
         }
+#endif
 
         TransferManager::DeleteTreeNow(lockRoot);
     }

@@ -1,0 +1,2 @@
+# Shell scripts run on Linux (CI runs linux/build_linux.sh in Alpine): a CR at a line end breaks bash
+*.sh text eol=lf

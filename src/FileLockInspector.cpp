@@ -1610,12 +1610,12 @@ void InspectFileLocks(
 
     for (const auto& tgt : cleanTargets) {
         if (cancelFlag && cancelFlag->load()) return;
-        const std::string nat = Compat::NativePath(tgt);
+        const std::string nat = Compat::NativePath(tgt.c_str());
         struct stat st = {};
         if (::lstat(nat.c_str(), &st) != 0) continue;
 
         const std::wstring parentW = PathUtils::GetParentPath(tgt);
-        if (!parentW.empty() && ::access(Compat::NativePath(parentW).c_str(), W_OK | X_OK) != 0 && errno == EACCES) {
+        if (!parentW.empty() && ::access(Compat::NativePath(parentW.c_str()).c_str(), W_OK | X_OK) != 0 && errno == EACCES) {
             recordLinuxPermBlocker(tgt, L"EACCES (parent directory lacks write permission)");
         }
 
@@ -1642,7 +1642,7 @@ void InspectFileLocks(
                 if (cancelFlag && cancelFlag->load()) return;
                 std::wstring curDir = std::move(dirStack.back());
                 dirStack.pop_back();
-                const std::string curNat = Compat::NativePath(curDir);
+                const std::string curNat = Compat::NativePath(curDir.c_str());
                 if (::access(curNat.c_str(), W_OK | X_OK) != 0 && errno == EACCES) {
                     recordLinuxPermBlocker(curDir, L"EACCES (directory lacks write/traverse permission)");
                 }
@@ -1656,7 +1656,7 @@ void InspectFileLocks(
                     childW += PathUtils::Utf8ToWide(de->d_name);
 
                     struct stat cst = {};
-                    if (::lstat(Compat::NativePath(childW).c_str(), &cst) != 0) continue;
+                    if (::lstat(Compat::NativePath(childW.c_str()).c_str(), &cst) != 0) continue;
                     if (S_ISDIR(cst.st_mode)) {
                         ++outReport.scannedDirs;
                         if (dirStack.size() < 4096u) dirStack.push_back(std::move(childW));
@@ -1737,7 +1737,7 @@ void InspectFileLocks(
                     if (!fdTarget.empty() && normTargets.Matches(fdTarget, &matchedDir)) {
                         if (!matchedDir) {
                             struct stat fst = {};
-                            if (::stat(Compat::NativePath(fdTarget).c_str(), &fst) == 0 && S_ISDIR(fst.st_mode)) {
+                            if (::stat(Compat::NativePath(fdTarget.c_str()).c_str(), &fst) == 0 && S_ISDIR(fst.st_mode)) {
                                 matchedDir = true;
                             }
                         }
@@ -2831,7 +2831,7 @@ int HandleLockTestHelperCli(
     if (hLoadedDll) FreeLibrary(hLoadedDll);
     return 0;
 #else
-    const std::string natTarget = Compat::NativePath(targetPath);
+    const std::string natTarget = Compat::NativePath(targetPath.c_str());
     int heldFd = -1;
     void* mappedPtr = nullptr;
     size_t mappedLen = 0;

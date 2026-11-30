@@ -98,7 +98,7 @@ inline bool ParseOpenLogicSnifferOls(const uint8_t* data, size_t size, ParsedEda
     if (sigs.empty()) return false;
 
     const uint64_t minT = samples.front().tick;
-    const uint64_t maxT = std::max(minT + 1ULL, samples.back().tick);
+    const uint64_t maxT = std::max<uint64_t>(minT + 1ULL, samples.back().tick);
 
     out = ParsedEdaBoard{};
     wchar_t title[200] = {};
