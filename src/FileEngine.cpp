@@ -14,6 +14,7 @@
 #include <sddl.h>
 #include <algorithm>
 #include <cwctype>
+#include <regex>
 #ifndef _WIN32
 #include "ToolProcess.h"
 #include "LinuxStorage.h"
@@ -3680,6 +3681,49 @@ void FileEngine::OpenTerminalInFolder(const std::wstring& dirPath) {
 #endif
 }
 
+bool FileEngine::ParseAddressCommand(std::wstring_view input, AddressCommand& out) {
+    out = {};
+    const std::wstring s = PathUtils::Trim(input);
+    if (s.empty()) return false;
+    size_t nameEnd = 0;
+    while (nameEnd < s.size() && !iswspace(s[nameEnd])) ++nameEnd;
+    std::wstring name = PathUtils::ToLower(s.substr(0, nameEnd));
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, L".exe") == 0) name.resize(name.size() - 4);
+#ifdef _WIN32
+    static const wchar_t* const kConsoles[] = { L"cmd", L"powershell", L"pwsh", L"wt", L"wsl", L"bash" };
+#else
+    static const wchar_t* const kConsoles[] = { L"terminal", L"term", L"bash", L"sh", L"zsh", L"fish",
+                                                L"cmd", L"powershell", L"pwsh", L"wt" };
+#endif
+    bool known = false;
+    for (const wchar_t* c : kConsoles) known = known || (name == c);
+    if (!known) return false;
+#ifdef _WIN32
+    out.program = name + L".exe";
+#else
+    out.program = name;
+#endif
+    out.args = PathUtils::Trim(std::wstring_view(s).substr(nameEnd));
+    return true;
+}
+
+bool FileEngine::RunAddressCommand(HWND hwnd, const AddressCommand& cmd, const std::wstring& dir) {
+    if (cmd.program.empty() || dir.empty()) return false;
+#ifdef _WIN32
+    // Windows Terminal opens in its profile's folder unless told otherwise; "-d ." is the folder it was started in
+    // (a path in its arguments would end at a ';', which separates its commands)
+    std::wstring args = cmd.args;
+    if (cmd.program == L"wt.exe" && args.empty()) args = L"-d .";
+    const HINSTANCE r = ShellExecuteW(hwnd, L"open", cmd.program.c_str(), args.empty() ? nullptr : args.c_str(),
+                                      dir.c_str(), SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
+#else
+    (void)hwnd;
+    OpenTerminalInFolder(dir);
+    return true;
+#endif
+}
+
 std::wstring FileEngine::FormatSizeKB(uint64_t bytes) {
     uint64_t kb = (bytes == 0) ? 0 : ((bytes + 1023) / 1024);
     std::wstring raw = std::to_wstring(kb);
@@ -4287,6 +4331,46 @@ void FileEngine::FolderSizeWorkerLoop() {
 
 namespace {
 
+std::regex_constants::syntax_option_type SearchRegexFlags(bool caseSensitive) {
+    auto flags = std::regex_constants::ECMAScript | std::regex_constants::optimize;
+    if (!caseSensitive) flags |= std::regex_constants::icase;
+    return flags;
+}
+
+// Whether the regex is found in a name. A pattern the library gives up on (MSVC throws on too much backtracking)
+// matches nothing rather than ending the search.
+bool RegexFindsIn(const std::wregex& re, const wchar_t* name) {
+    try {
+        return std::regex_search(name, re);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+} // namespace
+
+bool FileEngine::IsValidSearchRegex(const std::wstring& pattern, bool caseSensitive, std::wstring* error) {
+    try {
+        std::wregex re(pattern, SearchRegexFlags(caseSensitive));
+        (void)re;
+        return true;
+    } catch (const std::exception& e) {
+        if (error) *error = PathUtils::Utf8ToWide(e.what());
+        return false;
+    }
+}
+
+bool FileEngine::SearchRegexMatches(const std::wstring& pattern, bool caseSensitive, const std::wstring& name) {
+    try {
+        const std::wregex re(pattern, SearchRegexFlags(caseSensitive));
+        return RegexFindsIn(re, name.c_str());
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+namespace {
+
 bool FastSubstrMatch(const wchar_t* hay, const std::wstring& needle, bool caseSensitive) {
     if (needle.empty()) return true;
     size_t nLen = needle.size();
@@ -4563,7 +4647,16 @@ void FileEngine::SearchWorkerLoop() {
         ULONGLONG lastNotifyTick = startTick;
 
         std::wstring needle = opts.caseSensitive ? opts.query : PathUtils::ToLower(opts.query);
-        bool hasWildcard = (needle.find(L'*') != std::wstring::npos || needle.find(L'?') != std::wstring::npos);
+        bool hasWildcard = !opts.useRegex && (needle.find(L'*') != std::wstring::npos || needle.find(L'?') != std::wstring::npos);
+        // A regex query (the window checked it before it started the search: one that does not compile finds nothing)
+        std::unique_ptr<std::wregex> nameRegex;
+        if (opts.useRegex && !opts.query.empty()) {
+            try {
+                nameRegex = std::make_unique<std::wregex>(opts.query, SearchRegexFlags(opts.caseSensitive));
+            } catch (const std::exception&) {
+                nameRegex.reset();
+            }
+        }
 
         // Parse custom extension list (e.g. ".cs;.cpp;png")
         std::vector<std::wstring> customExts;
@@ -4697,6 +4790,8 @@ void FileEngine::SearchWorkerLoop() {
                 bool nameMatched = false;
                 if (needle.empty()) {
                     nameMatched = true;
+                } else if (opts.useRegex) {
+                    nameMatched = nameRegex && RegexFindsIn(*nameRegex, name);
                 } else if (hasWildcard) {
                     nameMatched = PathMatchSpecW(name, needle.c_str()) != FALSE;
                 } else {
@@ -4704,7 +4799,7 @@ void FileEngine::SearchWorkerLoop() {
                 }
 
                 if (!nameMatched) {
-                    if (opts.searchContent && !isDir && !needle.empty() && fsize > 0 && fsize <= 4 * 1024 * 1024) {
+                    if (opts.searchContent && !opts.useRegex && !isDir && !needle.empty() && fsize > 0 && fsize <= 4 * 1024 * 1024) {
                         uint32_t cat = ClassifyExtCategory(extLo);
                         if (cat == SEARCH_CAT_CODE || extLo == L".txt" || extLo == L".csv" || extLo == L".cfg") {
                             nameMatched = FileContentContainsText(prefix + name, needle);

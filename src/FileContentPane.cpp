@@ -1387,6 +1387,14 @@ void FileContentPane::ActivateResolvedViewer() {
     }
 }
 
+// (A parent's listing learns a subfolder's new write time only once a handle on that subfolder closes, so the
+// write-time check in SyncToSelection can miss a change that F5 must not)
+void FileContentPane::ReloadShownFolder() {
+    if (!m_hasEntry || m_resolvedKind != ResolvedContentKind::DirectoryInfo || m_dirPreviewPath.empty()) return;
+    const std::wstring folder = m_dirPreviewPath;     // a copy: LoadDirectoryPreview clears m_dirPreviewPath first
+    LoadDirectoryPreview(folder, true);
+}
+
 void FileContentPane::SyncToSelection(const FileEntry* entry, bool paneVisible) {
     if (!paneVisible) {
         HideNativeControls();
@@ -1405,16 +1413,29 @@ void FileContentPane::SyncToSelection(const FileEntry* entry, bool paneVisible) 
     }
 
     bool changedPath = (!m_hasEntry || m_rootFolderEntry.fullPath != entry->fullPath);
+    // A folder is listed again when it is selected anew, and when its write time has moved since it was listed
+    // (something in it was added, deleted or renamed; F5 and the folder watcher's refresh bring the new time). The
+    // pane used to keep the listing of the last time that folder was shown, with subfolders long deleted (forum #53).
+    const bool isFolder = entry->isDirectory || entry->isDrive;
+    const bool folderChanged = !changedPath && isFolder &&
+        (m_rootFolderEntry.writeTime.dwLowDateTime != entry->writeTime.dwLowDateTime ||
+         m_rootFolderEntry.writeTime.dwHighDateTime != entry->writeTime.dwHighDateTime);
     m_hasEntry = true;
     if (changedPath) {
         m_currentEntry = *entry;
         m_rootFolderEntry = *entry;
         m_inspectingChildOfFolder = false;
         m_userTabMode = FileContentTabMode::Auto;
+        if (isFolder) m_dirPreviewPath.clear();
         // A file inside an archive (C:\path\test.zip\src\main.cpp) or on an FTP server (ftp://...) is
         // first copied to a local preview file, so that every viewer works on it
         ShowCurrentEntry();
         return;
+    }
+    if (folderChanged) {
+        m_rootFolderEntry = *entry;
+        if (!m_inspectingChildOfFolder) m_currentEntry = *entry;
+        m_dirPreviewPath.clear();       // a folder opened inside the pane is listed again too
     }
     ActivateResolvedViewer();
 }

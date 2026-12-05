@@ -125,6 +125,9 @@ struct SearchOptions {
     bool includeFolders = true;
     bool caseSensitive = false;
     bool searchContent = false;
+    // The query is a regular expression (ECMAScript, found anywhere in the name; ^ and $ anchor it) matched against
+    // names only: file contents are not searched with it (forum #58)
+    bool useRegex = false;
 
     // Date Modified filter (Edytowany od - do)
     bool useDateFilter = false;
@@ -149,8 +152,9 @@ struct SearchOptions {
     std::wstring customExtList; // e.g. L".cs;.cpp;.h"
 
     bool HasAnyActiveFilter() const {
+        // (Case and regex only change how a query matches: without one they filter nothing)
         return useDateFilter || useSizeFilter || useTypeFilter ||
-               !includeFiles || !includeFolders || caseSensitive || searchContent;
+               !includeFiles || !includeFolders || searchContent;
     }
 };
 

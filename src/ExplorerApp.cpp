@@ -1213,6 +1213,23 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         if (refresh) RefreshCurrentFolder();
+        if (refresh && !NetShares::IsNetworkPath(m_currentPath)) {
+            // Subfolders of the open folder that another program deleted leave the navigation tree too. Only the
+            // tree's subfolders that the new listing lacks are looked at on the disk (an open %TEMP% in the tree
+            // can have thousands, and this runs on every change in the folder).
+            std::unordered_set<std::wstring> listed;
+            for (const FileEntry& e : m_allItems) {
+                if (e.isDirectory) listed.insert(e.normKey.empty() ? PathUtils::NormalizePathKey(e.fullPath) : e.normKey);
+            }
+            std::vector<std::wstring> missing;
+            for (const TreeNode& tn : m_treeNodes) {
+                if (!tn.isHeader && !tn.path.empty() && !listed.count(tn.normKey) &&
+                    PathUtils::NormalizePathKey(PathUtils::GetParentPath(tn.path)) == m_currentNormKey) {
+                    missing.push_back(tn.path);
+                }
+            }
+            if (!missing.empty()) PruneVanishedTreeFolders(missing);
+        }
         // The folder watcher waits for this before it posts its next message, and then leaves the window alone
         // for a few times as long as the refresh took (see FileEngine::DirChangeHandled)
         m_fileEngine.DirChangeHandled(GetTickCount64() - startedTick);
@@ -1489,8 +1506,20 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         std::vector<TransferCompletionEvent> deleteProblems;
         std::vector<TransferCompletionEvent> transferLockProblems;
+        std::vector<std::wstring> goneFromTree;     // folders the jobs may have taken away from the navigation tree
         for (const auto& ev : events) {
+            if (ev.op == TransferOp::Move && !ev.sourceDirs.empty()) {
+                // A move names only the folders it took items from: their nodes in the tree are looked at
+                std::unordered_set<std::wstring> fromKeys;
+                for (const auto& sd : ev.sourceDirs) fromKeys.insert(PathUtils::NormalizePathKey(sd));
+                for (const TreeNode& tn : m_treeNodes) {
+                    if (!tn.isHeader && !tn.path.empty() && fromKeys.count(PathUtils::NormalizePathKey(PathUtils::GetParentPath(tn.path)))) {
+                        goneFromTree.push_back(tn.path);
+                    }
+                }
+            }
             if (ev.op == TransferOp::Delete) {
+                goneFromTree.insert(goneFromTree.end(), ev.sources.begin(), ev.sources.end());
                 // Whatever the job could not remove is still on disk and has to be listed again
                 m_fileEngine.EndDelete(ev.sources);
                 for (const auto& sd : ev.sourceDirs) {
@@ -1566,6 +1595,7 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             SwapWithOtherPane();
             m_activePane = prevActive;
         }
+        if (!goneFromTree.empty()) PruneVanishedTreeFolders(goneFromTree);
         UpdateTaskbarProgress();
         EnsureWorkAnimTimerState();
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -1598,15 +1628,27 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void ExplorerApp::SyncMediaPlayerToSelection() {
-    const FileEntry* selEntry = (m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size()))
-        ? &m_items[m_focusedIndex]
-        : nullptr;
-    m_contentPane.SyncToSelection(selEntry, PreviewPaneVisible());
+    // The preview pane shows the focused item only while it is selected, as in Windows Explorer: after a Ctrl+click
+    // took it out of the selection the pane shows the one item still selected, if there is one, and otherwise
+    // empties and its film stops - as after a click on empty space (forum #53: the last preview stayed until the
+    // pane was closed). The full viewer shows the focused item.
+    const FileEntry* shown = nullptr;
+    if (m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size()) &&
+        (m_viewMode == ViewMode::FullViewer || m_items[m_focusedIndex].isSelected)) {
+        shown = &m_items[m_focusedIndex];
+    } else if (m_viewMode != ViewMode::FullViewer) {
+        for (const FileEntry& e : m_items) {
+            if (!e.isSelected) continue;
+            if (shown) { shown = nullptr; break; }      // more than one: none of them
+            shown = &e;
+        }
+    }
+    m_contentPane.SyncToSelection(shown, PreviewPaneVisible());
     EnsureWorkAnimTimerState();
 
     bool inMediaViewer = (m_viewMode == ViewMode::FullViewer || PreviewPaneVisible());
-    if (inMediaViewer && m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size())) {
-        const FileEntry& item = m_items[m_focusedIndex];
+    if (inMediaViewer && shown) {
+        const FileEntry& item = *shown;
         if (item.isVideo || item.isAudio) {
             std::wstring mediaPath = item.fullPath;
             if (GetFileAttributesW(mediaPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -1967,7 +2009,9 @@ void ExplorerApp::RefreshFromUser() {
     if (DriveListSignature() != m_driveListSignature) OnDrivesChanged();    // also the drive list, when it is out of date
     if (RepoBrowser::IsRepoUrl(m_currentPath)) RepoBrowser::Invalidate(m_currentPath);
     if (NetShares::IsNetworkPath(m_currentPath)) NetShares::Invalidate(m_currentPath);   // the server is asked again
+    PruneVanishedTreeFolders({});       // folders deleted behind the tree's back leave it
     RefreshCurrentFolder();
+    if (PreviewPaneVisible()) m_contentPane.ReloadShownFolder();
 }
 
 void ExplorerApp::RefreshCurrentFolder(const std::wstring& preserveSelectedPath) {
@@ -1976,9 +2020,17 @@ void ExplorerApp::RefreshCurrentFolder(const std::wstring& preserveSelectedPath)
     }
     // A repository's root becomes known with its first listing: the breadcrumbs name it from then on
     if (RepoBrowser::IsRepoUrl(m_currentPath)) RebuildBreadcrumbs();
-    std::wstring selPath = preserveSelectedPath;
-    if (selPath.empty() && m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size())) {
-        selPath = m_items[m_focusedIndex].fullPath;
+    // What was selected, and the focused item, come back as they were. (The focused item alone used to be selected
+    // after every refresh - also one the user had just taken out of the selection, whose preview then came back -
+    // and the rest of a multi-selection was dropped.) A caller's preserveSelectedPath is selected alone, as before.
+    const std::wstring selPath = preserveSelectedPath;
+    std::unordered_set<std::wstring> keepSelected;
+    std::wstring focusPath;
+    if (selPath.empty()) {
+        for (const FileEntry& e : m_items) {
+            if (e.isSelected) keepSelected.insert(e.normKey.empty() ? PathUtils::NormalizePathKey(e.fullPath) : e.normKey);
+        }
+        if (m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size())) focusPath = m_items[m_focusedIndex].fullPath;
     }
     float prevScroll = m_scrollY;
     m_allItems = m_fileEngine.EnumerateDirectory(m_currentPath, m_showHidden, m_showExtensions, m_lang);
@@ -1994,6 +2046,15 @@ void ExplorerApp::RefreshCurrentFolder(const std::wstring& preserveSelectedPath)
                 break;
             }
         }
+    } else if (!focusPath.empty() || !keepSelected.empty()) {
+        m_focusedIndex = -1;
+        for (int i = 0; i < static_cast<int>(m_items.size()); ++i) {
+            FileEntry& e = m_items[i];
+            e.isSelected = keepSelected.count(e.normKey.empty() ? PathUtils::NormalizePathKey(e.fullPath) : e.normKey) > 0;
+            if (m_focusedIndex < 0 && !focusPath.empty() && _wcsicmp(e.fullPath.c_str(), focusPath.c_str()) == 0) m_focusedIndex = i;
+        }
+        m_anchorIndex = m_focusedIndex;
+        SyncMediaPlayerToSelection();
     }
     if ((m_viewMode == ViewMode::Proportions || m_viewMode == ViewMode::PieChart) && m_currentPath != L"THIS_PC") {
         m_fileEngine.RequestFolderSizes(m_items, false);
@@ -3738,16 +3799,19 @@ void ExplorerApp::SelectRange(int fromIndex, int toIndex, bool keepExisting) {
 void ExplorerApp::SelectAll() {
     for (auto& item : m_items) item.isSelected = true;
     if (!m_items.empty() && m_focusedIndex < 0) m_focusedIndex = 0;
+    SyncMediaPlayerToSelection();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void ExplorerApp::SelectNone() {
     for (auto& item : m_items) item.isSelected = false;
+    SyncMediaPlayerToSelection();       // the preview pane empties with the selection
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void ExplorerApp::InvertSelection() {
     for (auto& item : m_items) item.isSelected = !item.isSelected;
+    SyncMediaPlayerToSelection();
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -4740,6 +4804,7 @@ void ExplorerApp::OnMouseUp(float x, float y, bool rightButton, WPARAM keyFlags)
         if (m_draggingTreeSplitter || m_draggingGitSplitter || m_draggingSplitSplitter || m_draggingPreviewSplitter || m_resizingCol >= 0) SaveUiSettings();
         // A press on a side of the viewer's picture that did not move: the previous / next file
         const int sideStep = (m_viewerDraggingPan && !rightButton) ? m_viewerSidePress : 0;
+        const bool boxSelectEnded = m_isBoxSelecting;
         m_draggingTreeSplitter = false;
         m_draggingGitSplitter = false;
         m_draggingSplitSplitter = false;
@@ -4750,6 +4815,7 @@ void ExplorerApp::OnMouseUp(float x, float y, bool rightButton, WPARAM keyFlags)
         m_viewerSidePress = 0;
         m_isBoxSelecting = false;
         ReleaseCapture();
+        if (boxSelectEnded) SyncMediaPlayerToSelection();   // the pane follows what the frame selected
         InvalidateRect(m_hwnd, nullptr, FALSE);
         if (sideStep != 0) StepViewerImage(sideStep);
     } else if (GetCapture() == m_hwnd) {
@@ -5059,7 +5125,7 @@ void ExplorerApp::OnKeyDown(WPARAM vk) {
         if (vk == VK_UP) { NavigateUp(); return; }
         if (vk == VK_RETURN) {
             auto paths = GetSelectedPaths();
-            if (!paths.empty()) ShowItemProperties(m_hwnd, paths[0], m_lang);
+            if (!paths.empty()) ShowSelectionProperties(paths);
             return;
         }
         if (vk == 'D') {
@@ -5409,7 +5475,7 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
     }
     case CMD_PROPERTIES: {
         auto paths = GetSelectedPaths();
-        if (!paths.empty()) ShowItemProperties(m_hwnd, paths[0], m_lang);
+        if (!paths.empty()) ShowSelectionProperties(paths);
         else if (!m_currentPath.empty()) ShowItemProperties(m_hwnd, m_currentPath, m_lang);
         break;
     }
@@ -5573,6 +5639,10 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
         break;
     case CMD_SEARCH_CHK_CONTENT:
         m_searchOpts.searchContent = !m_searchOpts.searchContent;
+        TriggerAsyncSearch();
+        break;
+    case CMD_SEARCH_CHK_REGEX:
+        m_searchOpts.useRegex = !m_searchOpts.useRegex;
         TriggerAsyncSearch();
         break;
 
@@ -8714,6 +8784,36 @@ void ExplorerApp::CommitAddressOrRenameEdit(HWND editHwnd) {
 
     if (editHwnd == m_addressEdit) {
         std::wstring newPath = FileEngine::ResolveAddressInput(buf, m_currentPath);
+        FileEngine::AddressCommand console;
+        if (FileEngine::ParseAddressCommand(buf, console)) {
+            // "cmd", "powershell", "wt"...: that console in the open folder, unless a folder has that name. A place
+            // that is no folder on disk (This PC, an archive, FTP) gives the home folder, as Windows Explorer does.
+            const DWORD asFolder = newPath.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(newPath.c_str());
+            if (asFolder == INVALID_FILE_ATTRIBUTES || !(asFolder & FILE_ATTRIBUTE_DIRECTORY)) {
+                std::wstring dir = m_currentPath;
+                const DWORD dirAttrs = (dir.empty() || IsVirtualFolder(dir)) ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(dir.c_str());
+                if (dirAttrs == INVALID_FILE_ATTRIBUTES || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                    wchar_t home[MAX_PATH] = {};
+#ifdef _WIN32
+                    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+#else
+                    const DWORD n = GetEnvironmentVariableW(L"HOME", home, MAX_PATH);
+#endif
+                    dir = (n > 0 && n < MAX_PATH) ? std::wstring(home) : std::wstring();
+                }
+                const bool pl = (m_lang == Lang::PL);
+                if (FileEngine::RunAddressCommand(m_hwnd, console, dir)) {
+                    m_statusToast = (pl ? L"\x2713 Uruchomiono " : L"\x2713 Started ") + console.program +
+                                    (pl ? L" w: " : L" in: ") + dir;
+                } else {
+                    m_statusToast = (pl ? L"\x26A0 Nie udało się uruchomić " : L"\x26A0 Could not start ") + console.program;
+                }
+                m_statusToastExpireTick = GetTickCount64() + 3000;
+                EnsureWorkAnimTimerState();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return;
+            }
+        }
         if (!newPath.empty()) {
             NavigateTo(newPath, true);
         }
@@ -8762,6 +8862,64 @@ void ExplorerApp::CommitAddressOrRenameEdit(HWND editHwnd) {
         }
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void ExplorerApp::ShowSelectionProperties(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    if (paths.size() == 1) {
+        ShowItemProperties(m_hwnd, paths[0], m_lang);
+        return;
+    }
+#ifdef _WIN32
+    // Windows Explorer's own sheet for several items: their count, the size of all of them (it counts the
+    // folders' contents itself, in the background) and the attributes they share
+    if (IDataObject* data = FileEngine::CreateShellDataObject(paths)) {
+        const HRESULT hr = SHMultiFileProperties(data, 0);
+        data->Release();
+        if (SUCCEEDED(hr)) return;
+    }
+    ShowItemProperties(m_hwnd, paths[0], m_lang);     // items the shell does not know (inside an archive, FTP)
+#else
+    // Linux has no such sheet: a summary from what the list knows. A folder's size is the one the folder-size
+    // workers found; one they have not finished is left out and said so.
+    const bool pl = (m_lang == Lang::PL);
+    std::unordered_set<std::wstring> wanted;
+    for (const auto& p : paths) wanted.insert(PathUtils::NormalizePathKey(p));
+    size_t files = 0, folders = 0, foldersUnknown = 0;
+    uint64_t bytes = 0;
+    std::wstring parent;
+    bool oneParent = true;
+    for (const FileEntry& e : m_items) {
+        if (!wanted.count(e.normKey.empty() ? PathUtils::NormalizePathKey(e.fullPath) : e.normKey)) continue;
+        const std::wstring par = PathUtils::GetParentPath(e.fullPath);
+        if (parent.empty() && oneParent) parent = par;
+        else if (PathUtils::NormalizePathKey(par) != PathUtils::NormalizePathKey(parent)) oneParent = false;
+        if (e.isDirectory) {
+            ++folders;
+            if (e.sizeStr.empty() || e.sizeStr == L"...") ++foldersUnknown;
+            else bytes += e.size;
+        } else {
+            ++files;
+            bytes += e.size;
+        }
+    }
+    if (files + folders == 0) {     // not from this list (a search result that has gone): the first item alone
+        ShowItemProperties(m_hwnd, paths[0], m_lang);
+        return;
+    }
+    std::wstring text;
+    text += (pl ? L"Zaznaczono:  " : L"Selected:  ") + std::to_wstring(files + folders) +
+            (pl ? L" elementów (plików: " : L" items (files: ") + std::to_wstring(files) +
+            (pl ? L", folderów: " : L", folders: ") + std::to_wstring(folders) + L")\n";
+    text += (pl ? L"Położenie:  " : L"Location:  ") + (oneParent ? parent : std::wstring(pl ? L"różne foldery" : L"several folders")) + L"\n";
+    text += (pl ? L"Rozmiar:  " : L"Size:  ") + PathUtils::FormatByteSize(bytes) + L" (" + std::to_wstring(bytes) +
+            (pl ? L" B)" : L" bytes)");
+    if (foldersUnknown > 0) {
+        text += pl ? (L"\n(bez " + std::to_wstring(foldersUnknown) + L" folderów, których rozmiar jest jeszcze liczony)")
+                   : (L"\n(without " + std::to_wstring(foldersUnknown) + L" folders whose size is still being counted)");
+    }
+    MessageBoxW(m_hwnd, text.c_str(), pl ? L"Właściwości" : L"Properties", MB_OK | MB_ICONINFORMATION);
+#endif
 }
 
 void ExplorerApp::CancelInlineEdits(bool byEscape) {
@@ -8911,6 +9069,55 @@ void ExplorerApp::ToggleTreeNodeExpand(int nodeIndex) {
         EnsureWorkAnimTimerState();
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+// Deleted or moved folders used to stay in the tree, open or not, and F5 did not take them away: the tree is
+// built once and changed only by clicks on its arrows. Only "not found" removes a node: a folder that cannot be
+// read now (no access, a disc not in its drive, a server that does not answer) stays. F5 looks at local folders
+// only; a network folder is looked at when a job named it. A pinned Quick Access entry stays even when its folder
+// is gone, as in Windows Explorer; what was open below it goes.
+void ExplorerApp::PruneVanishedTreeFolders(const std::vector<std::wstring>& removed) {
+    std::unordered_set<std::wstring> removedKeys;
+    for (const auto& p : removed) removedKeys.insert(PathUtils::NormalizePathKey(p));
+    auto folderIsGone = [](const std::wstring& path) {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) return false;
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    };
+    bool changed = false;
+    for (size_t i = 0; i < m_treeNodes.size();) {
+        const TreeNode& n = m_treeNodes[i];
+        bool look = !n.isHeader && !n.isDrive && !n.isFtpNode && !n.path.empty() && !IsVirtualFolder(n.path) &&
+                    !FtpClient::IsFtpPath(n.path) && !RepoBrowser::IsRepoUrl(n.path) &&
+                    !(n.isQuickAccess && n.indent <= 1);
+        if (look) {
+            look = removed.empty() ? !NetShares::IsNetworkPath(n.path) : (removedKeys.count(n.normKey) > 0);
+        }
+        if (!look || !folderIsGone(n.path)) {
+            ++i;
+            continue;
+        }
+        const int indent = n.indent;
+        size_t end = i + 1;
+        while (end < m_treeNodes.size() && m_treeNodes[end].indent > indent) ++end;
+        m_treeNodes.erase(m_treeNodes.begin() + static_cast<std::ptrdiff_t>(i), m_treeNodes.begin() + static_cast<std::ptrdiff_t>(end));
+        changed = true;
+        // The parent that is left with nothing open below it loses its arrow
+        for (size_t p = i; p-- > 0;) {
+            if (m_treeNodes[p].indent >= indent) continue;
+            const bool hasChildNode = (p + 1 < m_treeNodes.size() && m_treeNodes[p + 1].indent > m_treeNodes[p].indent);
+            if (!hasChildNode && !m_treeNodes[p].isHeader && m_treeNodes[p].isExpanded) {
+                m_treeNodes[p].isExpanded = false;
+                m_treeNodes[p].hasChildren = false;
+            }
+            break;
+        }
+    }
+    if (changed) {
+        m_hoverTreeIndex = -1;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 bool ExplorerApp::IsFolderPinnedToQuickAccess(const std::wstring& folderPath) const {
@@ -9926,7 +10133,7 @@ void ExplorerApp::ShowContextMenu(int screenX, int screenY, int hitIndex) {
     }
     case CMD_CTX_PROPERTIES: {
         auto paths = GetSelectedPaths();
-        if (!paths.empty() && hitIndex >= 0) ShowItemProperties(m_hwnd, paths[0], m_lang);
+        if (!paths.empty() && hitIndex >= 0) ShowSelectionProperties(paths);
         else ShowItemProperties(m_hwnd, m_currentPath, m_lang);
         break;
     }
@@ -10356,6 +10563,17 @@ void ExplorerApp::TriggerAsyncSearch() {
 
     if (m_filterText.empty() && !m_searchOpts.HasAnyActiveFilter()) {
         ClearSearchAndRestoreFolder();
+        return;
+    }
+
+    // A regex that does not compile (often half typed: "foo(") starts no search; the results so far stay
+    std::wstring regexError;
+    if (m_searchOpts.useRegex && !m_filterText.empty() &&
+        !FileEngine::IsValidSearchRegex(m_filterText, m_searchOpts.caseSensitive, &regexError)) {
+        m_statusToast = (m_lang == Lang::PL ? L"\x26A0 Błędne wyrażenie regularne: " : L"\x26A0 Invalid regular expression: ") + regexError;
+        m_statusToastExpireTick = GetTickCount64() + 4000;
+        EnsureWorkAnimTimerState();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
 

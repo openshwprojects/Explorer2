@@ -10163,6 +10163,48 @@ static void RunStage16Tests(TestCounter& tc) {
                   L"rows=" + std::to_wstring(passed.smartAttrs.size()) + L", health=" + std::to_wstring(passed.healthLevel) +
                   L", failingHealth=" + std::to_wstring(failing.healthLevel) + L", elevatedHealth=" + std::to_wstring(elevated.healthLevel));
     }
+
+    // 45. A console typed in the address bar (forum #58): its name in any case, with or without ".exe", and what
+    // follows it as arguments; paths and other words are addresses
+    {
+        FileEngine::AddressCommand c;
+        bool ok = FileEngine::ParseAddressCommand(L"  CMD  ", c) && c.args.empty();
+#ifdef _WIN32
+        ok = ok && c.program == L"cmd.exe";
+        FileEngine::AddressCommand p;
+        ok = ok && FileEngine::ParseAddressCommand(L"powershell.exe -NoExit -Command Get-Date", p) &&
+             p.program == L"powershell.exe" && p.args == L"-NoExit -Command Get-Date";
+        FileEngine::AddressCommand w;
+        ok = ok && FileEngine::ParseAddressCommand(L"wt", w) && w.program == L"wt.exe";
+#else
+        ok = ok && c.program == L"cmd";
+        FileEngine::AddressCommand t;
+        ok = ok && FileEngine::ParseAddressCommand(L"terminal", t) && t.program == L"terminal";
+#endif
+        FileEngine::AddressCommand none;
+        ok = ok && !FileEngine::ParseAddressCommand(L"C:\\Windows", none) && !FileEngine::ParseAddressCommand(L"cmdline", none) &&
+             !FileEngine::ParseAddressCommand(L"Documents", none) && !FileEngine::ParseAddressCommand(L"", none) &&
+             !FileEngine::ParseAddressCommand(L"ten komputer", none) && none.program.empty();
+        tc.Record(ok, L"Stage16.Test45_AddressBar_ConsoleNames_AreCommandsNotFolders",
+                  L"cmd=" + c.program + L", args=[" + c.args + L"]");
+    }
+
+    // 46. Regex search in names (forum #58): found anywhere unless anchored, case by the option, and a pattern that
+    // does not compile is refused with a reason (the window then starts no search)
+    {
+        std::wstring err;
+        bool ok = FileEngine::SearchRegexMatches(L"^IMG_\\d{4}\\.jpe?g$", false, L"img_0042.JPG") &&
+                  !FileEngine::SearchRegexMatches(L"^IMG_\\d{4}\\.jpe?g$", true, L"img_0042.JPG") &&
+                  FileEngine::SearchRegexMatches(L"^IMG_\\d{4}\\.jpe?g$", true, L"IMG_0042.jpeg") &&
+                  !FileEngine::SearchRegexMatches(L"^IMG_\\d{4}\\.jpe?g$", false, L"IMG_42.jpg") &&
+                  FileEngine::SearchRegexMatches(L"rap(or)?t", false, L"Raport roczny.docx") &&
+                  FileEngine::SearchRegexMatches(L"\\.(c|h)(pp)?$", false, L"FileEngine.cpp") &&
+                  !FileEngine::SearchRegexMatches(L"\\.(c|h)(pp)?$", false, L"notes.txt") &&
+                  FileEngine::IsValidSearchRegex(L"a|b", false, &err) && err.empty() &&
+                  !FileEngine::IsValidSearchRegex(L"foo(", false, &err) && !err.empty() &&
+                  !FileEngine::SearchRegexMatches(L"foo(", false, L"foo(");
+        tc.Record(ok, L"Stage16.Test46_RegexSearch_NamesMatchAndBadPatternsAreRefused", L"error for \"foo(\": " + err);
+    }
 }
 
 } // namespace

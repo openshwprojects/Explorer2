@@ -101,6 +101,8 @@ public:
     void Shutdown();
 
     void SyncToSelection(const FileEntry* entry, bool paneVisible);
+    // F5: the folder the pane lists is listed again, whatever its write time says
+    void ReloadShownFolder();
     void HideNativeControls();
 
     // Reading a preview that can take a while (a PDF, the table of contents of an archive, a document, a

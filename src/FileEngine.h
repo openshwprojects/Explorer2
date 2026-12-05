@@ -238,6 +238,22 @@ public:
     static void OpenFileOrProperties(HWND hwnd, const std::wstring& path, bool propertiesOnly = false);
     static void OpenInClassicExplorer(const std::wstring& path, bool selectItem);
     static void OpenTerminalInFolder(const std::wstring& dirPath);
+    // A console typed in the address bar, as Windows Explorer takes it (forum #58): "cmd", "powershell", "pwsh", "wt",
+    // "wsl" or "bash" - any case, ".exe" or not, optionally with arguments ("cmd /k dir") - starts that program in the
+    // open folder. On Linux these names and "terminal", "sh", "zsh", "fish" open the terminal there. False for
+    // anything else, which is then an address. The caller still prefers a folder of that name.
+    struct AddressCommand {
+        std::wstring program;   // Windows: "cmd.exe" ...; Linux: the typed name
+        std::wstring args;      // what followed the name, trimmed
+    };
+    static bool ParseAddressCommand(std::wstring_view input, AddressCommand& out);
+    // Starts it with dir as its working directory; false when it could not be started
+    static bool RunAddressCommand(HWND hwnd, const AddressCommand& cmd, const std::wstring& dir);
+
+    // Regex search (SearchOptions::useRegex): whether the pattern compiles (error: the library's reason), and
+    // whether it is found in a name as the search matches it
+    static bool IsValidSearchRegex(const std::wstring& pattern, bool caseSensitive, std::wstring* error = nullptr);
+    static bool SearchRegexMatches(const std::wstring& pattern, bool caseSensitive, const std::wstring& name);
 
     // Format helpers
     static std::wstring FormatSizeKB(uint64_t bytes);

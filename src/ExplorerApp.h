@@ -218,6 +218,9 @@ private:
     // Expandable / Collapsible Left Navigation Tree ("zwiń / rozwiń") & Quick Access Pins
     void RebuildTreeNodes();
     void ToggleTreeNodeExpand(int nodeIndex);
+    // Folders of the navigation tree that are gone from the disk leave it, with what was open below them (forum
+    // #53). `removed`: what a delete or move job took away; empty: every local folder node (F5).
+    void PruneVanishedTreeFolders(const std::vector<std::wstring>& removed);
     void PinFolderToQuickAccess(const std::wstring& folderPath);
     void UnpinFolderFromQuickAccess(const std::wstring& folderPath);
     bool IsFolderPinnedToQuickAccess(const std::wstring& folderPath) const;
@@ -384,6 +387,8 @@ private:
     void CreateNewFolderAction();
     void StartInlineRename();
     void CommitAddressOrRenameEdit(HWND editHwnd);
+    // Properties of the selected items: all of them, not only the first (forum #53)
+    void ShowSelectionProperties(const std::vector<std::wstring>& paths);
     void CancelInlineEdits(bool byEscape = false);
     void ShowContextMenu(int screenX, int screenY, int hitIndex);
     void ShowTreeContextMenu(int screenX, int screenY, int treeNodeIndex);

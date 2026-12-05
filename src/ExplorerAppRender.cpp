@@ -1255,6 +1255,14 @@ void ExplorerApp::DrawRibbon(const D2D1_RECT_F& rect) {
         drawGroupSeparatorAndTitle(g1Start, sx, m_lang == Lang::PL ? L"Zakres" : L"Scope");
         sx += 8.0f;
 
+        // 1b. Dopasowanie (Matching): letter case and regular expressions in names (forum #58)
+        float g1bStart = sx;
+        drawCheckboxItem(CMD_SEARCH_CHK_CASESENS, sx, body.top + 5.0f,  150.0f, m_lang == Lang::PL ? L"Wielkość liter" : L"Match case", m_searchOpts.caseSensitive);
+        drawCheckboxItem(CMD_SEARCH_CHK_REGEX,    sx, body.top + 28.0f, 150.0f, m_lang == Lang::PL ? L"Wyrażenie regularne" : L"Regular expression", m_searchOpts.useRegex);
+        sx += 156.0f;
+        drawGroupSeparatorAndTitle(g1bStart, sx, m_lang == Lang::PL ? L"Dopasowanie nazw" : L"Name Matching");
+        sx += 8.0f;
+
         // 2. Edytowany od - do (Date Modified Filter)
         float g2Start = sx;
         drawCheckboxItem(CMD_SEARCH_CHK_DATE, sx, body.top + 5.0f, 212.0f, m_lang == Lang::PL ? L"Edytowany (Filtr daty od – do)" : L"Modified (Date from – to)", m_searchOpts.useDateFilter);
