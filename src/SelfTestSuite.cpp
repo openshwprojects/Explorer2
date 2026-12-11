@@ -46,6 +46,7 @@
 #include "WinEOverride.h"
 #include "Utf16LeText.h"
 #include "NavTreeRules.h"
+#include "MemoryWatch.h"
 #include <winver.h>
 #include <winioctl.h>
 #include <wincodec.h>
@@ -10483,6 +10484,55 @@ static void RunStage16Tests(TestCounter& tc) {
              !TransferManager::RecycleBinSwitchedOff(L"/tmp/a.txt");
 #endif
         tc.Record(ok, L"Stage16.Test49_RecycleBin_MissingReasonByDriveType", detail);
+    }
+
+    // 51. The virtual memory indicator of the status bar (forum #65): amber from 80 %, red from 90 %, one warning per
+    // climb past 90 %, and the processes counted per program, because a browser runs as many of them
+    {
+        using namespace MemoryWatch;
+        const bool levels = LevelFor(-1) == 0 && LevelFor(79) == 0 && LevelFor(80) == 1 && LevelFor(89) == 1 &&
+                            LevelFor(90) == 2 && LevelFor(100) == 2;
+        Warner warner;
+        std::wstring seq;
+        for (int pct : { 70, 91, 95, 88, 92, 84, 90, -1, 99 }) seq += warner.Step(pct) ? L'W' : L'.';
+        const bool warns = (seq == L".W....W..");
+
+        std::vector<ProcessRow> rows(7);
+        rows[0].pid = 10; rows[0].exe = L"firefox.exe";              rows[0].bytes = 1000; rows[0].startTicks = 1;
+        rows[1].pid = 11; rows[1].exe = L"Firefox.EXE";              rows[1].bytes = 3000; rows[1].startTicks = 2;
+        rows[2].pid = 12; rows[2].exe = L"chrome";                   rows[2].bytes = 2500; rows[2].startTicks = 3;
+        rows[3].pid = 13; rows[3].exe = L"/usr/lib/firefox/firefox"; rows[3].bytes = 500;  rows[3].startTicks = 4;
+        rows[4].pid = 99; rows[4].exe = L"Explorer2.exe";            rows[4].bytes = 9000; rows[4].startTicks = 5;   // this window
+        rows[5].pid = 14; rows[5].exe = L"tiny";                     rows[5].bytes = 10;   rows[5].startTicks = 6;
+        rows[6].pid = 15; rows[6].exe = L"";                         rows[6].bytes = 50;   rows[6].startTicks = 7;
+        const auto g = GroupPrograms(rows, 99, 2);
+        const bool grouped = g.size() == 2 && g[0].name == L"firefox" && g[0].bytes == 4500 &&
+                             g[0].pids == std::vector<uint32_t>{ 10, 11, 13 } && g[0].startTicks == std::vector<uint64_t>{ 1, 2, 4 } &&
+                             g[1].name == L"chrome" && g[1].bytes == 2500 && g[1].pids.size() == 1 &&
+                             ProgramName(L"C:\\Program Files\\Mozilla Firefox\\firefox.exe") == L"firefox" && ProgramName(L"a.exe") == L"a";
+
+        // This machine: the usage can be read, this process is listed with its memory, and a process that is gone
+        // (or a PID that now belongs to another start) does not count as running
+        const Usage u = Query();
+        const bool live = u.ok && u.limitBytes > 0 && u.usedBytes <= u.limitBytes && u.Pct() >= 0 && u.Pct() <= 100;
+        const auto procs = ListProcesses();
+        const uint32_t self = GetCurrentProcessId();
+        uint64_t selfTicks = 0, selfBytes = 0;
+        for (const auto& r : procs) {
+            if (r.pid == self) { selfTicks = r.startTicks; selfBytes = r.bytes; }
+        }
+        bool alive = ProcessAlive(self, selfTicks) && !ProcessAlive(0x7FFFFFF0u, 0);
+#ifdef _WIN32
+        alive = alive && selfTicks != 0 && !ProcessAlive(self, selfTicks + 1);
+#endif
+        const auto top = GroupPrograms(procs, self, 3);
+        const bool ok = levels && warns && grouped && live && selfBytes > 0 && alive && !top.empty();
+        tc.Record(ok, L"Stage16.Test51_MemoryWatch_LevelsWarningAndProgramsByExecutable",
+                  L"levels=" + std::to_wstring(levels) + L" warns=" + seq + L" grouped=" + std::to_wstring(grouped) +
+                  L" usage=" + std::to_wstring(u.Pct()) + L"% (" + FileEngine::FormatSizeDetailed(u.usedBytes) + L" / " +
+                  FileEngine::FormatSizeDetailed(u.limitBytes) + L") processes=" + std::to_wstring(procs.size()) +
+                  L" self=" + FileEngine::FormatSizeDetailed(selfBytes) + L" alive=" + std::to_wstring(alive) +
+                  L" top=" + (top.empty() ? std::wstring(L"-") : top[0].name + L" " + FileEngine::FormatSizeDetailed(top[0].bytes)));
     }
 }
 

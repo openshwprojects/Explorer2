@@ -439,7 +439,11 @@ enum CommandId : int {
     CMD_CLIP_PIN                 = 1134,     // a pinned entry stays when the rest is cleared
     CMD_CLIP_DELETE              = 1135,
     CMD_CLIP_CLEAR               = 1136,     // every entry that is not pinned
-    CMD_CLIP_TOGGLE_HISTORY      = 1137      // keep a history at all
+    CMD_CLIP_TOGGLE_HISTORY      = 1137,     // keep a history at all
+
+    // Status bar: the virtual memory indicator (MemoryWatch.h) and the entries of its menu
+    CMD_MEMORY_MENU              = 1140,
+    CMD_BASE_MEMORY_PROGRAM      = 1141      // 1141..1155: one per program listed
 };
 
 // Layout constants (in DIPs / pixels)

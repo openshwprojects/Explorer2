@@ -14,6 +14,7 @@
 #include "WinEOverride.h"
 #include "Utf16LeText.h"
 #include "NavTreeRules.h"
+#include "MemoryWatch.h"
 #include <windowsx.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -61,6 +62,7 @@ constexpr UINT_PTR ID_TIMER_GIT       = 2004;   // periodic git status refresh w
 constexpr UINT_PTR ID_TIMER_SLIDESHOW = 2005;   // FullViewer slideshow timer (3.5s interval)
 constexpr UINT_PTR ID_TIMER_DRIVES    = 2006;   // drives changed: one refresh shortly after the last notification (Linux: the periodic look)
 constexpr UINT_PTR ID_TIMER_UPDATE    = 2007;   // one shot after start-up: look for a newer release
+constexpr UINT_PTR ID_TIMER_MEMWATCH  = 2008;   // every 2 s: the virtual memory indicator of the status bar (MemoryWatch.h)
 
 static WNDPROC g_origEditProc = nullptr;
 static std::wstring UiSettingsPath();
@@ -71,6 +73,16 @@ struct RenameJobResult {
     DWORD error = 0;
     bool ok = false;         // the OS call succeeded
     bool verified = false;   // the new name really exists afterwards (and the old one is gone)
+};
+
+// A program chosen in the memory menu of the status bar was asked to close (heap-allocated by the worker of
+// StartMemoryProgramClose, owned by the WM_APP_MEMORY_CLOSED handler)
+struct MemoryCloseResult {
+    std::wstring name;
+    bool forced = false;               // ended by force (TerminateProcess / SIGKILL), not asked
+    bool accessDenied = false;
+    std::vector<uint32_t> stillPids;   // what still runs afterwards
+    std::vector<uint64_t> stillTicks;
 };
 
 // Result of unpacking an archive in the background (heap-allocated by the worker, owned by the
@@ -468,6 +480,9 @@ bool ExplorerApp::Initialize(HINSTANCE hInstance, int nCmdShow, const std::wstri
     RefreshWinEState(true);
     // The look for a newer release waits until the window is up and idle
     SetTimer(m_hwnd, ID_TIMER_UPDATE, 4000, nullptr);
+    // The virtual memory indicator of the status bar
+    TickMemoryWatch();
+    SetTimer(m_hwnd, ID_TIMER_MEMWATCH, 2000, nullptr);
     AppLog::Info(L"App", L"Init step 2: Settings loaded & Tree nodes built");
 
     std::wstring startDir = initialPath;
@@ -823,6 +838,8 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         } else if (wParam == ID_TIMER_UPDATE) {
             KillTimer(m_hwnd, ID_TIMER_UPDATE);
             StartUpdateCheckIfDue();
+        } else if (wParam == ID_TIMER_MEMWATCH) {
+            TickMemoryWatch();
         } else if (wParam == ID_TIMER_GIT) {
             if (GitDockVisible() && !m_git.IsBusy()) SyncGitRepo(true);
         } else if (wParam == ID_TIMER_MONITOR) {
@@ -1334,6 +1351,36 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 #endif
 
+    case WM_APP_MEMORY_CLOSED: {
+        std::unique_ptr<MemoryCloseResult> r(reinterpret_cast<MemoryCloseResult*>(lParam));
+        if (!r) return 0;
+        const bool pl = (m_lang == Lang::PL);
+        TickMemoryWatch();
+        if (r->stillPids.empty()) {
+            m_statusToast = (pl ? L"\x2713 Zamknięto: " : L"\x2713 Closed: ") + r->name +
+                            (m_memPct >= 0 ? (pl ? L" - pamięć wirtualna: " : L" - virtual memory: ") + std::to_wstring(m_memPct) + L"%" : std::wstring());
+            m_statusToastExpireTick = GetTickCount64() + 8000;
+            AppLog::Ok(L"Memory", L"Closed: " + r->name);
+        } else if (!r->forced) {
+            m_statusToast.clear();
+            const std::wstring q = pl
+                ? L"Program \"" + r->name + L"\" nadal działa (procesy: " + std::to_wstring(r->stillPids.size()) + L").\n\n"
+                  L"Zakończyć go na siłę? Niezapisane dane w nim przepadną."
+                : L"\"" + r->name + L"\" is still running (processes: " + std::to_wstring(r->stillPids.size()) + L").\n\n"
+                  L"End it by force? Unsaved data in it will be lost.";
+            if (MessageBoxW(m_hwnd, q.c_str(), pl ? L"Pamięć wirtualna" : L"Virtual memory", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                StartMemoryProgramClose(r->name, r->stillPids, r->stillTicks, true);
+            }
+        } else {
+            m_statusToast = (pl ? L"\x2717 Nie udało się zamknąć: " : L"\x2717 Could not close: ") + r->name +
+                            (r->accessDenied ? (pl ? L" (brak uprawnień)" : L" (access denied)") : std::wstring());
+            m_statusToastExpireTick = GetTickCount64() + 8000;
+            AppLog::Error(L"Memory", L"Could not end: " + r->name + L" (" + std::to_wstring(r->stillPids.size()) + L" process(es) left)");
+        }
+        EnsureWorkAnimTimerState();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_APP_RENAME_DONE: {
         std::unique_ptr<RenameJobResult> r(reinterpret_cast<RenameJobResult*>(lParam));
         if (!r) return 0;
@@ -5943,6 +5990,9 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
         break;
     case CMD_OPEN_RELEASES_PAGE:
         ShellExecuteW(m_hwnd, L"open", UpdateCheck::kReleasesPageUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case CMD_MEMORY_MENU:
+        ShowMemoryMenu();
         break;
 
     // Share ("Udostępnianie") & File ("Plik") Ribbon Commands
@@ -11424,6 +11474,142 @@ void ExplorerApp::OnUpdateCheckResult(const std::wstring& tag) {
     SaveUiSettings();
     EnsureWorkAnimTimerState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Virtual memory indicator of the status bar (MemoryWatch.h, forum #65)
+// ---------------------------------------------------------------------------------------------------------------------
+void ExplorerApp::TickMemoryWatch() {
+    const MemoryWatch::Usage u = MemoryWatch::Query();
+    const int pct = u.Pct();
+    m_memUsedBytes = u.usedBytes;
+    m_memLimitBytes = u.limitBytes;
+    const bool changed = (pct != m_memPct);
+    m_memPct = pct;
+
+    MemoryWatch::Warner warner;
+    warner.armed = m_memWarnArmed;
+    const bool warn = warner.Step(pct);
+    m_memWarnArmed = warner.armed;
+    if (warn) {
+        const bool pl = (m_lang == Lang::PL);
+        const auto top = MemoryWatch::GroupPrograms(MemoryWatch::ListProcesses(), GetCurrentProcessId(), 1);
+        std::wstring msg = (pl ? L"\x26A0 Kończy się pamięć wirtualna (" : L"\x26A0 Virtual memory is running out (") +
+                           std::to_wstring(pct) + L"%)";
+        if (!top.empty()) {
+            msg += (pl ? L" - najwięcej zajmuje " : L" - most is used by ") + top[0].name + L" (" +
+                   FileEngine::FormatSizeDetailed(top[0].bytes) + L")";
+        }
+        msg += pl ? L". Kliknij wskaźnik pamięci na pasku stanu, aby zamknąć program."
+                  : L". Click the memory indicator in the status bar to close a program.";
+        m_statusToast = msg;
+        m_statusToastExpireTick = GetTickCount64() + 30000;
+        AppLog::Warn(L"Memory", L"Virtual memory at " + std::to_wstring(pct) + L"% (" + FileEngine::FormatSizeDetailed(u.usedBytes) +
+                                L" of " + FileEngine::FormatSizeDetailed(u.limitBytes) + L")" +
+                                (top.empty() ? std::wstring() : L", most used by " + top[0].name + L" (" + FileEngine::FormatSizeDetailed(top[0].bytes) + L")"));
+#ifdef _WIN32
+        // Usually the browser that fills the memory is in front: the taskbar button says that something is up
+        if (GetForegroundWindow() != m_hwnd) {
+            FLASHWINFO fi = {};
+            fi.cbSize = sizeof(fi);
+            fi.hwnd = m_hwnd;
+            fi.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+            FlashWindowEx(&fi);
+        }
+#endif
+        EnsureWorkAnimTimerState();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    } else if (changed) {
+        // Only the status bar shows it
+        RECT rc = {};
+        GetClientRect(m_hwnd, &rc);
+        rc.top = std::max(rc.top, rc.bottom - DipToPx(kStatusBarHeight) - 2);
+        InvalidateRect(m_hwnd, &rc, FALSE);
+    }
+}
+
+void ExplorerApp::ShowMemoryMenu() {
+    const bool pl = (m_lang == Lang::PL);
+    TickMemoryWatch();
+    const auto programs = MemoryWatch::GroupPrograms(MemoryWatch::ListProcesses(), GetCurrentProcessId(), 12);
+
+    HMENU hMenu = CreatePopupMenu();
+    std::wstring head = (pl ? L"Pamięć wirtualna: " : L"Virtual memory: ");
+    if (m_memPct >= 0) {
+        head += FileEngine::FormatSizeDetailed(m_memUsedBytes) + (pl ? L" z " : L" of ") + FileEngine::FormatSizeDetailed(m_memLimitBytes) +
+                L" (" + std::to_wstring(m_memPct) + L"%)";
+    } else {
+        head += pl ? L"nie udało się odczytać" : L"could not be read";
+    }
+#ifndef _WIN32
+    head += L"  -  RAM + swap";
+#endif
+    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, head.c_str());
+    if (!programs.empty()) {
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, pl ? L"Najwięcej zajmują (kliknij, aby zamknąć program):" : L"Using the most (click to close the program):");
+        for (size_t i = 0; i < programs.size(); ++i) {
+            const auto& p = programs[i];
+            std::wstring label = p.name + L"  -  " + FileEngine::FormatSizeDetailed(p.bytes);
+            if (p.pids.size() > 1) label += (pl ? L"  (procesy: " : L"  (processes: ") + std::to_wstring(p.pids.size()) + L")";
+            const UINT flags = MF_STRING | (MemoryWatch::CanClose(p) ? 0u : static_cast<UINT>(MF_GRAYED));
+            AppendMenuW(hMenu, flags, CMD_BASE_MEMORY_PROGRAM + static_cast<UINT>(i), label.c_str());
+        }
+    }
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, CMD_TAB_MONITORING, pl ? L"Historia w czasie (zakładka Monitoring)" : L"History over time (Monitoring tab)");
+
+    POINT pt = {};
+    GetCursorPos(&pt);
+    const int sel = static_cast<int>(TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, m_hwnd, nullptr));
+    DestroyMenu(hMenu);
+    if (sel == CMD_TAB_MONITORING) {
+        ExecuteRibbonCommand(CMD_TAB_MONITORING);
+        return;
+    }
+    if (sel < CMD_BASE_MEMORY_PROGRAM || sel >= CMD_BASE_MEMORY_PROGRAM + static_cast<int>(programs.size())) return;
+    const auto& p = programs[static_cast<size_t>(sel - CMD_BASE_MEMORY_PROGRAM)];
+    const std::wstring q = pl
+        ? L"Zamknąć program \"" + p.name + L"\" (" + FileEngine::FormatSizeDetailed(p.bytes) + L")?\n\n"
+          L"Niezapisane dane w nim mogą przepaść. Przeglądarka zwykle przywraca karty przy następnym uruchomieniu."
+        : L"Close \"" + p.name + L"\" (" + FileEngine::FormatSizeDetailed(p.bytes) + L")?\n\n"
+          L"Unsaved data in it may be lost. A web browser usually restores its tabs the next time it starts.";
+    if (MessageBoxW(m_hwnd, q.c_str(), pl ? L"Pamięć wirtualna" : L"Virtual memory", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    StartMemoryProgramClose(p.name, p.pids, p.startTicks, false);
+}
+
+// The program is asked to close (WM_CLOSE / SIGTERM) on a worker thread, which waits for it; what is still running
+// afterwards is offered to be ended by force (WM_APP_MEMORY_CLOSED)
+void ExplorerApp::StartMemoryProgramClose(const std::wstring& name, const std::vector<uint32_t>& pids,
+                                          const std::vector<uint64_t>& startTicks, bool force) {
+    const bool pl = (m_lang == Lang::PL);
+    m_statusToast = L"\x23F3 " + std::wstring(pl ? L"Zamykanie: " : L"Closing: ") + name + L"...";
+    m_statusToastExpireTick = GetTickCount64() + 12000;
+    AppLog::Info(L"Memory", std::wstring(force ? L"Ending by force: " : L"Closing: ") + name + L" (" + std::to_wstring(pids.size()) + L" process(es))");
+    EnsureWorkAnimTimerState();
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+
+    HWND hwnd = m_hwnd;
+    std::thread([hwnd, name, pids, startTicks, force]() {
+        auto* res = new MemoryCloseResult;
+        res->name = name;
+        res->forced = force;
+        if (force) {
+            std::vector<uint32_t> failed;
+            FileLockInspector::TerminateLockingProcesses(pids, 3000u, &failed, &res->accessDenied, &startTicks);
+        } else {
+            FileLockInspector::CloseProcessesGracefully(pids, 8000u, nullptr, &startTicks);
+        }
+        // Asked again here: the helpers leave a process they may not touch out of what they report
+        for (size_t i = 0; i < pids.size(); ++i) {
+            const uint64_t t = i < startTicks.size() ? startTicks[i] : 0u;
+            if (MemoryWatch::ProcessAlive(pids[i], t)) {
+                res->stillPids.push_back(pids[i]);
+                res->stillTicks.push_back(t);
+            }
+        }
+        if (!PostMessageW(hwnd, WM_APP_MEMORY_CLOSED, 0, reinterpret_cast<LPARAM>(res))) delete res;
+    }).detach();
 }
 
 void ExplorerApp::BeginSearchFieldEdit(int fieldCmdId, const D2D1_RECT_F& fieldRect) {

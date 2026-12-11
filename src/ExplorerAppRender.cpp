@@ -9,6 +9,7 @@
 #include "RibbonTabLayout.h"
 #include "ThemeColors.h"
 #include "Version.h"
+#include "MemoryWatch.h"
 #include <shlwapi.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -4855,7 +4856,41 @@ void ExplorerApp::DrawStatusBar(const D2D1_RECT_F& rect) {
         m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
-    D2D1_RECT_F textR = D2D1::RectF(rect.left + 10.0f, rect.top, std::max(rect.left + 60.0f, verR.left - 10.0f), rect.bottom);
+    // Virtual memory in use (MemoryWatch.h, forum #65), left of the version: amber from 80 %, red from 90 %. A click
+    // lists the programs that hold the most.
+    float statusRight = verR.left;
+    if (m_memPct >= 0) {
+        const int level = MemoryWatch::LevelFor(m_memPct);
+        const std::wstring memText = std::wstring(level == 2 ? L"\x26A0 " : L"") +
+                                     (m_lang == Lang::PL ? L"Pamięć wirtualna: " : L"Virtual memory: ") + std::to_wstring(m_memPct) + L"%";
+        const float memW = static_cast<float>(memText.size()) * 6.6f + 18.0f;
+        const D2D1_RECT_F memR = D2D1::RectF(verR.left - 6.0f - memW, rect.top + 2.0f, verR.left - 6.0f, rect.bottom - 2.0f);
+        if (memR.left > rect.left + 260.0f) {
+            m_ribbonHits.push_back({ CMD_MEMORY_MENU, memR });
+            const bool memHover = (m_hoverRibbonBtn == CMD_MEMORY_MENU);
+            uint32_t bg = 0, fg = 0x64748B;
+            if (level == 2) {
+                bg = memHover ? 0xFCA5A5 : 0xFEE2E2;
+                fg = 0xB91C1C;
+            } else if (level == 1) {
+                bg = memHover ? 0xFDE68A : 0xFEF3C7;
+                fg = 0xB45309;
+            } else if (memHover) {
+                bg = 0xE5F3FB;
+            }
+            if (bg != 0) {
+                m_solidBrush->SetColor(HexColor(bg));
+                m_rt->FillRoundedRectangle(D2D1::RoundedRect(memR, 3.0f, 3.0f), m_solidBrush);
+            }
+            m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_solidBrush->SetColor(HexColor(fg));
+            DrawTextCached(memText.c_str(), static_cast<UINT32>(memText.size()), m_fmtSmall, memR, m_solidBrush);
+            m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            statusRight = memR.left;
+        }
+    }
+
+    D2D1_RECT_F textR = D2D1::RectF(rect.left + 10.0f, rect.top, std::max(rect.left + 60.0f, statusRight - 10.0f), rect.bottom);
     uint32_t statusCol = 0x333333;
     if (hasSbXfer) {
         statusCol = (sbJob.state == TransferJobState::Paused) ? 0xB45309 : 0x0284C7;
@@ -9479,9 +9514,16 @@ void ExplorerApp::DrawHardwareProView(const D2D1_RECT_F& rect) {
                    ram.usedPct,
                    FileEngine::FormatSizeDetailed(ram.availBytes).c_str());
         ramRows.push_back({ L"Pamięć fizyczna RAM", totRamBuf, 0x7C3AED });
-        ramRows.push_back({ L"Pamięć zadeklarowana (Commit)",
-                            FileEngine::FormatSizeDetailed(ram.commitTotalBytes) + L" / " + FileEngine::FormatSizeDetailed(ram.commitLimitBytes) +
-                            L"   (Szczyt: " + FileEngine::FormatSizeDetailed(ram.commitPeakBytes) + L")" });
+        {
+            // The same number as the status bar's "Pamięć wirtualna" (on Linux: RAM + swap in use)
+            const int commitPct = ram.commitLimitBytes > 0 ? static_cast<int>(std::min<uint64_t>(100, ram.commitTotalBytes * 100 / ram.commitLimitBytes)) : -1;
+            const int level = MemoryWatch::LevelFor(commitPct);
+            ramRows.push_back({ L"Pamięć zadeklarowana (Commit)",
+                                FileEngine::FormatSizeDetailed(ram.commitTotalBytes) + L" / " + FileEngine::FormatSizeDetailed(ram.commitLimitBytes) +
+                                (commitPct >= 0 ? L" (" + std::to_wstring(commitPct) + L"%)" : std::wstring()) +
+                                L"   (Szczyt: " + FileEngine::FormatSizeDetailed(ram.commitPeakBytes) + L")",
+                                level == 2 ? 0xB91C1Cu : level == 1 ? 0xB45309u : 0x0F172Au });
+        }
         ramRows.push_back({ L"Pula jądra (Paged / Non-Paged)",
                             FileEngine::FormatSizeDetailed(ram.kernelPagedBytes) + L" / " + FileEngine::FormatSizeDetailed(ram.kernelNonPagedBytes) });
 

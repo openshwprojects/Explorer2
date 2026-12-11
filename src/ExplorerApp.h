@@ -288,6 +288,17 @@ private:
     void StartUpdateCheckIfDue(bool force = false);
     void OnUpdateCheckResult(const std::wstring& tag);
 
+    // Virtual memory indicator of the status bar (MemoryWatch.h, forum #65): read every 2 s, one warning when it gets
+    // near the limit, a click lists the programs that hold the most and can close one
+    int m_memPct = -1;                        // -1 = not known
+    uint64_t m_memUsedBytes = 0;
+    uint64_t m_memLimitBytes = 0;
+    bool m_memWarnArmed = true;               // MemoryWatch::Warner
+    void TickMemoryWatch();
+    void ShowMemoryMenu();
+    void StartMemoryProgramClose(const std::wstring& name, const std::vector<uint32_t>& pids,
+                                 const std::vector<uint64_t>& startTicks, bool force);
+
     // Layout & Hit-testing
     bool IsSplitViewActive() const {
         return m_splitView && !m_isFullScreen &&
