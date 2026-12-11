@@ -228,6 +228,7 @@ private:
     // Folder Size Hash Table integration
     void TriggerFolderSizeCalculation();
     void SyncFolderSizesFromCache();
+    void AskAgainForForgottenSizes();
 
     // Advanced Search ("Wyszukiwanie") integration
     void TriggerAsyncSearch();
@@ -392,6 +393,15 @@ private:
     void CancelInlineEdits(bool byEscape = false);
     void ShowContextMenu(int screenX, int screenY, int hitIndex);
     void ShowTreeContextMenu(int screenX, int screenY, int treeNodeIndex);
+    // Cut / Copy / Paste into / Delete for one path, in a menu that is not about the selection: a folder of the
+    // navigation tree, a block nested in the treemap or sunburst (forum #43)
+    void AppendPathEditItems(HMENU hMenu, bool isDirectory) const;
+    bool RunPathEditCommand(int cmd, const std::wstring& path);
+    void DeletePathFromMenu(const std::wstring& path, bool permanent);
+    // A block nested inside a folder of the treemap / sunburst under (x, y): not one of this folder's items, so it
+    // gets a menu of its own instead of the menu of the top-level item that holds it
+    bool NestedChartBlockAt(float x, float y, std::wstring& outPath, bool& outIsDirectory) const;
+    void ShowChartBlockMenu(int screenX, int screenY, const std::wstring& path, bool isDirectory);
     void ShowBreadcrumbSubfolderMenu(int breadcrumbIndex);
     void RecordVisitedDirectory(const std::wstring& path);
     void ShowRecentDirsDropdown(int triggerCmdId = 827);

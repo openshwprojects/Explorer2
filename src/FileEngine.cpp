@@ -2615,14 +2615,77 @@ void FileEngine::BeginDelete(const std::vector<std::wstring>& paths, bool perman
         }
     }
 
+    // What EndDelete needs to take each item off the sizes above it, as it is gone by then: the bytes of a file (a
+    // link counts 0, as in the size scans, which skip reparse points; a folder's size is looked up by EndDelete),
+    // and the sizes known now, to see whether a scan stored another one while the job ran.
+    std::vector<SizeChange> items;
+    items.reserve(paths.size());
+    for (const auto& p : paths) {
+        SizeChange item;
+        item.key = PathUtils::NormalizePathKey(p);
+        if (item.key.empty()) continue;
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad)) {
+            if (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                item.bytes = 0;
+            } else if (!(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                item.bytes = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+            }
+        }
+        items.push_back(std::move(item));
+    }
+    auto sizesAtStart = std::make_shared<SizesAtStart>();
+    {
+        std::lock_guard<std::mutex> lock(m_sizeMutex);
+        std::unordered_set<std::wstring> looked;     // the items of a job mostly share the folders above them
+        auto note = [&](const std::wstring& key) {
+            auto known = m_folderSizeCache.find(key);
+            if (known != m_folderSizeCache.end()) sizesAtStart->emplace(key, known->second);
+        };
+        for (const SizeChange& item : items) {
+            if (item.bytes == kRemovedFolder) note(item.key);
+            for (size_t slash = item.key.rfind(L'\\'); slash != std::wstring::npos && slash > 0; slash = item.key.rfind(L'\\', slash - 1)) {
+                std::wstring above = item.key.substr(0, slash);
+                if (!looked.insert(above).second) break;    // and so were the ones above it
+                note(above);
+            }
+        }
+    }
+
     // Hide the items from listings until the delete job has really removed them
     std::lock_guard<std::mutex> stateLock(m_deleteStateMutex);
     for (const auto& p : paths) m_pendingDeleteKeys.insert(PathUtils::NormalizePathKey(p));
+    for (auto& item : items) {
+        item.sizesAtStart = sizesAtStart;
+        std::wstring key = item.key;
+        m_pendingDeleteSizes[std::move(key)] = std::move(item);
+    }
 }
 
-void FileEngine::EndDelete(const std::vector<std::wstring>& paths) {
-    std::lock_guard<std::mutex> stateLock(m_deleteStateMutex);
-    for (const auto& p : paths) m_pendingDeleteKeys.erase(PathUtils::NormalizePathKey(p));
+bool FileEngine::EndDelete(const std::vector<std::wstring>& paths) {
+    // Only what the job really removed changes any size: what it could not remove is listed again as it is
+    std::vector<char> gone(paths.size(), 0);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (GetFileAttributesW(paths[i].c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+        const DWORD err = GetLastError();
+        gone[i] = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
+    }
+    std::vector<SizeChange> removed;
+    {
+        std::lock_guard<std::mutex> stateLock(m_deleteStateMutex);
+        for (size_t i = 0; i < paths.size(); ++i) {
+            SizeChange item;
+            item.key = PathUtils::NormalizePathKey(paths[i]);
+            m_pendingDeleteKeys.erase(item.key);
+            auto pending = m_pendingDeleteSizes.find(item.key);
+            if (pending != m_pendingDeleteSizes.end()) {
+                item = std::move(pending->second);
+                m_pendingDeleteSizes.erase(pending);
+            }
+            if (gone[i] && !item.key.empty()) removed.push_back(std::move(item));
+        }
+    }
+    return !removed.empty() && AdjustKnownSizesAbove(removed);
 }
 
 void FileEngine::AddPendingHiddenPath(const std::wstring& path) {
@@ -2661,6 +2724,8 @@ bool FileEngine::UndoLastDelete(std::wstring& outRestoredDir) {
     };
 
     bool anyRestored = false;
+    std::vector<std::pair<std::wstring, std::wstring>> restoredFiles;   // <original path, where the file is again>
+    std::vector<SizeChange> backAgain;                                  // for AdjustKnownSizesAbove
     for (const auto& pair : batch.originalToTrashPaths) {
         const std::wstring& origPath = pair.first;
         const std::wstring& backupPath = pair.second;
@@ -2668,6 +2733,7 @@ bool FileEngine::UndoLastDelete(std::wstring& outRestoredDir) {
         // Something may be in the old place by now. It is never replaced. If it is the very file that was to
         // be deleted (the delete did not go through), only the spare name is dropped; if it is a different
         // file, the deleted one comes back next to it as "name (restored).ext".
+        std::wstring restoredAt = origPath;
         bool restored = MoveFileExW(backupPath.c_str(), origPath.c_str(), MOVEFILE_COPY_ALLOWED) != FALSE;
         if (!restored) {
             const DWORD err = GetLastError();
@@ -2682,6 +2748,7 @@ bool FileEngine::UndoLastDelete(std::wstring& outRestoredDir) {
                         const std::wstring tag = (n == 1) ? std::wstring(L" (restored)") : (L" (restored " + std::to_wstring(n) + L")");
                         const std::wstring target = origPath.substr(0, dot) + tag + origPath.substr(dot);
                         restored = MoveFileExW(backupPath.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED) != FALSE;
+                        if (restored) restoredAt = target;
                         if (!restored && GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) break;
                     }
                 }
@@ -2689,8 +2756,25 @@ bool FileEngine::UndoLastDelete(std::wstring& outRestoredDir) {
         }
         if (restored) {
             anyRestored = true;
+            restoredFiles.emplace_back(origPath, restoredAt);
             if (outRestoredDir.empty()) {
                 outRestoredDir = PathUtils::GetParentPath(origPath);
+            }
+        }
+    }
+
+    // The deleted file went to the Recycle Bin as well, and the undo copy that came back is a second name of
+    // that very file: the bin's entry goes now, or the file would be there twice, in its folder and in the bin
+    // (forum #44). Only an entry that is the same file on disk is taken out: an older file deleted from the same
+    // place stays in the bin.
+    if (!restoredFiles.empty()) {
+        const std::vector<FileEntry> bin = EnumerateDirectory(L"RECYCLE_BIN", true, true, Lang::EN);
+        for (const auto& [origPath, restoredAt] : restoredFiles) {
+            const std::wstring key = PathUtils::NormalizePathKey(origPath);
+            for (const FileEntry& e : bin) {
+                if (e.isDirectory || PathUtils::NormalizePathKey(e.originalPath) != key || !isSameFile(e.fullPath, restoredAt)) continue;
+                DropRecycleBinNameOf(e.fullPath, restoredAt);
+                break;
             }
         }
     }
@@ -2712,9 +2796,14 @@ bool FileEngine::UndoLastDelete(std::wstring& outRestoredDir) {
             if (newest && RestoreRecycleBinItem(newest->fullPath, Lang::EN, restoredPath)) {
                 anyRestored = true;
                 if (outRestoredDir.empty()) outRestoredDir = PathUtils::GetParentPath(restoredPath);
+                backAgain.push_back(SizeChange{ PathUtils::NormalizePathKey(restoredPath), kBytesUnknown, nullptr });
             }
         }
     }
+
+    // The delete took these items off the known sizes above them (EndDelete): those sizes are worked out again
+    for (const auto& [origPath, restoredAt] : restoredFiles) backAgain.push_back(SizeChange{ PathUtils::NormalizePathKey(restoredAt), kBytesUnknown, nullptr });
+    if (!backAgain.empty()) AdjustKnownSizesAbove(backAgain);
     return anyRestored;
 }
 
@@ -3319,6 +3408,28 @@ bool FileEngine::RestoreRecycleBinItem(
     DeleteFileW(infoPath.c_str());
 
     outRestoredPath = std::move(targetPath);
+    return true;
+}
+
+bool FileEngine::DropRecycleBinNameOf(const std::wstring& dataPath, const std::wstring& keptPath) {
+    std::wstring infoPath;
+    if (!GetRecycleBinCompanionInfoPath(dataPath, infoPath)) return false;
+    // A plain delete of the name: the file's data stays under keptPath. A read-only attribute belongs to the file
+    // itself, not to one of its names, so it is put back on keptPath afterwards.
+    bool removed = DeleteFileW(dataPath.c_str()) != FALSE;
+    if (!removed && GetLastError() == ERROR_ACCESS_DENIED) {
+        const DWORD attrs = GetFileAttributesW(dataPath.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) &&
+            SetFileAttributesW(dataPath.c_str(), attrs & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY))) {
+            removed = DeleteFileW(dataPath.c_str()) != FALSE;
+            SetFileAttributesW(keptPath.c_str(), attrs);
+        }
+    }
+    if (!removed) return false;
+    if (GetFileAttributesW(infoPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        SetFileAttributesW(infoPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(infoPath.c_str());
+    }
     return true;
 }
 
@@ -4100,6 +4211,131 @@ void FileEngine::RequestFolderSizes(const std::vector<FileEntry>& entries, bool 
         m_sizeQueue.insert(m_sizeQueue.begin(), std::make_move_iterator(first.begin()), std::make_move_iterator(first.end()));
     }
     m_sizeCv.notify_all();
+}
+
+// See EndDelete. The folders above a removed item are not scanned again: a scan walks the whole folder (a file
+// deleted from "Pobrane" would have had all of it walked), while the item's size is known and only has to be
+// taken off. The sizes above an item whose size is not known are forgotten instead (true), and so is a size that
+// is not the one known when the delete job began: a scan stored it while the job ran, and may have counted the
+// item, a part of it or nothing of it (taking the item off it again made the folder too small).
+bool FileEngine::AdjustKnownSizesAbove(const std::vector<SizeChange>& removed) {
+    constexpr uint64_t kUnknown = kBytesUnknown;
+    bool forgotAny = false;
+    {
+        std::lock_guard<std::mutex> lock(m_sizeMutex);
+        auto sameAsAtStart = [](const SizeChange& item, const std::wstring& key, uint64_t size) {
+            if (!item.sizesAtStart) return false;
+            auto then = item.sizesAtStart->find(key);
+            return then != item.sizesAtStart->end() && then->second == size;
+        };
+
+        // 1. The bytes of each item: a file's were read before it went, a folder's are what its scan (or the scan
+        //    of a folder above it) stored before the job began, and not known while a scan of it runs or waits: a
+        //    stored size may be a part counted so far. Then all that is known about the removed folders and what was
+        //    inside them goes, and their scans end (as for a forced rescan, without starting new ones).
+        std::vector<uint64_t> bytesOf;
+        std::vector<FileEntry> folders;
+        bytesOf.reserve(removed.size());
+        for (const SizeChange& item : removed) {
+            uint64_t bytes = item.bytes;
+            if (item.bytes == kRemovedFolder) {
+                auto known = m_folderSizeCache.find(item.key);
+                bytes = (known != m_folderSizeCache.end() && m_folderSizeInFlight.find(item.key) == m_folderSizeInFlight.end() &&
+                         sameAsAtStart(item, item.key, known->second)) ? known->second : kUnknown;
+                FileEntry folder;
+                folder.isDirectory = true;
+                folder.normKey = item.key;
+                folders.push_back(std::move(folder));
+            }
+            bytesOf.push_back(bytes);
+        }
+        if (!folders.empty()) {
+            const ForcedFolders gone(folders);
+            m_sizeQueue.erase(std::remove_if(m_sizeQueue.begin(), m_sizeQueue.end(), [&](const FolderSizeTask& task) {
+                return gone.HasOrHolds(task.normKey);
+            }), m_sizeQueue.end());
+            for (auto it = m_folderSizeInFlight.begin(); it != m_folderSizeInFlight.end(); ) {
+                if (gone.HasOrHolds(it->first)) {
+                    it->second.stop->store(true, std::memory_order_relaxed);
+                    it = m_folderSizeInFlight.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            gone.ForgetIn(m_folderSizeCache);
+            gone.ForgetIn(m_folderChildrenCache);
+        }
+
+        // 2. Every folder above each item
+        auto keyOfBlock = [](const TreemapChildNode& cn) {
+            return cn.isDirectory ? cn.normKey : PathUtils::NormalizePathKey(cn.fullPath);
+        };
+        for (size_t i = 0; i < removed.size(); ++i) {
+            const SizeChange& item = removed[i];
+            const std::wstring& key = item.key;
+            const uint64_t bytes = bytesOf[i];
+            if (bytes == 0) continue;       // an empty file or folder (or a link) changes no size
+            std::wstring below = key;       // the item, then the folder above it on the way up, and so on
+            for (size_t slash = key.rfind(L'\\'); slash != std::wstring::npos && slash > 0; slash = key.rfind(L'\\', slash - 1)) {
+                const std::wstring above = key.substr(0, slash);
+                auto scan = m_folderSizeInFlight.find(above);
+                if (scan != m_folderSizeInFlight.end() && scan->second.running) {
+                    // Its scan runs now and may have counted the item or not: it starts over (FolderSizeWorkerLoop
+                    // puts a scan that was told to stop back in the queue while the folder's entry is its own)
+                    if (!scan->second.stop->load(std::memory_order_relaxed)) {
+                        scan->second.stop->store(true, std::memory_order_relaxed);
+                        m_folderSizeCache.erase(above);
+                        m_folderChildrenCache.erase(above);
+                    }
+                    below = above;
+                    continue;
+                }
+                auto size = m_folderSizeCache.find(above);
+                if (bytes == kUnknown || size == m_folderSizeCache.end() || size->second < bytes ||
+                    !sameAsAtStart(item, above, size->second)) {
+                    // Nothing to take off, or the size known now is not the one the item was counted in (worked out
+                    // while the job ran, or too small to have held the item): worked out again
+                    if (size != m_folderSizeCache.end()) {
+                        m_folderSizeCache.erase(size);
+                        forgotAny = true;
+                    }
+                    if (m_folderChildrenCache.erase(above) > 0) forgotAny = true;
+                    below = above;
+                    continue;
+                }
+                size->second -= bytes;
+                (*item.sizesAtStart)[above] = size->second;     // the job's next item is taken off what is left
+                auto blocks = m_folderChildrenCache.find(above);
+                if (blocks != m_folderChildrenCache.end()) {
+                    std::vector<TreemapChildNode>& kids = blocks->second;
+                    auto hit = std::find_if(kids.begin(), kids.end(), [&](const TreemapChildNode& cn) {
+                        return cn.ext != L".other" && keyOfBlock(cn) == below;
+                    });
+                    bool ownBlock = hit != kids.end() && below == key;
+                    if (hit == kids.end()) {
+                        // Too small to have a block of its own: it is in the "[+N mniejszych]" block
+                        hit = std::find_if(kids.begin(), kids.end(), [](const TreemapChildNode& cn) { return cn.ext == L".other"; });
+                        if (hit != kids.end() && below == key && hit->name.rfind(L"[+", 0) == 0) {
+                            const unsigned long count = wcstoul(hit->name.c_str() + 2, nullptr, 10);
+                            if (count > 1) hit->name = L"[+" + std::to_wstring(count - 1) + L" mniejszych]";
+                            else ownBlock = true;       // it was the last one in there
+                        }
+                    }
+                    if (hit != kids.end()) {
+                        // The item's own block goes; a block the item was part of gets smaller (and goes when
+                        // nothing is left in it, as a scan lists no empty blocks)
+                        if (ownBlock || hit->size <= bytes) kids.erase(hit);
+                        else hit->size -= bytes;
+                        std::stable_sort(kids.begin(), kids.end(),
+                            [](const TreemapChildNode& a, const TreemapChildNode& b) { return a.size > b.size; });
+                    }
+                }
+                below = above;
+            }
+        }
+    }
+    m_folderSizesChanged.store(true, std::memory_order_relaxed);
+    return forgotAny;
 }
 
 #ifndef _WIN32

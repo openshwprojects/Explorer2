@@ -112,13 +112,19 @@ public:
 
     // Bookkeeping around a delete job (the deleting itself is done by TransferManager::EnqueueDelete).
     // BeginDelete hides the items from listings and, for a Recycle Bin delete, keeps what Ctrl+Z needs;
-    // EndDelete shows again whatever the job could not remove.
+    // EndDelete shows again whatever the job could not remove. For what it did remove, EndDelete takes the
+    // item's size off every known size of a folder above it (and off their treemap blocks), so the navigation
+    // tree and the listings show the new sizes at once, without walking those folders again. It returns true
+    // when that could not be done for some folder (a removed folder whose size was never worked out, or a size
+    // that a scan stored while the job ran, which may or may not hold the item): such sizes are forgotten, and the
+    // window asks for them again (RequestTreeFolderSizes / RequestFolderSizes).
     void BeginDelete(const std::vector<std::wstring>& paths, bool permanent);
-    void EndDelete(const std::vector<std::wstring>& paths);
+    bool EndDelete(const std::vector<std::wstring>& paths);
     void AddPendingHiddenPath(const std::wstring& path);
     void RemovePendingHiddenPath(const std::wstring& path);
 
-    // Undo last Recycle Bin delete (Ctrl+Z)
+    // Undo last Recycle Bin delete (Ctrl+Z). The known sizes of the folders above what came back are forgotten,
+    // to be asked for again (RequestTreeFolderSizes / RequestFolderSizes).
     bool UndoLastDelete(std::wstring& outRestoredDir);
 
     // Ctrl+Z works from hidden copies (hard links) of the deleted files, kept in "X:\.explorer2_undo" in a
@@ -232,6 +238,9 @@ public:
     static bool GetRecycleBinCompanionInfoPath(const std::wstring& dataPath, std::wstring& outInfoPath);
     static bool RestoreRecycleBinItem(const std::wstring& dataPath, Lang lang, std::wstring& outRestoredPath, DWORD* outError = nullptr);
     static bool DeleteRecycleBinItemPermanently(const std::wstring& dataPath, DWORD* outError = nullptr);
+    // Takes a file's entry out of the Recycle Bin when keptPath is another name of the same file (a hard link):
+    // only the bin's name and its companion ($I... / .trashinfo) go, the data stays under keptPath
+    static bool DropRecycleBinNameOf(const std::wstring& dataPath, const std::wstring& keptPath);
     static bool CreateNewFolder(const std::wstring& parentDir, const std::wstring& baseName, std::wstring& outCreatedPath);
     static bool RenameFileOrFolder(const std::wstring& oldPath, const std::wstring& newName, std::wstring& outNewPath, DWORD* outError = nullptr);
     static void MergeDirectoryContents(const std::wstring& srcDir, const std::wstring& dstDir, std::atomic<int>* progressCounter, MergeFolderResult& outResult);
@@ -293,6 +302,26 @@ private:
     // Items a delete job is working on (hidden from listings until the job reports back)
     mutable std::mutex m_deleteStateMutex;
     std::unordered_set<std::wstring> m_pendingDeleteKeys;
+    // What EndDelete needs of each item a delete job works on: the bytes it takes from the folders above it (a
+    // file's, read before it goes; kRemovedFolder for a folder, whose known size is used), and the folder sizes
+    // that were known when the job began: the item's own and those of every folder above it, shared by the items
+    // of one job. A size that is not the same any more was worked out while the job ran, maybe with the item partly
+    // or wholly gone already: the item is not taken off it, it is forgotten and worked out again.
+    static constexpr uint64_t kRemovedFolder = UINT64_MAX;
+    static constexpr uint64_t kBytesUnknown = UINT64_MAX - 1;
+    using SizesAtStart = std::unordered_map<std::wstring, uint64_t>;
+    struct SizeChange {
+        std::wstring key;
+        uint64_t bytes = kRemovedFolder;
+        std::shared_ptr<SizesAtStart> sizesAtStart;     // looked at and changed under m_sizeMutex only
+    };
+    std::unordered_map<std::wstring, SizeChange> m_pendingDeleteSizes;
+    // See EndDelete. Each item's bytes are those a removed file took, kRemovedFolder for a removed folder (its
+    // known size is taken off, and all that is known about it and inside it goes), or kBytesUnknown for something
+    // that came or went with no known size (Ctrl+Z brought it back): the sizes above it are forgotten. A size is
+    // taken off only where it is still what it was when the job began (sizesAtStart). True when some size was
+    // forgotten.
+    bool AdjustKnownSizesAbove(const std::vector<SizeChange>& items);
 
     // Undo stack for Ctrl+Z, and this session's own folder (with its lock file) in each staging folder it uses
     struct UndoSession {

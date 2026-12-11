@@ -1174,6 +1174,19 @@ struct IniSection {
     std::vector<std::pair<std::wstring, std::wstring>> kv;
 };
 
+// The Linux builds up to v1.0.36 saved settings.ini as UTF-32LE behind the UTF-16 mark FF FE (they copied the
+// memory of a 4-byte-wchar_t string; forum #62). True for such a file: every 4-byte unit is a code point, and read
+// as UTF-16 the text would hold U+0000, which no real text file does.
+bool IsUtf32LeBehindUtf16Mark(const std::vector<uint8_t>& bytes) {
+    if (bytes.size() < 6 || (bytes.size() - 2) % 4 != 0) return false;
+    bool utf16Nul = false;
+    for (size_t i = 2; i < bytes.size(); i += 4) {
+        if (bytes[i + 2] > 0x10 || bytes[i + 3] != 0) return false;
+        if (bytes[i + 2] == 0) utf16Nul = true;
+    }
+    return utf16Nul;
+}
+
 std::wstring ReadIniTextFile(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return L"";
@@ -1182,6 +1195,15 @@ std::wstring ReadIniTextFile(const std::string& path) {
     size_t n = 0;
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) bytes.insert(bytes.end(), buf, buf + n);
     std::fclose(f);
+    if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE && IsUtf32LeBehindUtf16Mark(bytes)) {
+        // Read it as what it is, so the settings saved by those builds come back once; the next save writes UTF-16
+        std::wstring out;
+        out.reserve((bytes.size() - 2) / 4);
+        for (size_t i = 2; i + 3 < bytes.size(); i += 4) {
+            out.push_back(static_cast<wchar_t>(bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16)));
+        }
+        return out;
+    }
     if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
         // UTF-16LE
         std::wstring out;

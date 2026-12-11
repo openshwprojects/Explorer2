@@ -210,10 +210,25 @@ public:
     // point (deleting one would empty the file system mounted there).
     static bool IsDeleteRefused(const std::wstring& path);
 
-    // True when Windows has no Recycle Bin for this path's volume (network shares "\\server\share\...",
-    // mapped network drives like "Z:\" with DRIVE_REMOTE, RAM disks, optical media). On Linux: the path is
-    // on a network or FUSE file system, or on another file system than the user's trash folder.
-    static bool PathHasNoRecycleBin(const std::wstring& path);
+    // Why a path has no Recycle Bin; None when it has one
+    enum class NoRecycleBinReason {
+        None,
+        Network,      // a share "\\server\share\..." or a mapped network drive (DRIVE_REMOTE)
+        Removable,    // a USB stick or a memory card (DRIVE_REMOVABLE): Windows keeps no bin there (forum #53)
+        RamDisk,
+        Optical,
+        NoTrashHere,  // Linux: /proc, /sys, /dev, or a file system without a trash (network, tmpfs, system)
+    };
+    static NoRecycleBinReason RecycleBinMissingReason(const std::wstring& path);
+
+    // True when Windows has no Recycle Bin for this path's volume (network shares, mapped network drives, USB
+    // sticks and memory cards, RAM disks, optical media). On Linux: the path is on a network, FUSE, tmpfs or
+    // system file system, which has no trash.
+    static bool PathHasNoRecycleBin(const std::wstring& path) { return RecycleBinMissingReason(path) != NoRecycleBinReason::None; }
+
+    // Windows: the Recycle Bin of this path's drive is switched off ("Don't move files to the Recycle Bin" in
+    // its properties, or the NoRecycleFiles policy), so the shell deletes for good. Always false on Linux.
+    static bool RecycleBinSwitchedOff(const std::wstring& path);
 
     // Self-test hook: wait this long before each deleted item, so pause and cancel can be tested mid-run
     void SetDeleteItemDelayForTesting(uint32_t ms);

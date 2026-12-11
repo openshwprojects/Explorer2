@@ -12,6 +12,8 @@
 #include "DetailsColumns.h"
 #include "UpdateCheck.h"
 #include "WinEOverride.h"
+#include "Utf16LeText.h"
+#include "NavTreeRules.h"
 #include <windowsx.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -1507,6 +1509,8 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         std::vector<TransferCompletionEvent> deleteProblems;
         std::vector<TransferCompletionEvent> transferLockProblems;
         std::vector<std::wstring> goneFromTree;     // folders the jobs may have taken away from the navigation tree
+        bool anyDeleteEnded = false;
+        bool sizesForgotten = false;                // see FileEngine::EndDelete
         for (const auto& ev : events) {
             if (ev.op == TransferOp::Move && !ev.sourceDirs.empty()) {
                 // A move names only the folders it took items from: their nodes in the tree are looked at
@@ -1520,8 +1524,11 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (ev.op == TransferOp::Delete) {
                 goneFromTree.insert(goneFromTree.end(), ev.sources.begin(), ev.sources.end());
-                // Whatever the job could not remove is still on disk and has to be listed again
-                m_fileEngine.EndDelete(ev.sources);
+                // Whatever the job could not remove is still on disk and has to be listed again. What it removed is
+                // taken off the known sizes of the folders above it: the tree's, the listing's, the treemap's
+                // blocks (a block deleted from inside a folder of the treemap / sunburst, through its own menu).
+                anyDeleteEnded = true;
+                if (m_fileEngine.EndDelete(ev.sources)) sizesForgotten = true;
                 for (const auto& sd : ev.sourceDirs) {
                     std::wstring sNorm = PathUtils::NormalizePathKey(sd);
                     if (sNorm == m_currentNormKey) needRefreshMain = true;
@@ -1596,6 +1603,12 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_activePane = prevActive;
         }
         if (!goneFromTree.empty()) PruneVanishedTreeFolders(goneFromTree);
+        if (anyDeleteEnded) {
+            // A removed folder whose size was not known, or a size worked out while the job ran: such sizes were
+            // forgotten (see FileEngine::EndDelete)
+            if (sizesForgotten) AskAgainForForgottenSizes();
+            SyncFolderSizesFromCache();
+        }
         UpdateTaskbarProgress();
         EnsureWorkAnimTimerState();
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -3094,6 +3107,56 @@ static std::wstring UiSettingsPath() {
 }
 
 namespace {
+// "I:" for a path on a drive letter, empty for anything else
+std::wstring DriveNameOf(const std::wstring& path) {
+    const std::wstring p = PathUtils::StripExtendedWinPrefix(path);
+    if (p.size() >= 2 && p[1] == L':' && std::iswalpha(p[0])) return std::wstring(1, static_cast<wchar_t>(std::towupper(p[0]))) + L":";
+    return {};
+}
+
+// What kind of place has no Recycle Bin, for the "delete for good?" questions. They used to say "this drive (e.g.
+// a network share)" for a USB stick as well (forum #53).
+std::wstring NoRecycleBinLine(const std::wstring& path, TransferManager::NoRecycleBinReason reason, bool pl) {
+    using R = TransferManager::NoRecycleBinReason;
+    const std::wstring drive = DriveNameOf(path);
+    const std::wstring disk = drive.empty() ? std::wstring(pl ? L"Ten dysk" : L"This drive") : ((pl ? L"Dysk " : L"Drive ") + drive);
+    switch (reason) {
+    case R::Network:
+        return pl ? L"To dysk sieciowy: nie ma na nim Kosza." : L"This is a network drive: it has no Recycle Bin.";
+    case R::Removable:
+        return disk + (pl ? L" to pamięć wymienna (pendrive, karta pamięci): Windows nie prowadzi na niej Kosza."
+                          : L" is removable storage (a USB stick or a memory card): Windows keeps no Recycle Bin there.");
+    case R::RamDisk:
+        return disk + (pl ? L" to dysk RAM: nie ma na nim Kosza." : L" is a RAM disk: it has no Recycle Bin.");
+    case R::Optical:
+        return disk + (pl ? L" to płyta CD / DVD: nie ma na niej Kosza." : L" is an optical disc: it has no Recycle Bin.");
+    case R::NoTrashHere:
+        return pl ? L"To miejsce nie ma Kosza (udział sieciowy, tmpfs albo systemowy system plików)."
+                  : L"This place has no trash (a network share, tmpfs or a system file system).";
+    case R::None:
+        break;
+    }
+    return pl ? L"Ten dysk nie ma Kosza." : L"This drive has no Recycle Bin.";
+}
+
+// Why the shell would not take items into the Recycle Bin, for the question asked after a delete job
+std::wstring RecycleBinRefusalLine(const std::wstring& path, bool pl) {
+    const auto missing = TransferManager::RecycleBinMissingReason(path);
+    if (missing != TransferManager::NoRecycleBinReason::None) return NoRecycleBinLine(path, missing, pl);
+    const std::wstring drive = DriveNameOf(path);
+    const std::wstring onDrive = drive.empty() ? std::wstring() : ((pl ? L" na dysku " : L" on drive ") + drive);
+    if (TransferManager::RecycleBinSwitchedOff(path)) {
+        return pl ? (L"Kosz jest wyłączony" + onDrive + L" (we Właściwościach Kosza: \"Nie przenoś plików do Kosza\").")
+                  : (L"The Recycle Bin is switched off" + onDrive + L" (in its properties: \"Don't move files to the Recycle Bin\").");
+    }
+    return pl ? (L"Kosz" + onDrive + L" nie ma na nie miejsca (jego największy rozmiar ustawia się we Właściwościach Kosza) "
+                 L"albo ten dysk nie ma Kosza.")
+              : (L"The Recycle Bin" + onDrive + L" has no room for them (its maximum size is set in its properties), "
+                 L"or the drive has no Recycle Bin.");
+}
+} // namespace
+
+namespace {
 // The language of a first start, before the user has chosen one: Polish where the system is set to Polish, English
 // everywhere else. The switch is in the "Ustawienia" tab, and nobody should have to look for it in a language
 // they do not read.
@@ -3244,11 +3307,9 @@ std::mutex g_settingsWriteMutex;                    // one write at a time
 std::atomic<uint64_t> g_newestSettingsSnapshot{ 0 };
 
 bool WriteSettingsFile(const std::wstring& ini, const std::wstring& content, DWORD& outError) {
-    // UTF-16LE with a byte-order mark, as the profile functions that read it back expect
-    std::vector<uint8_t> bytes(2 + content.size() * sizeof(wchar_t));
-    bytes[0] = 0xFF;
-    bytes[1] = 0xFE;
-    std::memcpy(bytes.data() + 2, content.data(), content.size() * sizeof(wchar_t));
+    // UTF-16LE with a byte-order mark, as the profile functions that read it back expect. Not a copy of the
+    // string's memory: on Linux that is UTF-32, and no setting was ever read back there (forum #62).
+    const std::vector<uint8_t> bytes = Utf16Le::Encode(content, true);
 
     // The temporary name carries the process id: two windows of the program are two processes, and both
     // save at the same moment when Windows shuts down. Each then writes its own file, and the last rename wins.
@@ -4336,6 +4397,25 @@ void ExplorerApp::OnMouseDown(float x, float y, bool rightButton, WPARAM keyFlag
             }
             if (PathUtils::PtInRectF(x, y, permBtn)) {
                 ConfirmAndDeleteRowItem(hitIdx, true);
+                return;
+            }
+        }
+
+        // A block nested inside a folder of the treemap / sunburst is not one of this folder's items: it gets a
+        // menu of its own. It used to get the menu of the top-level item that holds it, whose Delete would have
+        // taken that whole folder away instead of the block that was clicked.
+        if (rightButton && hitIdx >= 0 && (m_viewMode == ViewMode::Proportions || m_viewMode == ViewMode::PieChart)) {
+            std::wstring blockPath;
+            bool blockIsDirectory = false;
+            if (NestedChartBlockAt(x, y, blockPath, blockIsDirectory)) {
+                POINT pt = ClientDipToScreen(x, y);
+                if (!blockPath.empty()) {
+                    ShowChartBlockMenu(pt.x, pt.y, blockPath, blockIsDirectory);
+                } else {
+                    SelectNone();             // a block for several small items: the folder's own menu
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    ShowContextMenu(pt.x, pt.y, -1);
+                }
                 return;
             }
         }
@@ -7752,15 +7832,18 @@ void ExplorerApp::DeletePaths(std::vector<std::wstring> toDelete, bool permanent
 #endif
     if (toDelete.empty()) return;
 
-    // Network shares (\\server\share\...), mapped network drives (Z:\ with DRIVE_REMOTE), RAM disks and
-    // optical media have no Windows Recycle Bin: match standard Windows Explorer by switching to permanent
-    // delete after an explicit Yes/No confirmation.
+    // Network shares (\\server\share\...), mapped network drives (Z:\ with DRIVE_REMOTE), USB sticks and memory
+    // cards, RAM disks and optical media have no Windows Recycle Bin: match standard Windows Explorer by switching
+    // to permanent delete after an explicit Yes/No confirmation.
     bool autoUpgradedNoBin = false;
+    std::wstring noBinLine;
     if (!permanent) {
         for (const auto& p : toDelete) {
-            if (TransferManager::PathHasNoRecycleBin(p)) {
+            const auto reason = TransferManager::RecycleBinMissingReason(p);
+            if (reason != TransferManager::NoRecycleBinReason::None) {
                 autoUpgradedNoBin = true;
                 permanent = true;
+                noBinLine = NoRecycleBinLine(p, reason, m_lang == Lang::PL);
                 break;
             }
         }
@@ -7771,16 +7854,12 @@ void ExplorerApp::DeletePaths(std::vector<std::wstring> toDelete, bool permanent
         std::wstring warnMsg;
         if (m_lang == Lang::PL) {
             warnMsg = (toDelete.size() == 1)
-                ? (L"Ten dysk (np. dysk sieciowy) nie obsługuje Kosza.\n\nCzy na pewno chcesz TRWALE usunąć:\n\"" +
-                   PathUtils::GetFileName(toDelete[0]) + L"\"?")
-                : (L"Ten dysk (np. dysk sieciowy) nie obsługuje Kosza.\n\nCzy na pewno chcesz TRWALE usunąć zaznaczone elementy (" +
-                   std::to_wstring(toDelete.size()) + L")?");
+                ? (noBinLine + L"\n\nCzy na pewno chcesz TRWALE usunąć:\n\"" + PathUtils::GetFileName(toDelete[0]) + L"\"?")
+                : (noBinLine + L"\n\nCzy na pewno chcesz TRWALE usunąć zaznaczone elementy (" + std::to_wstring(toDelete.size()) + L")?");
         } else {
             warnMsg = (toDelete.size() == 1)
-                ? (L"This drive (e.g. a network share) does not support the Recycle Bin.\n\nAre you sure you want to PERMANENTLY delete:\n\"" +
-                   PathUtils::GetFileName(toDelete[0]) + L"\"?")
-                : (L"This drive (e.g. a network share) does not support the Recycle Bin.\n\nAre you sure you want to PERMANENTLY delete the selected items (" +
-                   std::to_wstring(toDelete.size()) + L")?");
+                ? (noBinLine + L"\n\nAre you sure you want to PERMANENTLY delete:\n\"" + PathUtils::GetFileName(toDelete[0]) + L"\"?")
+                : (noBinLine + L"\n\nAre you sure you want to PERMANENTLY delete the selected items (" + std::to_wstring(toDelete.size()) + L")?");
         }
         if (MessageBoxW(m_hwnd, warnMsg.c_str(), s.dlgConfirmDeleteTitle, MB_YESNO | MB_ICONWARNING) != IDYES) {
             return;
@@ -7893,17 +7972,18 @@ void ExplorerApp::ShowDeleteFailures(const TransferCompletionEvent& ev) {
     // (oversized folder, disabled Recycle Bin, or virtual/network filesystem reporting DRIVE_FIXED), offer
     // direct permanent deletion right away — matching Windows Explorer instead of stranding the user.
     if (ev.recycle && !ev.notRecyclablePaths.empty()) {
+        // The reason is named for the drive (switched-off bin, no room, no bin at all): "too large" for 50 MB on
+        // a USB stick only puzzled the user (forum #53)
         std::wstring prompt = pl
-            ? (L"Kosz nie może przyjąć " + std::to_wstring(ev.notRecyclablePaths.size()) +
-               L" element(ów) (zbyt duży rozmiar lub dysk nie obsługuje Kosza):\n\n")
-            : (L"The Recycle Bin cannot hold " + std::to_wstring(ev.notRecyclablePaths.size()) +
-               L" item(s) (too large, or this drive has no Recycle Bin):\n\n");
+            ? (L"Kosz nie przyjął " + std::to_wstring(ev.notRecyclablePaths.size()) + L" element(ów):\n\n")
+            : (L"The Recycle Bin did not take " + std::to_wstring(ev.notRecyclablePaths.size()) + L" item(s):\n\n");
         size_t listed = 0;
         for (const auto& np : ev.notRecyclablePaths) {
             if (listed++ >= 6) break;
             prompt += L"  \x2022 " + np + L"\n";
         }
         if (ev.notRecyclablePaths.size() > listed) prompt += L"  ...\n";
+        prompt += L"\n" + RecycleBinRefusalLine(ev.notRecyclablePaths.front(), pl) + L"\n";
         prompt += pl
             ? L"\nCzy chcesz usunąć te elementy TRWALE (bez Kosza)?"
             : L"\nDo you want to PERMANENTLY delete these items now?";
@@ -8318,15 +8398,18 @@ void ExplorerApp::ConfirmAndDeleteRowItem(int itemIndex, bool permanent) {
     }
 
     bool noRecycleBin = false;
-    if (!permanent && TransferManager::PathHasNoRecycleBin(itemCopy.fullPath)) {
+    const auto noBinReason = permanent ? TransferManager::NoRecycleBinReason::None
+                                       : TransferManager::RecycleBinMissingReason(itemCopy.fullPath);
+    if (noBinReason != TransferManager::NoRecycleBinReason::None) {
         noRecycleBin = true;
         permanent = true;
     }
+    const std::wstring noBinLine = noRecycleBin ? NoRecycleBinLine(itemCopy.fullPath, noBinReason, m_lang == Lang::PL) : std::wstring();
 
     std::wstring prompt;
     if (m_lang == Lang::PL) {
         if (noRecycleBin) {
-            prompt = L"Ten dysk (np. dysk sieciowy) nie obsługuje Kosza.\n\nCzy na pewno chcesz TRWALE usunąć:\n\n\"" + itemCopy.name + L"\"?";
+            prompt = noBinLine + L"\n\nCzy na pewno chcesz TRWALE usunąć:\n\n\"" + itemCopy.name + L"\"?";
         } else {
             prompt = permanent
                 ? (L"Czy na pewno chcesz TRWALE usunąć (bez Kosza):\n\n\"" + itemCopy.name + L"\"?")
@@ -8334,7 +8417,7 @@ void ExplorerApp::ConfirmAndDeleteRowItem(int itemIndex, bool permanent) {
         }
     } else {
         if (noRecycleBin) {
-            prompt = L"This drive (e.g. a network share) does not support the Recycle Bin.\n\nAre you sure you want to PERMANENTLY delete:\n\n\"" + itemCopy.name + L"\"?";
+            prompt = noBinLine + L"\n\nAre you sure you want to PERMANENTLY delete:\n\n\"" + itemCopy.name + L"\"?";
         } else {
             prompt = permanent
                 ? (L"Are you sure you want to PERMANENTLY delete:\n\n\"" + itemCopy.name + L"\"?")
@@ -8382,6 +8465,11 @@ void ExplorerApp::PerformUndoDelete() {
         m_statusToastExpireTick = GetTickCount64() + 3500;
         AppLog::Ok(L"Delete", L"Undo: restored the last deleted item(s) to " + restoredDir);
         RefreshCurrentFolder();
+        // UndoLastDelete forgot the known sizes above what came back
+        AskAgainForForgottenSizes();
+        SyncFolderSizesFromCache();
+        EnsureWorkAnimTimerState();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
     } else {
         AppLog::Warn(L"Delete", L"Undo: nothing to restore");
     }
@@ -9341,6 +9429,11 @@ void ExplorerApp::ShowTreeContextMenu(int screenX, int screenY, int treeNodeInde
         return;
     }
     const TreeNode nodeCopy = m_treeNodes[treeNodeIndex];
+    // A subfolder opened in the tree can be cut, copied, pasted into and deleted from here, as in Windows
+    // Explorer (forum #43); drives, pinned and cloud folders themselves and virtual places cannot
+    const bool editable = NavTreeNodeIsSubfolder(m_treeNodes, static_cast<size_t>(treeNodeIndex)) && !nodeCopy.isOffline &&
+                          !FtpClient::IsFtpPath(nodeCopy.path) && !RepoBrowser::IsRepoUrl(nodeCopy.path) &&
+                          !TransferManager::IsDeleteRefused(nodeCopy.path);
 
     HMENU hMenu = CreatePopupMenu();
 
@@ -9374,7 +9467,8 @@ void ExplorerApp::ShowTreeContextMenu(int screenX, int screenY, int treeNodeInde
         }
     } else if (!nodeCopy.path.empty() && nodeCopy.path != L"THIS_PC") {
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        if (nodeCopy.isQuickAccess || IsFolderPinnedToQuickAccess(nodeCopy.path)) {
+        // Subfolders shown under a pin inherit isQuickAccess, but only the pin itself (indent 1) can be unpinned
+        if ((nodeCopy.isQuickAccess && nodeCopy.indent <= 1) || IsFolderPinnedToQuickAccess(nodeCopy.path)) {
             AppendMenuW(hMenu, MF_STRING, CMD_CTX_UNPIN_QUICK, s.ctxUnpinQuickAccess);
         } else {
             AppendMenuW(hMenu, MF_STRING, CMD_CTX_PIN_QUICK, s.ctxPinQuickAccess);
@@ -9412,6 +9506,11 @@ void ExplorerApp::ShowTreeContextMenu(int screenX, int screenY, int treeNodeInde
             }
         }
 
+        if (editable) {
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            AppendPathEditItems(hMenu, true);
+        }
+
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, CMD_CTX_COPY_PATH, s.ctxCopyPath);
         AppendMenuW(hMenu, MF_STRING, CMD_CTX_CHECK_LOCKS, s.ctxCheckLocks);
@@ -9437,6 +9536,7 @@ void ExplorerApp::ShowTreeContextMenu(int screenX, int screenY, int treeNodeInde
         RefreshFromUser();
         return;
     }
+    if (editable && RunPathEditCommand(cmd, nodeCopy.path)) return;
 
     if (cmd == CMD_CTX_EXPAND_COLLAPSE) {
         ToggleTreeNodeExpand(treeNodeIndex);
@@ -9492,6 +9592,142 @@ void ExplorerApp::ShowTreeContextMenu(int screenX, int screenY, int treeNodeInde
     if (cmd >= CMD_BASE_REG_VERBS && cmd < CMD_BASE_REG_VERBS + static_cast<int>(regVerbs.size())) {
         ShellMenuEmulator::ExecuteVerbCommand(regVerbs[cmd - CMD_BASE_REG_VERBS], nodeCopy.path);
         return;
+    }
+}
+
+void ExplorerApp::AppendPathEditItems(HMENU hMenu, bool isDirectory) const {
+    const Strings& s = GetStrings(m_lang);
+    const bool pl = (m_lang == Lang::PL);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_CUT, s.ctxCut);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_COPY, s.ctxCopy);
+    if (isDirectory) {
+        std::vector<std::wstring> clipPaths;
+        bool clipIsMove = false;
+        const bool hasClipFiles = FileEngine::ReadFilesFromClipboard(m_hwnd, clipPaths, clipIsMove) && !clipPaths.empty();
+        AppendMenuW(hMenu, MF_STRING | (hasClipFiles ? MF_ENABLED : MF_GRAYED), CMD_CTX_PASTE_INTO_FOLDER,
+                    pl ? L"Wklej do tego folderu" : L"Paste into this folder");
+    }
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_DELETE_RECYCLE, s.ctxDeleteRecycle);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_DELETE_PERM, s.ctxDeletePerm);
+}
+
+bool ExplorerApp::RunPathEditCommand(int cmd, const std::wstring& path) {
+    switch (cmd) {
+    case CMD_CTX_CUT:
+    case CMD_CTX_COPY: {
+        const bool isCut = (cmd == CMD_CTX_CUT);
+        if (FileEngine::CopyFilesToClipboard(m_hwnd, { path }, isCut)) {
+            AppLog::Info(L"Clipboard", std::wstring(isCut ? L"Cut: " : L"Copied: ") + path);
+            const std::wstring key = PathUtils::NormalizePathKey(path);
+            for (auto& item : m_items) item.isCut = isCut && item.normKey == key;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return true;
+    }
+    case CMD_CTX_PASTE_INTO_FOLDER:
+        PasteInto(path);
+        return true;
+    case CMD_CTX_DELETE_RECYCLE:
+    case CMD_CTX_DELETE_PERM:
+        DeletePathFromMenu(path, cmd == CMD_CTX_DELETE_PERM);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void ExplorerApp::DeletePathFromMenu(const std::wstring& path, bool permanent) {
+    if (path.empty() || TransferManager::IsDeleteRefused(path) || RefuseReadOnlyFolder(PathUtils::GetParentPath(path))) return;
+
+    // The folder on screen is the one going away, or lies inside it: the folder above it is opened first, so the
+    // window lets go of it (its listing, its change watcher) and is not left showing a folder that is gone
+    const std::wstring key = PathUtils::NormalizePathKey(path);
+    auto isSameOrInside = [&key](const std::wstring& p) {
+        if (p.empty() || IsVirtualFolder(p)) return false;
+        const std::wstring k = PathUtils::NormalizePathKey(p);
+        return k == key || (k.size() > key.size() && k.compare(0, key.size(), key) == 0 && (k[key.size()] == L'\\' || k[key.size()] == L'/'));
+    };
+    const std::wstring parent = PathUtils::GetParentPath(path);
+    const std::wstring name = PathUtils::GetFileName(path);
+    if (IsSplitViewActive() && isSameOrInside(m_otherPane.currentPath)) {
+        const int prevActive = m_activePane;
+        SwapWithOtherPane();
+        m_activePane = 1 - prevActive;
+        NavigateTo(parent, true, name);
+        SwapWithOtherPane();
+        m_activePane = prevActive;
+        RebuildBreadcrumbs();
+    }
+    if (isSameOrInside(m_currentPath)) NavigateTo(parent, true, name);
+
+    AppLog::Info(L"Delete", std::wstring(permanent ? L"Permanent delete from a menu: " : L"Delete from a menu: ") + path);
+    DeletePaths({ path }, permanent);
+}
+
+bool ExplorerApp::NestedChartBlockAt(float x, float y, std::wstring& outPath, bool& outIsDirectory) const {
+    if (m_viewMode == ViewMode::Proportions) {
+        for (int i = static_cast<int>(m_treemapHits.size()) - 1; i >= 0; --i) {
+            const TreemapHitNode& hit = m_treemapHits[i];
+            if (!PathUtils::PtInRectF(x, y, hit.rect)) continue;
+            if (hit.depth <= 0) return false;
+            outPath = hit.fullPath;
+            outIsDirectory = hit.isDirectory;
+            return true;
+        }
+        return false;
+    }
+    if (m_viewMode == ViewMode::PieChart) {
+        const int sIdx = FindHoveredPieSectorIndex(x, y, m_pieHits, m_pieCenterPt);
+        if (sIdx < 0 || sIdx >= static_cast<int>(m_pieHits.size()) || m_pieHits[sIdx].depth <= 0) return false;
+        outPath = m_pieHits[sIdx].fullPath;
+        outIsDirectory = m_pieHits[sIdx].isDirectory;
+        return true;
+    }
+    return false;
+}
+
+void ExplorerApp::ShowChartBlockMenu(int screenX, int screenY, const std::wstring& path, bool isDirectory) {
+    const Strings& s = GetStrings(m_lang);
+    const bool pl = (m_lang == Lang::PL);
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    // The block's own name heads the menu: what the commands below act on
+    std::wstring title = PathUtils::GetFileName(path);
+    for (size_t at = title.find(L'&'); at != std::wstring::npos; at = title.find(L'&', at + 2)) title.insert(at, 1, L'&');
+    if (title.size() > 60) title = title.substr(0, 58) + L"\x2026";
+    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, title.c_str());
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_OPEN, isDirectory ? s.ctxOpen : (pl ? L"Pokaż w jego folderze" : L"Show in its folder"));
+    SetMenuDefaultItem(hMenu, CMD_CTX_OPEN, FALSE);
+
+    const bool editable = !TransferManager::IsDeleteRefused(path) && !FtpClient::IsFtpPath(path) && !RepoBrowser::IsRepoUrl(path);
+    if (editable) {
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendPathEditItems(hMenu, isDirectory);
+    }
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_COPY_PATH, s.ctxCopyPath);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_CHECK_LOCKS, s.ctxCheckLocks);
+    AppendMenuW(hMenu, MF_STRING, CMD_CTX_PROPERTIES, s.ctxProperties);
+
+    const int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, screenX, screenY, 0, m_hwnd, nullptr);
+    DestroyMenu(hMenu);
+    if (cmd <= 0) return;
+
+    if (cmd == CMD_CTX_OPEN) {
+        if (isDirectory) NavigateTo(path, true);
+        else NavigateTo(PathUtils::GetParentPath(path), true, PathUtils::GetFileName(path));
+        return;
+    }
+    if (editable && RunPathEditCommand(cmd, path)) return;
+    if (cmd == CMD_CTX_COPY_PATH) {
+        FileEngine::CopyTextToClipboard(m_hwnd, L"\"" + path + L"\"");
+    } else if (cmd == CMD_CTX_CHECK_LOCKS) {
+        OpenLockInspectorForPaths({ path });
+    } else if (cmd == CMD_CTX_PROPERTIES) {
+        ShowItemProperties(m_hwnd, path, m_lang);
     }
 }
 
@@ -10432,6 +10668,21 @@ void ExplorerApp::TriggerFolderSizeCalculation() {
     SyncFolderSizesFromCache();
     EnsureWorkAnimTimerState();
     InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+// After FileEngine forgot some known folder sizes (EndDelete, UndoLastDelete): the navigation tree asks for its
+// folders again, the listing for those that showed a size (the treemap and sunburst views ask for all of them,
+// as when they open). The scans go to the head of the queue; a size still known is not scanned again.
+void ExplorerApp::AskAgainForForgottenSizes() {
+    if (!m_currentPath.empty() && m_currentPath != L"THIS_PC") {
+        const bool chart = (m_viewMode == ViewMode::Proportions || m_viewMode == ViewMode::PieChart);
+        std::vector<FileEntry> again;
+        for (const FileEntry& e : m_items) {
+            if (e.isDirectory && (chart || !e.sizeStr.empty())) again.push_back(e);
+        }
+        if (!again.empty()) m_fileEngine.RequestFolderSizes(again, false);
+    }
+    m_fileEngine.RequestTreeFolderSizes(m_treeNodes, false);
 }
 
 void ExplorerApp::SyncFolderSizesFromCache() {

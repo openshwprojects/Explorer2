@@ -4336,37 +4336,73 @@ bool TransferManager::IsDeleteRefused(const std::wstring& rawPath) {
     return false;
 }
 
-bool TransferManager::PathHasNoRecycleBin(const std::wstring& rawPath) {
-    if (rawPath.empty() || FtpClient::IsFtpPath(rawPath)) return false;
+TransferManager::NoRecycleBinReason TransferManager::RecycleBinMissingReason(const std::wstring& rawPath) {
+    if (rawPath.empty() || FtpClient::IsFtpPath(rawPath)) return NoRecycleBinReason::None;
 
     std::wstring p = rawPath;
     for (wchar_t& ch : p) {
         if (ch == L'/') ch = L'\\';
     }
     p = PathUtils::StripExtendedWinPrefix(p);
-    if (p.rfind(L"\\\\", 0) == 0) return true;          // standard or extended UNC network share (\\server\share\...)
+    if (p.rfind(L"\\\\", 0) == 0) return NoRecycleBinReason::Network;   // standard or extended UNC share (\\server\share\...)
 #ifndef _WIN32
     if (p == L"\\proc" || p.rfind(L"\\proc\\", 0) == 0 ||
         p == L"\\sys"  || p.rfind(L"\\sys\\", 0) == 0 ||
         p == L"\\dev"  || p.rfind(L"\\dev\\", 0) == 0) {
-        return true;
+        return NoRecycleBinReason::NoTrashHere;
     }
-    // A USB disk, another partition, a network share: the trash cannot take the item, and the usual "no
-    // Recycle Bin here, delete permanently?" question is asked instead of failing in the delete job
+    // A network share, tmpfs, a system file system: the trash cannot take the item, and the usual "no Recycle
+    // Bin here, delete permanently?" question is asked instead of failing in the delete job
     if (p.size() >= 2 && p[0] == L'\\' && p[1] != L'\\' && LinuxPathHasNoTrash(p)) {
-        return true;
+        return NoRecycleBinReason::NoTrashHere;
     }
 #endif
 
     if (p.size() >= 2 && p[1] == L':') {
         const wchar_t root[4] = { p[0], L':', L'\\', L'\0' };
-        const UINT dt = GetDriveTypeW(root);
-        // Mapped network drives (Z:\ -> DRIVE_REMOTE), RAM disks and optical drives have no Recycle Bin
-        if (dt == DRIVE_REMOTE || dt == DRIVE_RAMDISK || dt == DRIVE_CDROM) {
-            return true;
+        switch (GetDriveTypeW(root)) {
+        case DRIVE_REMOTE:    return NoRecycleBinReason::Network;     // mapped network drives (Z:\)
+        // USB sticks and memory cards: Windows Explorer deletes there for good too, after asking. Trying the bin
+        // first only had the shell refuse, and the question came afterwards blaming the size (forum #53).
+        case DRIVE_REMOVABLE: return NoRecycleBinReason::Removable;
+        case DRIVE_RAMDISK:   return NoRecycleBinReason::RamDisk;
+        case DRIVE_CDROM:     return NoRecycleBinReason::Optical;
+        default:              break;
         }
     }
+    return NoRecycleBinReason::None;
+}
+
+bool TransferManager::RecycleBinSwitchedOff(const std::wstring& rawPath) {
+#ifdef _WIN32
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"NoRecycleFiles",
+                     RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0) {
+        return true;
+    }
+    // Each drive's own setting lives under its volume GUID ("Don't move files to the Recycle Bin")
+    const std::wstring p = PathUtils::StripExtendedWinPrefix(rawPath);
+    if (p.empty() || p.rfind(L"\\\\", 0) == 0) return false;
+    wchar_t mountPoint[MAX_PATH] = {};
+    wchar_t volume[64] = {};
+    if (!GetVolumePathNameW(p.c_str(), mountPoint, MAX_PATH) ||
+        !GetVolumeNameForVolumeMountPointW(mountPoint, volume, static_cast<DWORD>(std::size(volume)))) {
+        return false;
+    }
+    const std::wstring name(volume);                               // \\?\Volume{GUID}\.
+    const size_t open = name.find(L'{');
+    const size_t close = name.find(L'}', open == std::wstring::npos ? 0 : open);
+    if (open == std::wstring::npos || close == std::wstring::npos) return false;
+    const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + name.substr(open, close - open + 1);
+    value = 0;
+    size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"NukeOnDelete", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS &&
+           value != 0;
+#else
+    (void)rawPath;
     return false;
+#endif
 }
 
 bool TransferManager::DeleteTreeNow(const std::wstring& path, std::vector<TransferFileError>* outErrors) {

@@ -44,6 +44,8 @@
 #include "Blowfish.h"
 #include "UpdateCheck.h"
 #include "WinEOverride.h"
+#include "Utf16LeText.h"
+#include "NavTreeRules.h"
 #include <winver.h>
 #include <winioctl.h>
 #include <wincodec.h>
@@ -4660,6 +4662,59 @@ static void RunStage13Tests(TestCounter& tc) {
                   L", restored=" + std::to_wstring(restored ? 1 : 0) + L", sharedTrash=" + std::to_wstring(shared ? 1 : 0));
     }
 #endif
+
+    // Test 13.20f: Ctrl+Z after a file went to the Recycle Bin takes it out of the bin too (forum #44: restored files
+    // were still in the trash on Linux, so each was there twice; Windows did the same). The undo copy is a second name
+    // of the deleted file, so only the bin entry that is that very file goes: an older file deleted from the same
+    // place under the same name stays in the bin. Where the drive has no usable bin there is nothing to test.
+    {
+        const std::wstring made = baseDir + L"\\t20f_" + std::to_wstring(GetTickCount64());
+        CreateDirectoryW(made.c_str(), nullptr);
+        wchar_t longBuf[1024] = {};
+        const std::wstring folder = (GetLongPathNameW(made.c_str(), longBuf, 1024) > 0) ? std::wstring(longBuf) : made;
+        const std::wstring file = folder + L"\\notes.txt";
+        FileEngine fe;
+        auto binEntriesOf = [&fe, &file]() {
+            std::vector<std::wstring> out;
+            for (const FileEntry& be : fe.EnumerateDirectory(L"RECYCLE_BIN", true, true, Lang::PL)) {
+                if (!be.isDirectory && PathUtils::NormalizePathKey(be.originalPath) == PathUtils::NormalizePathKey(file)) out.push_back(be.fullPath);
+            }
+            return out;
+        };
+
+        // An older file of the same name goes to the bin first, with no undo record
+        PathUtils::WriteFileBytes(file, "older", 5);
+        const int jidOld = tm.EnqueueDelete({ file }, false);
+        const bool oldGone = tm.WaitForJob(jidOld, 30000) && !existsOnDisk(file);
+        const std::vector<std::wstring> before = oldGone ? binEntriesOf() : std::vector<std::wstring>();
+        const bool noBin = before.size() != 1;
+
+        bool twoInBin = false, undone = false, contentOk = false, binTaken = false, olderKept = false;
+        if (!noBin) {
+            PathUtils::WriteFileBytes(file, "newer", 5);
+            // As the window does it: the undo record first, then the delete job, then Ctrl+Z
+            fe.BeginDelete({ file }, false);
+            const int jid = tm.EnqueueDelete({ file }, false);
+            const bool gone = tm.WaitForJob(jid, 30000) && !existsOnDisk(file);
+            fe.EndDelete({ file });
+            twoInBin = gone && binEntriesOf().size() == 2;
+            std::wstring restoredDir;
+            undone = twoInBin && fe.UndoLastDelete(restoredDir) && existsOnDisk(file);
+            std::vector<uint8_t> bytes;
+            PathUtils::ReadFileBytes(file, 64, bytes);
+            contentOk = undone && std::string(bytes.begin(), bytes.end()) == "newer";
+            const std::vector<std::wstring> after = binEntriesOf();
+            binTaken = undone && after.size() == 1;
+            olderKept = binTaken && after[0] == before[0];
+        }
+        for (const std::wstring& p : binEntriesOf()) FileEngine::DeleteRecycleBinItemPermanently(p);   // nothing stays in the bin
+        TransferManager::DeleteTreeNow(folder);
+        tc.Record(noBin || (undone && contentOk && binTaken && olderKept), L"Stage13.Test20f_RecycleBin_UndoOfFileDelete_TakesItOutOfTheBin",
+                  noBin ? std::wstring(L"no usable Recycle Bin on this drive")
+                        : (L"twoInBin=" + std::to_wstring(twoInBin ? 1 : 0) + L", undone=" + std::to_wstring(undone ? 1 : 0) +
+                           L", content=" + std::to_wstring(contentOk ? 1 : 0) + L", binTaken=" + std::to_wstring(binTaken ? 1 : 0) +
+                           L", olderKept=" + std::to_wstring(olderKept ? 1 : 0)));
+    }
 
     // Test 13.21: a file that appears in a folder after the folder was listed (a thumbnail cache, a log,
     // a late download) does not leave the folder behind: the engine takes a second pass
@@ -9931,6 +9986,111 @@ static void RunStage16Tests(TestCounter& tc) {
                       L", same folder twice=" + std::to_wstring(sameFolderTwice ? 1 : 0) + L", forced folders right=" + std::to_wstring(othersRight ? 1 : 0) +
                       L", two listings at once=" + std::to_wstring(twoListings ? 1 : 0) + L" (queued: " + std::to_wstring(afterMixed - beforeMixed) + L")");
         }
+
+        // Test 16.50: a finished delete takes what it removed off every known size above it, without scanning
+        // anything again (forum #43: after a delete from the tree, the folders above kept their old sizes), and the
+        // treemap blocks on the way lose it too. What the job could not remove changes nothing; a removed folder
+        // whose size was never worked out makes the sizes above it forgotten (to be asked for again), and so does a
+        // size that a scan stored while the job ran; Ctrl+Z forgets the sizes above what came back.
+        {
+            const std::wstring top = root + L"\\shrink";
+            makeDir(top);
+            makeDir(top + L"\\a");
+            makeDir(top + L"\\a\\b");
+            makeDir(top + L"\\a\\c");
+            const std::string k1(1000, 'x'), k5(500, 'y'), k3(300, 'z'), k2(200, 'w');
+            PathUtils::WriteFileBytes(top + L"\\a\\b\\f1.bin", k1.data(), k1.size());
+            PathUtils::WriteFileBytes(top + L"\\a\\g.bin", k5.data(), k5.size());
+            PathUtils::WriteFileBytes(top + L"\\a\\c\\h.bin", k3.data(), k3.size());
+            FileEngine fe;
+            fe.Initialize(nullptr);
+            auto rootEntries = fe.EnumerateDirectory(root, true, true, Lang::EN);
+            std::vector<FileEntry> topOnly;
+            if (const FileEntry* t = entryNamed(rootEntries, L"shrink")) topOnly.push_back(*t);
+            fe.RequestFolderSizes(topOnly, false);
+            const bool scanned = waitUntilScanned(fe);
+            // The known size of a folder, -1 when none is known
+            auto known = [&](const std::wstring& path) -> long long {
+                std::vector<FileEntry> one(1);
+                one[0].isDirectory = true;
+                one[0].normKey = PathUtils::NormalizePathKey(path);
+                fe.SyncDirectorySizes(one);
+                return one[0].sizeStr.empty() ? -1LL : static_cast<long long>(one[0].size);
+            };
+            auto blocks = [&](const std::wstring& path) {
+                std::vector<TreemapChildNode> kids;
+                std::wstring names;
+                if (fe.GetFolderTreemapChildren(PathUtils::NormalizePathKey(path), kids)) {
+                    for (const auto& k : kids) names += k.name + L":" + std::to_wstring(k.size) + L" ";
+                }
+                return names;
+            };
+            const bool before = scanned && known(top) == 1800 && known(top + L"\\a") == 1800 && known(top + L"\\a\\b") == 1000 &&
+                                known(top + L"\\a\\c") == 300;
+            const uint64_t queuedBefore = fe.FolderScansQueued();
+
+            // 1. A file three folders down
+            const std::wstring f1 = top + L"\\a\\b\\f1.bin";
+            fe.BeginDelete({ f1 }, true);
+            DeleteFileW(f1.c_str());
+            const bool forgot1 = fe.EndDelete({ f1 });
+            const std::wstring blocksA1 = blocks(top + L"\\a");
+            const long long top1 = known(top);
+            const bool file = !forgot1 && top1 == 800 && known(top + L"\\a") == 800 && known(top + L"\\a\\b") == 0 &&
+                              blocksA1 == L"g.bin:500 c:300 " && blocks(top + L"\\a\\b").empty();
+
+            // 2. A folder whose size is known: it is forgotten, and taken off above
+            const std::wstring c = top + L"\\a\\c";
+            fe.BeginDelete({ c }, true);
+            TransferManager::DeleteTreeNow(c);
+            const bool forgot2 = fe.EndDelete({ c });
+            const bool folder = !forgot2 && known(top) == 500 && known(top + L"\\a") == 500 && known(c) == -1 &&
+                                blocks(top + L"\\a") == L"g.bin:500 ";
+
+            // 3. What the job could not remove (here: did not) changes nothing
+            const std::wstring g = top + L"\\a\\g.bin";
+            fe.BeginDelete({ g }, true);
+            const bool forgot3 = fe.EndDelete({ g });
+            const bool kept = !forgot3 && known(top) == 500 && known(top + L"\\a") == 500;
+            const bool noScans = fe.FolderScansQueued() == queuedBefore && !fe.IsAnyFolderSizeCalculating();
+
+            // 4. A folder made after the scan: its size was never worked out, so the sizes above it are forgotten
+            const std::wstring late = top + L"\\a\\late";
+            makeDir(late);
+            PathUtils::WriteFileBytes(late + L"\\n.bin", k2.data(), k2.size());
+            fe.BeginDelete({ late }, true);
+            TransferManager::DeleteTreeNow(late);
+            const bool forgot4 = fe.EndDelete({ late });
+            const bool unknownFolder = forgot4 && known(top) == -1 && known(top + L"\\a") == -1 && blocks(top + L"\\a").empty();
+
+            // 5. A size that a scan stored while the job ran (here: after the file went) may not hold the file any
+            //    more: it is forgotten, not made smaller once again. A size that is still the one known when the
+            //    job began has the file taken off.
+            const std::wstring x = top + L"\\a\\x.bin";
+            PathUtils::WriteFileBytes(x, k3.data(), k3.size());
+            fe.RequestFolderSizes(topOnly, false);
+            const bool rescanned = waitUntilScanned(fe) && known(top) == 800 && known(top + L"\\a") == 800;
+            fe.BeginDelete({ x }, true);
+            DeleteFileW(x.c_str());
+            const auto topEntries = fe.EnumerateDirectory(top, true, true, Lang::EN);
+            std::vector<FileEntry> onlyA;
+            if (const FileEntry* a = entryNamed(topEntries, L"a")) onlyA.push_back(*a);
+            fe.RequestFolderSizes(onlyA, true);
+            const bool aMeanwhile = waitUntilScanned(fe) && known(top + L"\\a") == 500;
+            const bool forgot5 = fe.EndDelete({ x });
+            const long long top5 = known(top), a5 = known(top + L"\\a");
+            const bool storedMeanwhile = rescanned && aMeanwhile && forgot5 && top5 == 500 && a5 == -1;
+            fe.Shutdown();
+
+            tc.Record(before && file && folder && kept && noScans && unknownFolder && storedMeanwhile,
+                      L"Stage16.Test50_FolderSizes_DeleteTakesTheItemOffTheSizesAbove",
+                      L"known before=" + std::to_wstring(before ? 1 : 0) + L", file taken off=" + std::to_wstring(file ? 1 : 0) +
+                      L" (top " + std::to_wstring(top1) + L", blocks of a: " + blocksA1 + L"), folder taken off=" +
+                      std::to_wstring(folder ? 1 : 0) + L", not removed kept=" + std::to_wstring(kept ? 1 : 0) +
+                      L", no scans=" + std::to_wstring(noScans ? 1 : 0) + L", unknown folder forgets above=" + std::to_wstring(unknownFolder ? 1 : 0) +
+                      L", size stored meanwhile forgotten=" + std::to_wstring(storedMeanwhile ? 1 : 0) + L" (top " + std::to_wstring(top5) +
+                      L", a " + std::to_wstring(a5) + L")");
+        }
         TransferManager::DeleteTreeNow(root);
     }
 
@@ -10204,6 +10364,125 @@ static void RunStage16Tests(TestCounter& tc) {
                   !FileEngine::IsValidSearchRegex(L"foo(", false, &err) && !err.empty() &&
                   !FileEngine::SearchRegexMatches(L"foo(", false, L"foo(");
         tc.Record(ok, L"Stage16.Test46_RegexSearch_NamesMatchAndBadPatternsAreRefused", L"error for \"foo(\": " + err);
+    }
+
+    // 47. settings.ini (forum #62): the text is written as UTF-16LE whatever the size of wchar_t (on Linux a copy of
+    // the string's memory was UTF-32 behind the UTF-16 mark, and no setting was ever read back), and the profile
+    // functions read every key of it back, Polish letters and a character outside the BMP included. On Linux a
+    // file in the old form is still read, so the settings saved by the builds up to v1.0.36 come back once.
+    {
+        const std::vector<uint8_t> sample = Utf16Le::Encode(L"Aą\U0001F600", true);
+        const std::vector<uint8_t> sampleWant = { 0xFF, 0xFE, 0x41, 0x00, 0x05, 0x01, 0x3D, 0xD8, 0x00, 0xDE };
+        const bool encodes = sample == sampleWant && Utf16Le::Encode(L"Ok", false) == std::vector<uint8_t>{ 0x4F, 0x00, 0x6B, 0x00 };
+
+        const std::wstring ini = ScratchTestDir() + L"\\settings_test47.ini";
+        const std::wstring lastPath = L"/home/u/Zdjęcia żółw \U0001F422";
+        const std::wstring text = L"[UI]\r\nDarkMode=1\r\nUiScalePct=150\r\nLastPath=" + lastPath +
+                                  L"\r\n\r\n[Updates]\r\nLatestTag=v1.0.36\r\n";
+        auto readBack = [&ini, &lastPath](std::wstring& detail) {
+            wchar_t path[256] = {};
+            wchar_t tag[32] = {};
+            GetPrivateProfileStringW(L"UI", L"LastPath", L"", path, static_cast<DWORD>(std::size(path)), ini.c_str());
+            GetPrivateProfileStringW(L"Updates", L"LatestTag", L"", tag, static_cast<DWORD>(std::size(tag)), ini.c_str());
+            const UINT dark = GetPrivateProfileIntW(L"UI", L"DarkMode", 0, ini.c_str());
+            const UINT scale = GetPrivateProfileIntW(L"UI", L"UiScalePct", 100, ini.c_str());
+            detail += L" [DarkMode=" + std::to_wstring(dark) + L" UiScalePct=" + std::to_wstring(scale) +
+                      L" LastPath=" + path + L" LatestTag=" + tag + L"]";
+            return dark == 1 && scale == 150 && lastPath == path && std::wstring(tag) == L"v1.0.36";
+        };
+
+        std::wstring detail = L"utf-16:";
+        const std::vector<uint8_t> bytes = Utf16Le::Encode(text, true);
+        const bool written = PathUtils::WriteFileBytes(ini, bytes.data(), bytes.size());
+        const bool utf16ReadBack = written && readBack(detail);
+
+        bool oldLinuxFileRead = true;
+#ifndef _WIN32
+        {
+            // What the released Linux builds wrote: FF FE, then each 4-byte wchar_t as it is in memory
+            std::vector<uint8_t> old = { 0xFF, 0xFE };
+            for (const wchar_t ch : text) {
+                const uint32_t cp = static_cast<uint32_t>(ch);
+                for (int b = 0; b < 4; ++b) old.push_back(static_cast<uint8_t>((cp >> (8 * b)) & 0xFFu));
+            }
+            detail += L" utf-32:";
+            oldLinuxFileRead = PathUtils::WriteFileBytes(ini, old.data(), old.size()) && readBack(detail);
+        }
+#endif
+        DeleteFileW(ini.c_str());
+        tc.Record(encodes && utf16ReadBack && oldLinuxFileRead, L"Stage16.Test47_SettingsFile_IsUtf16LeOnEverySystem_AndReadsBack",
+                  std::wstring(encodes ? L"encoder ok, " : L"encoder WRONG, ") + detail);
+    }
+
+    // 48. The navigation tree's menu offers Cut / Copy / Delete (forum #43) for subfolders opened below a drive, a
+    // pinned folder or a cloud folder, never for those entries themselves, headers, virtual places or FTP nodes
+    {
+        auto node = [](const wchar_t* path, int indent, bool header = false, bool drive = false, bool ftp = false) {
+            TreeNode n;
+            n.path = path;
+            n.indent = indent;
+            n.isHeader = header;
+            n.isDrive = drive;
+            n.isFtpNode = ftp;
+            return n;
+        };
+        const std::vector<TreeNode> tree = {
+            node(L"", 0, true),                              //  0 the Quick access header
+            node(L"C:\\Users\\u\\Desktop", 1),               //  1 a pinned folder
+            node(L"C:\\Users\\u\\Desktop\\Notes", 2),        //  2 a folder opened below it
+            node(L"C:\\Users\\u\\OneDrive", 0),              //  3 a cloud folder (an entry of its own)
+            node(L"C:\\Users\\u\\OneDrive\\Docs", 1),        //  4 a folder below it
+            node(L"RECYCLE_BIN", 0),                         //  5
+            node(L"THIS_PC", 0, true),                       //  6 the This PC header
+            node(L"C:\\", 1, false, true),                   //  7 a drive
+            node(L"C:\\Projects", 2),                        //  8
+            node(L"C:\\Projects\\old", 3),                   //  9
+            node(L"THIS_PC", 1),                             // 10 the FTP group
+            node(L"ftp://host/", 2, false, false, true),     // 11 an FTP server
+            node(L"\\\\nas", 1),                             // 12 a server (its list of shares)
+            node(L"\\\\nas\\public", 2),                     // 13 a share
+            node(L"\\\\nas\\public\\photos", 3),             // 14 a folder in it
+        };
+        const bool want[] = { false, false, true, false, true, false, false, false, true, true, false, false, false, false, true };
+        std::wstring got;
+        bool ok = true;
+        for (size_t i = 0; i < tree.size(); ++i) {
+            const bool is = NavTreeNodeIsSubfolder(tree, i);
+            got += is ? L'1' : L'0';
+            ok = ok && is == want[i];
+        }
+        ok = ok && !NavTreeNodeIsSubfolder(tree, tree.size());
+        tc.Record(ok, L"Stage16.Test48_NavTree_MenuDeletesSubfoldersOnly", L"got " + got);
+    }
+
+    // 49. Which places have no Recycle Bin, and why (forum #53): a USB stick or a memory card has none on Windows,
+    // but the bin was tried first there, and the question came afterwards blaming the size of 50 MB of folders
+    {
+        using R = TransferManager::NoRecycleBinReason;
+        bool ok = TransferManager::RecycleBinMissingReason(L"\\\\nas01\\public\\a.txt") == R::Network &&
+                  TransferManager::RecycleBinMissingReason(L"") == R::None &&
+                  TransferManager::RecycleBinMissingReason(L"ftp://host/a.txt") == R::None;
+        std::wstring detail;
+#ifdef _WIN32
+        // Every drive letter of this machine: its type decides
+        const DWORD mask = GetLogicalDrives();
+        for (int d = 0; d < 26; ++d) {
+            if (!(mask & (1u << d))) continue;
+            const wchar_t root[4] = { static_cast<wchar_t>(L'A' + d), L':', L'\\', 0 };
+            const UINT type = GetDriveTypeW(root);
+            const R want = type == DRIVE_REMOTE ? R::Network : type == DRIVE_REMOVABLE ? R::Removable :
+                           type == DRIVE_RAMDISK ? R::RamDisk : type == DRIVE_CDROM ? R::Optical : R::None;
+            const R got = TransferManager::RecycleBinMissingReason(std::wstring(root) + L"folder\\file.txt");
+            detail += std::wstring(1, root[0]) + L"=" + std::to_wstring(static_cast<int>(got)) + L" ";
+            ok = ok && got == want && TransferManager::PathHasNoRecycleBin(std::wstring(root) + L"x.txt") == (want != R::None);
+        }
+        // The switched-off check reads a real drive's settings without failing (the answer is the user's own)
+        detail += TransferManager::RecycleBinSwitchedOff(L"C:\\Windows\\notepad.exe") ? L"C: bin off" : L"C: bin on";
+#else
+        ok = ok && TransferManager::RecycleBinMissingReason(L"/proc/self/status") == R::NoTrashHere &&
+             !TransferManager::RecycleBinSwitchedOff(L"/tmp/a.txt");
+#endif
+        tc.Record(ok, L"Stage16.Test49_RecycleBin_MissingReasonByDriveType", detail);
     }
 }
 
