@@ -155,7 +155,11 @@ bool TryInspectSystemRetroArchive(
     const std::wstring& extLower,
     ArchiveSummaryInfo& outInfo)
 {
-    (void)archivePath;
+    std::vector<uint8_t> joined;
+    if (extLower == L".alz" && Formats::DetailAlzipAlz::JoinAlzVolumes(archivePath, data, size, joined)) {
+        data = joined.data();
+        size = joined.size();
+    }
     bool matched = false;
     if (LoaderDispatch::DispatchArchiveInspect(kSystemRetroArchiveTable, data, size, extLower, outInfo, matched)) {
         return true;
@@ -181,7 +185,11 @@ bool TryExtractSystemRetroArchive(
     const std::wstring& normTarget,
     std::vector<uint8_t>& outBytes)
 {
-    (void)archivePath;
+    std::vector<uint8_t> joined;
+    if (extLower == L".alz" && Formats::DetailAlzipAlz::JoinAlzVolumes(archivePath, data, size, joined)) {
+        data = joined.data();
+        size = joined.size();
+    }
     if (normTarget.empty()) return false;
     bool matched = false;
     if (LoaderDispatch::DispatchArchiveExtract(kSystemRetroArchiveTable, data, size, extLower, normTarget, outBytes, matched)) {

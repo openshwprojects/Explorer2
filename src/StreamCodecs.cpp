@@ -757,6 +757,169 @@ struct Bz2HuffGroup {
     }
 };
 
+// A block from its symbol map on: what is ahead of that differs between BZip2 and ALZip
+bool DecodeBzip2Block(Bz2BitReader& br, uint32_t origPtr, size_t maxBlockBytes, std::vector<uint8_t>& out, size_t maxOut) {
+    uint32_t inUse16 = 0;
+    if (!br.ReadBits(16, inUse16)) return false;
+    uint8_t seqToUnseq[256] = {};
+    int nInUse = 0;
+    for (int g = 0; g < 16; ++g) {
+        if ((inUse16 & (1u << (15 - g))) != 0) {
+            uint32_t grp16 = 0;
+            if (!br.ReadBits(16, grp16)) return false;
+            for (int j = 0; j < 16; ++j) {
+                if ((grp16 & (1u << (15 - j))) != 0) {
+                    seqToUnseq[nInUse++] = static_cast<uint8_t>(g * 16 + j);
+                }
+            }
+        }
+    }
+    if (nInUse == 0) return false;
+    const int alphaSize = nInUse + 2;
+    const int eobSym = nInUse + 1;
+
+    uint32_t nGroups = 0, nSelectors = 0;
+    if (!br.ReadBits(3, nGroups) || !br.ReadBits(15, nSelectors)) return false;
+    if (nGroups < 2 || nGroups > 6 || nSelectors < 1 || nSelectors > 32767) return false;
+
+    std::vector<uint8_t> selector(nSelectors);
+    uint8_t mtfSel[6] = { 0, 1, 2, 3, 4, 5 };
+    for (uint32_t i = 0; i < nSelectors; ++i) {
+        uint32_t j = 0;
+        for (;;) {
+            int bit = br.ReadBit();
+            if (bit < 0) return false;
+            if (bit == 0) break;
+            ++j;
+            if (j >= nGroups) return false;
+        }
+        uint8_t v = mtfSel[j];
+        while (j > 0) {
+            mtfSel[j] = mtfSel[j - 1];
+            --j;
+        }
+        mtfSel[0] = v;
+        selector[i] = v;
+    }
+
+    std::vector<Bz2HuffGroup> groups(nGroups);
+    uint8_t lengths[258] = {};
+    for (uint32_t t = 0; t < nGroups; ++t) {
+        uint32_t curr = 0;
+        if (!br.ReadBits(5, curr)) return false;
+        int lenVal = static_cast<int>(curr);
+        for (int i = 0; i < alphaSize; ++i) {
+            for (;;) {
+                int b = br.ReadBit();
+                if (b < 0) return false;
+                if (b == 0) break;
+                int dir = br.ReadBit();
+                if (dir < 0) return false;
+                lenVal += (dir == 0) ? 1 : -1;
+                if (lenVal < 1 || lenVal > 20) return false;
+            }
+            lengths[i] = static_cast<uint8_t>(lenVal);
+        }
+        if (!groups[t].Build(lengths, alphaSize)) return false;
+    }
+
+    uint8_t yy[256] = {};
+    for (int i = 0; i < nInUse; ++i) yy[i] = static_cast<uint8_t>(i);
+    uint32_t unzftab[256] = {};
+    std::vector<uint8_t> ll8;
+    ll8.reserve(std::min<size_t>(maxBlockBytes, 65536));
+
+    uint32_t groupNo = 0;
+    int groupPos = 0;
+    const Bz2HuffGroup* curGroup = nullptr;
+    auto getNextSym = [&]() -> int {
+        if (groupPos == 0) {
+            if (groupNo >= nSelectors) return -1;
+            curGroup = &groups[selector[groupNo++]];
+            groupPos = 50;
+        }
+        --groupPos;
+        return curGroup->Decode(br);
+    };
+
+    int nextSym = getNextSym();
+    if (nextSym < 0) return false;
+
+    while (nextSym != eobSym) {
+        if (nextSym == 0 || nextSym == 1) {
+            // Bijective base-2 run of yy[0]
+            uint32_t es = 0;
+            uint32_t mult = 1;
+            do {
+                if (nextSym == 0) es += mult;
+                else es += 2u * mult;
+                mult <<= 1;
+                if (mult > 2097152u) return false;
+                nextSym = getNextSym();
+                if (nextSym < 0) return false;
+            } while (nextSym == 0 || nextSym == 1);
+
+            uint8_t uc = seqToUnseq[yy[0]];
+            if (ll8.size() + es > maxBlockBytes) return false;
+            ll8.insert(ll8.end(), es, uc);
+            unzftab[uc] += es;
+            continue;
+        }
+
+        if (nextSym < 2 || nextSym > nInUse) return false;
+        if (ll8.size() + 1 > maxBlockBytes) return false;
+
+        int nn = nextSym - 1;
+        uint8_t idx = yy[nn];
+        for (int k = nn; k > 0; --k) yy[k] = yy[k - 1];
+        yy[0] = idx;
+        uint8_t uc = seqToUnseq[idx];
+        ll8.push_back(uc);
+        unzftab[uc]++;
+
+        nextSym = getNextSym();
+        if (nextSym < 0) return false;
+    }
+
+    if (ll8.empty()) return true;
+    const uint32_t nblock = static_cast<uint32_t>(ll8.size());
+    if (origPtr >= nblock) return false;
+
+    // Inverse Burrows-Wheeler Transform
+    uint32_t cftab[257] = {};
+    for (int i = 1; i <= 256; ++i) cftab[i] = cftab[i - 1] + unzftab[i - 1];
+    std::vector<uint32_t> T(nblock);
+    for (uint32_t i = 0; i < nblock; ++i) {
+        T[cftab[ll8[i]]++] = i;
+    }
+
+    uint32_t tPos = T[origPtr];
+    int prevCh = -1;
+    int runLen = 0;
+    for (uint32_t k = 0; k < nblock; ++k) {
+        if (tPos >= nblock) return false;
+        uint8_t uc = ll8[tPos];
+        tPos = T[tPos];
+
+        if (runLen == 4) {
+            if (out.size() + uc > maxOut) return false;
+            out.insert(out.end(), uc, static_cast<uint8_t>(prevCh));
+            runLen = 0;
+            prevCh = -1;
+        } else {
+            if (out.size() + 1 > maxOut) return false;
+            out.push_back(uc);
+            if (static_cast<int>(uc) == prevCh) {
+                ++runLen;
+            } else {
+                prevCh = uc;
+                runLen = 1;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool DecompressBzip2Stream(const uint8_t* data, size_t size, std::vector<uint8_t>& out, size_t maxOut) {
@@ -804,164 +967,7 @@ bool DecompressBzip2Stream(const uint8_t* data, size_t size, std::vector<uint8_t
             }
             if (randBit != 0) return false;
 
-            uint32_t inUse16 = 0;
-            if (!br.ReadBits(16, inUse16)) return false;
-            uint8_t seqToUnseq[256] = {};
-            int nInUse = 0;
-            for (int g = 0; g < 16; ++g) {
-                if ((inUse16 & (1u << (15 - g))) != 0) {
-                    uint32_t grp16 = 0;
-                    if (!br.ReadBits(16, grp16)) return false;
-                    for (int j = 0; j < 16; ++j) {
-                        if ((grp16 & (1u << (15 - j))) != 0) {
-                            seqToUnseq[nInUse++] = static_cast<uint8_t>(g * 16 + j);
-                        }
-                    }
-                }
-            }
-            if (nInUse == 0) return false;
-            const int alphaSize = nInUse + 2;
-            const int eobSym = nInUse + 1;
-
-            uint32_t nGroups = 0, nSelectors = 0;
-            if (!br.ReadBits(3, nGroups) || !br.ReadBits(15, nSelectors)) return false;
-            if (nGroups < 2 || nGroups > 6 || nSelectors < 1 || nSelectors > 32767) return false;
-
-            std::vector<uint8_t> selector(nSelectors);
-            uint8_t mtfSel[6] = { 0, 1, 2, 3, 4, 5 };
-            for (uint32_t i = 0; i < nSelectors; ++i) {
-                uint32_t j = 0;
-                for (;;) {
-                    int bit = br.ReadBit();
-                    if (bit < 0) return false;
-                    if (bit == 0) break;
-                    ++j;
-                    if (j >= nGroups) return false;
-                }
-                uint8_t v = mtfSel[j];
-                while (j > 0) {
-                    mtfSel[j] = mtfSel[j - 1];
-                    --j;
-                }
-                mtfSel[0] = v;
-                selector[i] = v;
-            }
-
-            std::vector<Bz2HuffGroup> groups(nGroups);
-            uint8_t lengths[258] = {};
-            for (uint32_t t = 0; t < nGroups; ++t) {
-                uint32_t curr = 0;
-                if (!br.ReadBits(5, curr)) return false;
-                int lenVal = static_cast<int>(curr);
-                for (int i = 0; i < alphaSize; ++i) {
-                    for (;;) {
-                        int b = br.ReadBit();
-                        if (b < 0) return false;
-                        if (b == 0) break;
-                        int dir = br.ReadBit();
-                        if (dir < 0) return false;
-                        lenVal += (dir == 0) ? 1 : -1;
-                        if (lenVal < 1 || lenVal > 20) return false;
-                    }
-                    lengths[i] = static_cast<uint8_t>(lenVal);
-                }
-                if (!groups[t].Build(lengths, alphaSize)) return false;
-            }
-
-            uint8_t yy[256] = {};
-            for (int i = 0; i < nInUse; ++i) yy[i] = static_cast<uint8_t>(i);
-            uint32_t unzftab[256] = {};
-            std::vector<uint8_t> ll8;
-            ll8.reserve(std::min<size_t>(maxBlockBytes, 65536));
-
-            uint32_t groupNo = 0;
-            int groupPos = 0;
-            const Bz2HuffGroup* curGroup = nullptr;
-            auto getNextSym = [&]() -> int {
-                if (groupPos == 0) {
-                    if (groupNo >= nSelectors) return -1;
-                    curGroup = &groups[selector[groupNo++]];
-                    groupPos = 50;
-                }
-                --groupPos;
-                return curGroup->Decode(br);
-            };
-
-            int nextSym = getNextSym();
-            if (nextSym < 0) return false;
-
-            while (nextSym != eobSym) {
-                if (nextSym == 0 || nextSym == 1) {
-                    // Bijective base-2 run of yy[0]
-                    uint32_t es = 0;
-                    uint32_t mult = 1;
-                    do {
-                        if (nextSym == 0) es += mult;
-                        else es += 2u * mult;
-                        mult <<= 1;
-                        if (mult > 2097152u) return false;
-                        nextSym = getNextSym();
-                        if (nextSym < 0) return false;
-                    } while (nextSym == 0 || nextSym == 1);
-
-                    uint8_t uc = seqToUnseq[yy[0]];
-                    if (ll8.size() + es > maxBlockBytes) return false;
-                    ll8.insert(ll8.end(), es, uc);
-                    unzftab[uc] += es;
-                    continue;
-                }
-
-                if (nextSym < 2 || nextSym > nInUse) return false;
-                if (ll8.size() + 1 > maxBlockBytes) return false;
-
-                int nn = nextSym - 1;
-                uint8_t idx = yy[nn];
-                for (int k = nn; k > 0; --k) yy[k] = yy[k - 1];
-                yy[0] = idx;
-                uint8_t uc = seqToUnseq[idx];
-                ll8.push_back(uc);
-                unzftab[uc]++;
-
-                nextSym = getNextSym();
-                if (nextSym < 0) return false;
-            }
-
-            if (ll8.empty()) continue;
-            const uint32_t nblock = static_cast<uint32_t>(ll8.size());
-            if (origPtr >= nblock) return false;
-
-            // Inverse Burrows-Wheeler Transform
-            uint32_t cftab[257] = {};
-            for (int i = 1; i <= 256; ++i) cftab[i] = cftab[i - 1] + unzftab[i - 1];
-            std::vector<uint32_t> T(nblock);
-            for (uint32_t i = 0; i < nblock; ++i) {
-                T[cftab[ll8[i]]++] = i;
-            }
-
-            uint32_t tPos = T[origPtr];
-            int prevCh = -1;
-            int runLen = 0;
-            for (uint32_t k = 0; k < nblock; ++k) {
-                if (tPos >= nblock) return false;
-                uint8_t uc = ll8[tPos];
-                tPos = T[tPos];
-
-                if (runLen == 4) {
-                    if (out.size() + uc > maxOut) return false;
-                    out.insert(out.end(), uc, static_cast<uint8_t>(prevCh));
-                    runLen = 0;
-                    prevCh = -1;
-                } else {
-                    if (out.size() + 1 > maxOut) return false;
-                    out.push_back(uc);
-                    if (static_cast<int>(uc) == prevCh) {
-                        ++runLen;
-                    } else {
-                        prevCh = uc;
-                        runLen = 1;
-                    }
-                }
-            }
+            if (!DecodeBzip2Block(br, origPtr, maxBlockBytes, out, maxOut)) return false;
         }
 
         if (!sawStreamEnd) return false;
@@ -969,6 +975,21 @@ bool DecompressBzip2Stream(const uint8_t* data, size_t size, std::vector<uint8_t
     }
 
     return decodedAny;
+}
+
+// ALZip leaves out the stream header, the checksums and the "randomised" bit. Bytes 'D' 'L' 'Z' 1 open a block, 'D' 'L'
+// 'Z' 2 end the stream; like BZip2's own marks they start at any bit.
+bool DecompressAlzBzip2Stream(const uint8_t* data, size_t size, std::vector<uint8_t>& out, size_t maxOut) {
+    out.clear();
+    if (!data) return false;
+    Bz2BitReader br{ data, size, 0, 0, 0 };
+    for (;;) {
+        uint32_t markHi = 0, markLo = 0, origPtr = 0;
+        if (!br.ReadBits(16, markHi) || !br.ReadBits(16, markLo) || markHi != 0x444Cu) return false;
+        if (markLo == 0x5A02u) return true;
+        if (markLo != 0x5A01u || !br.ReadBits(24, origPtr)) return false;
+        if (!DecodeBzip2Block(br, origPtr, 900016u, out, maxOut)) return false;
+    }
 }
 
 // ----------------------------------------------------------------------------

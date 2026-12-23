@@ -3586,6 +3586,105 @@ def gen_23_arc_folders(out_dir: Path) -> str:
     return fname
 
 
+def alz_bzip2(raw: bytes) -> bytes:
+    """ALZip's method 1: BZip2 without the stream header, the checksums and the "randomised" bit; its own marks."""
+    packed = bz2.compress(raw, 9)
+    bits = format(int.from_bytes(packed, "big"), "0%db" % (len(packed) * 8))
+    block, end = format(0x314159265359, "048b"), format(0x177245385090, "048b")
+    out, at = "", 32
+    while bits.startswith(block, at):
+        after = min(p for p in (bits.find(block, at + 48), bits.rfind(end)) if p > 0)
+        out += format(0x444C5A01, "032b") + bits[at + 48 + 32 + 1:after]
+        at = after
+    assert bits.startswith(end, at)
+    out += format(0x444C5A02, "032b")
+    out += "0" * (-len(out) % 8)
+    return int(out, 2).to_bytes(len(out) // 8, "big")
+
+
+def alz_deflate(raw: bytes) -> bytes:
+    """ALZip's method 3: Deflate whose code length codes come in an order that depends on the size of the file."""
+    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = co.compress(raw) + co.flush()
+    bits = format(int.from_bytes(packed, "little"), "0%db" % (len(packed) * 8))[::-1]
+    usual = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    order = list(range(19))
+    for i in range(19):
+        other = (i % 6) * 3 + len(raw) % 16
+        other = other % 18 if other > 18 else other
+        order[i], order[other] = order[other], order[i]
+    at, out = 0, ""
+
+    def take(n: int) -> int:
+        nonlocal at
+        at += n
+        return int(bits[at - n:at][::-1] or "0", 2)
+
+    def codes(lengths: list[int]) -> dict[str, int]:
+        table, code = {}, 0
+        for n in range(1, 16):
+            for symbol, length in enumerate(lengths):
+                if length == n:
+                    table[format(code, "0%db" % n)] = symbol
+                    code += 1
+            code <<= 1
+        return table
+
+    def symbol(table: dict[str, int]) -> int:
+        nonlocal at
+        n = 1
+        while bits[at:at + n] not in table:
+            n += 1
+        at += n
+        return table[bits[at - n:at]]
+
+    last = 0
+    while not last:
+        start = at
+        last, kind = take(1), take(2)
+        assert kind in (1, 2)
+        if kind == 1:
+            literals, distances = codes([8] * 144 + [9] * 112 + [7] * 24 + [8] * 8), codes([5] * 30)
+        else:
+            many, far = take(5) + 257, take(5) + 1
+            lengths = [0] * 19
+            out += bits[start:at]
+            for k in usual[:take(4) + 4]:
+                lengths[k] = take(3)
+            count = max(4, max(k + 1 for k in range(19) if lengths[order[k]]))
+            out += format(count - 4, "04b")[::-1] + "".join(format(lengths[k], "03b")[::-1] for k in order[:count])
+            start, small, both = at, codes(lengths), []
+            while len(both) < many + far:
+                s = symbol(small)
+                both += [s] if s < 16 else [both[-1]] * (take(2) + 3) if s == 16 else [0] * (take(3) + 3 if s == 17 else take(7) + 11)
+            literals, distances = codes(both[:many]), codes(both[many:])
+        while (s := symbol(literals)) != 256:
+            if s > 256:
+                take(0 if s < 265 or s == 285 else (s - 261) // 4)
+                d = symbol(distances)
+                take(max(0, d // 2 - 1))
+        out += bits[start:at]
+    out += "0" * (-len(out) % 8)
+    return int(out[::-1], 2).to_bytes(len(out) // 8, "little")
+
+
+def alz_entry(name: bytes, method: int, raw: bytes, packed: bytes) -> bytes:
+    out = b"BLZ\x01" + struct.pack("<HBIBB", len(name), 0x20, 0x20B16DAA, 0x40, 0)
+    return out + struct.pack("<BBIII", method, 0, crc32_ieee(raw), len(packed), len(raw)) + name + packed
+
+
+def gen_24_alzip_own_methods(out_dir: Path) -> str:
+    """ALZip's own kinds of BZip2 and Deflate, and a Korean name. unar unpacks them to the same bytes."""
+    fname = "alzip_own_methods.alz"
+    lines = b"".join(b"%4d  ALZip kept this line for number %d\r\n" % (k, k * k % 991) for k in range(300))
+    out = b"ALZ\x01" + struct.pack("<HH", 10, 0)
+    out += alz_entry(b"BZIP2.TXT", 1, lines, alz_bzip2(lines))
+    out += alz_entry("한글/문서.txt".encode("cp949"), 3, lines, alz_deflate(lines))
+    out += b"CLZ\x01" + bytes(12) + b"CLZ\x02"
+    (out_dir / fname).write_bytes(out)
+    return fname
+
+
 def gen_22_stuffit5(out_dir: Path) -> str:
     """StuffIt 5 archive: nested folders, methods 0, 13 (own and ready-made codes) and 15, a resource fork, an encrypted file.
     unar unpacks all but the encrypted one to the same bytes."""
@@ -3658,6 +3757,7 @@ def main() -> int:
     generated.append(gen_21_encrypted_mix(out_dir))
     generated.append(gen_22_stuffit5(out_dir))
     generated.append(gen_23_arc_folders(out_dir))
+    generated.append(gen_24_alzip_own_methods(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:

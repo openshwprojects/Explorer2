@@ -370,14 +370,13 @@ bool DecompressZipPayloadBuffer(
     return false;
 }
 
-} // namespace
-
-bool InflateRawAppend(
+bool InflateCore(
     const uint8_t* src,
     size_t srcLen,
     std::vector<uint8_t>& outData,
     size_t maxOutputBytes,
-    size_t* outBytesConsumed)
+    size_t* outBytesConsumed,
+    const uint8_t (&codeLenOrder)[19])
 {
     if (outBytesConsumed) *outBytesConsumed = 0;
     if (!src || srcLen == 0) return false;
@@ -427,7 +426,7 @@ bool InflateRawAppend(
 
                 uint8_t codeLenLengths[19] = {};
                 for (int i = 0; i < hclen; ++i) {
-                    codeLenLengths[kCodeLenOrder[i]] = static_cast<uint8_t>(bs.ReadBits(3));
+                    codeLenLengths[codeLenOrder[i]] = static_cast<uint8_t>(bs.ReadBits(3));
                 }
                 if (bs.overrun) return false;
                 HuffmanTable codeLenTable;
@@ -494,6 +493,29 @@ bool InflateRawAppend(
     bs.AlignToByte();
     if (outBytesConsumed) *outBytesConsumed = bs.ConsumedBytes();
     return true;
+}
+
+} // namespace
+
+bool InflateRawAppend(
+    const uint8_t* src,
+    size_t srcLen,
+    std::vector<uint8_t>& outData,
+    size_t maxOutputBytes,
+    size_t* outBytesConsumed)
+{
+    return InflateCore(src, srcLen, outData, maxOutputBytes, outBytesConsumed, kCodeLenOrder);
+}
+
+bool InflateRawReordered(
+    const uint8_t* src,
+    size_t srcLen,
+    const uint8_t (&codeLenOrder)[19],
+    std::vector<uint8_t>& outData,
+    size_t maxOutputBytes)
+{
+    outData.clear();
+    return InflateCore(src, srcLen, outData, maxOutputBytes, nullptr, codeLenOrder);
 }
 
 bool InflateRaw(

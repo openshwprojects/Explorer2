@@ -2387,6 +2387,34 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         const std::wstring badCrcPath = writeArcBytes(L"bad_crc.alz", badCrcAlz);
         tc.Record(!ArchiveReaders::ExtractSingleEntryToMemory(badCrcPath, L"manifest.txt", dummy),
                   L"Stage15.Archives.AlzipAlz.RejectCorruptEntryCrc32");
+
+        // ALZip's own BZip2 and Deflate, a name in the Korean code page, and the same archive cut into three volumes
+        const std::wstring ownPath = JoinFsPath(sampleArcDir, L"alzip_own_methods.alz");
+        std::string lines;
+        for (int k = 0; k < 300; ++k) {
+            char line[64];
+            std::snprintf(line, sizeof(line), "%4d  ALZip kept this line for number %d\r\n", k, k * k % 991);
+            lines += line;
+        }
+        std::vector<uint8_t> whole;
+        PathUtils::ReadFileBytes(ownPath, 1u << 20, whole);
+        std::wstring splitPath;
+        if (whole.size() > 1000u) {
+            std::vector<uint8_t> parts[3] = { { whole.begin(), whole.begin() + 500 }, { whole.begin() + 500, whole.begin() + 900 }, { whole.begin() + 900, whole.end() } };
+            for (int k = 0; k < 2; ++k) parts[k].insert(parts[k].end(), 16u, 0xEEu);
+            for (int k = 1; k < 3; ++k) parts[k].insert(parts[k].begin(), whole.begin(), whole.begin() + 8);
+            splitPath = writeArcBytes(L"split.alz", parts[0]);
+            writeArcBytes(L"split.a00", parts[1]);
+            writeArcBytes(L"split.a01", parts[2]);
+        }
+        int read = 0;
+        for (const std::wstring& path : { ownPath, splitPath }) {
+            for (const wchar_t* name : { L"BZIP2.TXT", L"\uD55C\uAE00/\uBB38\uC11C.txt" }) {
+                std::vector<uint8_t> got;
+                if (ArchiveReaders::ExtractSingleEntryToMemory(path, name, got) && BytesEqualStr(got, lines)) ++read;
+            }
+        }
+        tc.Record(read == 4, L"Stage15.Archives.AlzipAlz.OwnBzip2DeflateKoreanNameAndVolumes", L"read=" + std::to_wstring(read));
     }
 
     // 3.4b LHarc 1.x (-lh1-), header level 3, Shift-JIS names, CRC-16 check

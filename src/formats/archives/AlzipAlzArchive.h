@@ -1,5 +1,6 @@
 #pragma once
-// AlzipAlzArchive.h — ESTsoft ALZip ("ALZ\x01", "BLZ\x01") archive reader & Stored/BZip2/Deflate extractor (.alz).
+// AlzipAlzArchive.h — ESTsoft ALZip ("ALZ\x01", "BLZ\x01") archive reader & extractor of stored, BZip2 and
+// Deflate files, also over several volumes (.alz, .a00, .a01, ...). BZip2 (1) and Deflate (3) come in ALZip's own variants.
 
 #include "../common/ArchiveFormatCommon.h"
 
@@ -20,21 +21,12 @@ inline uint64_t ReadAlzSizedIntLE(const uint8_t* p, size_t byteWidth) noexcept {
 inline std::wstring DecodeAlzFileName(const uint8_t* ptr, size_t len) {
     if (!ptr || len == 0) return {};
     std::string raw(reinterpret_cast<const char*>(ptr), len);
-    // Prefer UTF-8 when valid UTF-8, otherwise CP949/ACP on Windows or Latin-1 fallback
-    std::wstring w = PathUtils::Utf8ToWide(raw);
-    if (!w.empty()) return w;
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
-    if (wlen > 0) {
-        std::wstring acp(static_cast<size_t>(wlen), L'\0');
-        MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), acp.data(), wlen);
-        return acp;
-    }
-#endif
-    std::wstring lat;
-    lat.reserve(raw.size());
-    for (unsigned char c : raw) lat.push_back(static_cast<wchar_t>(c));
-    return lat;
+    if (PathUtils::ValidUtf8PrefixLength(raw) == raw.size()) return PathUtils::Utf8ToWide(raw);
+    const int wlen = MultiByteToWideChar(949, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0); // Korean Windows
+    if (wlen <= 0) return PathUtils::Utf8ToWide(raw);
+    std::wstring korean(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(949, 0, raw.data(), static_cast<int>(raw.size()), korean.data(), wlen);
+    return korean;
 }
 
 struct AlzEntryRecord {
@@ -46,29 +38,40 @@ struct AlzEntryRecord {
     bool hasCrc = false;
     uint16_t dosDate = 0;
     uint16_t dosTime = 0;
-    uint8_t method = 0; // 0 = Store, 1 = BZip2, 2 = Deflate
+    uint8_t method = 0; // 0 = Store, 1 = BZip2 (ALZip's), 2 = Deflate, 3 = Deflate with codes in another order
     bool isDirectory = false;
     bool isEncrypted = false;
 };
 
-inline bool DecompressAlzBzip2(const uint8_t* src, size_t cLen, size_t uLen, std::vector<uint8_t>& outBytes) {
-    if (StreamCodecs::DecompressBzip2Stream(src, cLen, outBytes, uLen + 64u) && outBytes.size() == uLen) {
-        return true;
+// Method 3: the size of the file shuffles the order in which the lengths of the code length codes come
+inline bool InflateAlzReordered(const uint8_t* src, size_t cLen, size_t uLen, std::vector<uint8_t>& outBytes) {
+    uint8_t order[19];
+    for (uint8_t i = 0; i < 19u; ++i) order[i] = i;
+    for (size_t i = 0; i < 19u; ++i) {
+        size_t other = (i % 6u) * 3u + uLen % 16u;
+        if (other > 18u) other %= 18u;
+        std::swap(order[i], order[other]);
     }
-    // Older ESTsoft ALZip modified BZip2 streams replace "BZh9" + 6-byte block magic (0x314159265359) with "DLZ\x01"
-    // or omit "BZh9"; if header begins with "DLZ", reconstruct standard BZh9 header if applicable.
-    if (cLen >= 4u && std::memcmp(src, "BZh", 3) != 0 && src[0] == 0x31u && src[1] == 0x41u && src[2] == 0x59u) {
-        std::vector<uint8_t> wrapped;
-        wrapped.reserve(4u + cLen);
-        wrapped.insert(wrapped.end(), { 'B', 'Z', 'h', '9' });
-        wrapped.insert(wrapped.end(), src, src + cLen);
-        if (StreamCodecs::DecompressBzip2Stream(wrapped.data(), wrapped.size(), outBytes, uLen + 64u) &&
-            outBytes.size() == uLen)
-        {
-            return true;
-        }
+    return ZipDeflate::InflateRawReordered(src, cLen, order, outBytes, uLen + 64u);
+}
+
+// name.alz goes on in name.a00, name.a01, ... Every volume but the last ends with 16 bytes and every volume but the
+// first starts with 8 bytes that are not part of the archive. False: there is no second volume.
+inline bool JoinAlzVolumes(const std::wstring& archivePath, const uint8_t* data, size_t size, std::vector<uint8_t>& joined) {
+    if (size < 24u || archivePath.size() < 4u || _wcsicmp(archivePath.c_str() + archivePath.size() - 4u, L".alz") != 0) return false;
+    const std::wstring stem = archivePath.substr(0, archivePath.size() - 3u);
+    std::vector<uint8_t> volume;
+    for (int number = 0; number < 2600; ++number) {
+        const wchar_t ext[] = { static_cast<wchar_t>(L'a' + number / 100), static_cast<wchar_t>(L'0' + number / 10 % 10),
+                                static_cast<wchar_t>(L'0' + number % 10), L'\0' };
+        uint64_t total = 0;
+        if (!PathUtils::ReadFileBytes(stem + ext, 512u * 1024u * 1024u, volume, &total) || volume.size() != total || volume.size() < 8u) break;
+        if (joined.empty()) joined.assign(data, data + size);
+        if (joined.size() + volume.size() > 1024ULL * 1024 * 1024) break;
+        joined.resize(joined.size() - std::min<size_t>(joined.size(), 16u));
+        joined.insert(joined.end(), volume.begin() + 8, volume.end());
     }
-    return false;
+    return !joined.empty();
 }
 
 inline bool EnumerateAlzEntries(const uint8_t* data, size_t size, std::vector<AlzEntryRecord>& outEntries) {
@@ -135,7 +138,10 @@ inline bool EnumerateAlzEntries(const uint8_t* data, size_t size, std::vector<Al
             cur += 12u; // 12-byte ALZip encryption check block
         }
 
-        if (compSz > size - cur) return false;
+        if (compSz > size - cur) { // the next volume is missing: show the files that are here
+            if (outEntries.empty()) return false;
+            break;
+        }
         const uint64_t payloadOff = cur;
         pos = cur + static_cast<size_t>(compSz);
 
@@ -181,7 +187,7 @@ inline bool InspectAlzipAlzArchive(const uint8_t* data, size_t size, ArchiveSumm
         item.dosTime           = r.dosTime;
         item.isDirectory       = r.isDirectory;
         item.rawDataOffset     = 0ULL; // Always route through ExtractAlzipAlzEntry to enforce CRC-32 verification
-        item.compressionMethod = r.isEncrypted ? 99u : (r.method == 1u ? 12u : (r.method == 2u ? 8u : r.method));
+        item.compressionMethod = r.isEncrypted ? 99u : (r.method == 1u ? 12u : (r.method == 2u || r.method == 3u ? 8u : r.method));
         outInfo.entries.push_back(std::move(item));
     }
     outInfo.valid = !outInfo.entries.empty();
@@ -217,10 +223,13 @@ inline bool ExtractAlzipAlzEntry(
             outBytes.assign(src, src + uLen);
             ok = true;
         } else if (r.method == 1u) { // BZip2
-            ok = DetailAlzipAlz::DecompressAlzBzip2(src, cLen, uLen, outBytes);
+            ok = StreamCodecs::DecompressAlzBzip2Stream(src, cLen, outBytes, uLen + 64u) ||
+                 StreamCodecs::DecompressBzip2Stream(src, cLen, outBytes, uLen + 64u);
         } else if (r.method == 2u) { // Deflate
             ok = (ZipDeflate::InflateRaw(src, cLen, outBytes, uLen + 64u) && outBytes.size() == uLen) ||
                  (ZipDeflate::InflateZlib(src, cLen, outBytes, uLen + 64u) && outBytes.size() == uLen);
+        } else if (r.method == 3u) {
+            ok = DetailAlzipAlz::InflateAlzReordered(src, cLen, uLen, outBytes);
         } else {
             return false;
         }

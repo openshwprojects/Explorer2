@@ -46,6 +46,14 @@ bool InflateRawAppend(
     size_t maxOutputBytes = 128 * 1024 * 1024,
     size_t* outBytesConsumed = nullptr);
 
+// Raw DEFLATE whose code length codes come in another order, as ALZip's method 3 has it (a permutation of 0..18)
+bool InflateRawReordered(
+    const uint8_t* src,
+    size_t srcLen,
+    const uint8_t (&codeLenOrder)[19],
+    std::vector<uint8_t>& outData,
+    size_t maxOutputBytes = 128 * 1024 * 1024);
+
 // Decompresses RFC 1950 Zlib stream (2-byte header + raw deflate)
 bool InflateZlib(
     const uint8_t* src,
