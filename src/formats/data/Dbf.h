@@ -47,10 +47,40 @@ inline std::wstring Trim(std::wstring s) {
     return (a == std::wstring::npos) ? std::wstring() : s.substr(a, b - a + 1);
 }
 
+// The code page named by a shapefile's .cpg sibling ("UTF-8", "1252", "CP1251", "windows-1250", "ISO-8859-2",
+// "88592", "ANSI 1251"...); 0 when the text names none this knows
+inline unsigned CodePageFromCpgText(std::string_view text) {
+    std::string s;
+    for (char c : text) {
+        if (c == '\r' || c == '\n' || c == 0) break;
+        if (c != ' ' && c != '\t' && c != '-' && c != '_') s.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    if (s == "UTF8" || s == "65001") return 65001;
+    for (const char* prefix : { "WINDOWS", "ANSI", "CP", "IBM", "OEM", "DOS" }) {
+        const size_t n = std::strlen(prefix);
+        if (s.size() > n && s.compare(0, n, prefix) == 0) { s.erase(0, n); break; }
+    }
+    if (s.compare(0, 7, "ISO8859") == 0) s = "8859" + s.substr(7);
+    if (s.size() >= 5 && s.compare(0, 4, "8859") == 0) {
+        const int part = std::atoi(s.c_str() + 4);
+        return (part >= 1 && part <= 15) ? 28590u + static_cast<unsigned>(part) : 0u;
+    }
+    if (s.empty() || s.size() > 5 || s.find_first_not_of("0123456789") != std::string::npos) return 0;
+    // A number the system has no converter for is harmless: Decode() then falls back to UTF-8
+    const unsigned cp = static_cast<unsigned>(std::atoi(s.c_str()));
+    return (cp >= 37 && cp <= 65001) ? cp : 0u;
+}
+
 } // namespace DetailDbf
 
-static bool ParseDbfDatabase(const std::vector<uint8_t>& raw, ParsedOfficeDocument& out) {
+// codePageOverride: a code page that wins over the header's language driver byte (a shapefile's .cpg).
+// recordRows: when given, gets one entry per stored record, in file order, deleted ones included: the index of
+// the record's row in the table sheet, or -1 for a deleted record or one past the row limit. A shapefile's
+// n-th shape belongs to the n-th record, deleted or not.
+static bool ParseDbfDatabase(const std::vector<uint8_t>& raw, ParsedOfficeDocument& out, unsigned codePageOverride = 0,
+                             std::vector<int>* recordRows = nullptr) {
     using namespace DetailDbf;
+    if (recordRows) recordRows->clear();
     if (raw.size() < 64) return false;
     const uint8_t version = raw[0];
     uint32_t numRecords = static_cast<uint32_t>(raw[4]) | (static_cast<uint32_t>(raw[5]) << 8) |
@@ -58,7 +88,7 @@ static bool ParseDbfDatabase(const std::vector<uint8_t>& raw, ParsedOfficeDocume
     uint16_t headerBytes = static_cast<uint16_t>(raw[8] | (raw[9] << 8));
     uint16_t recordBytes = static_cast<uint16_t>(raw[10] | (raw[11] << 8));
     if (headerBytes < 33 || headerBytes > raw.size() || recordBytes < 2) return false;
-    const unsigned cp = CodePageFromLdid(raw[29]);
+    const unsigned cp = codePageOverride ? codePageOverride : CodePageFromLdid(raw[29]);
 
     struct Field { std::wstring name; char type = 'C'; uint8_t length = 0; uint8_t decimals = 0; };
     std::vector<Field> fields;
@@ -95,9 +125,10 @@ static bool ParseDbfDatabase(const std::vector<uint8_t>& raw, ParsedOfficeDocume
     size_t recOffset = headerBytes;
     for (uint32_t r = 0; r < numRecords && recOffset + recordBytes <= raw.size(); ++r, recOffset += recordBytes) {
         if (raw[recOffset] == 0x1A) break; // end-of-file marker
-        if (raw[recOffset] == '*') { ++deleted; continue; }
-        if (shown >= 20000) continue;
+        if (raw[recOffset] == '*') { ++deleted; if (recordRows) recordRows->push_back(-1); continue; }
+        if (shown >= 20000) { if (recordRows) recordRows->push_back(-1); continue; }
         ++shown;
+        if (recordRows) recordRows->push_back(static_cast<int>(sheet.rows.size()));
         size_t fOff = recOffset + 1;
         std::vector<std::wstring> row;
         row.reserve(fields.size());

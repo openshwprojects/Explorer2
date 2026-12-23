@@ -84,16 +84,30 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
         return true;
     }
 
-    // Check for sibling <stem>.dbf attribute table on disk
+    // Sibling <stem>.dbf attribute table on disk, in the code page its <stem>.cpg names (GDAL / ArcGIS / QGIS write
+    // one, "UTF-8" mostly, and leave the DBF's language driver byte at 0). The n-th shape record belongs to the n-th
+    // DBF record, deleted records included, so the join goes through the record -> row map, not the row list
     ParsedOfficeDocument dbfDoc;
+    std::vector<int> dbfRecordRows;
     bool hasDbf = false;
     if (out.filePath.size() > 4) {
-        std::wstring dbfPath = out.filePath.substr(0, out.filePath.size() - 4) + L".dbf";
+        const std::wstring stem = out.filePath.substr(0, out.filePath.size() - 4);
+        unsigned cpgCodePage = 0;
+        std::vector<uint8_t> cpgBytes;
+        if (PathUtils::ReadFileBytes(stem + L".cpg", 256, cpgBytes) && !cpgBytes.empty()) {
+            cpgCodePage = DetailDbf::CodePageFromCpgText(std::string_view(reinterpret_cast<const char*>(cpgBytes.data()), cpgBytes.size()));
+        }
         std::vector<uint8_t> dbfBytes;
-        if (PathUtils::ReadFileBytes(dbfPath, 16 * 1024 * 1024, dbfBytes) && !dbfBytes.empty()) {
-            hasDbf = ParseDbfDatabase(dbfBytes, dbfDoc) && !dbfDoc.sheets.empty() && !dbfDoc.sheets[0].rows.empty();
+        if (PathUtils::ReadFileBytes(stem + L".dbf", 16 * 1024 * 1024, dbfBytes) && !dbfBytes.empty()) {
+            hasDbf = ParseDbfDatabase(dbfBytes, dbfDoc, cpgCodePage, &dbfRecordRows) && !dbfDoc.sheets.empty() && !dbfDoc.sheets[0].rows.empty();
         }
     }
+    // The attribute row of the shape record with this 1-based ordinal, or nullptr (no DBF, deleted record, past the end)
+    auto dbfRowFor = [&](size_t ordinal) -> const std::vector<std::wstring>* {
+        if (!hasDbf || ordinal == 0 || ordinal > dbfRecordRows.size()) return nullptr;
+        const int row = dbfRecordRows[ordinal - 1];
+        return (row > 0 && static_cast<size_t>(row) < dbfDoc.sheets[0].rows.size()) ? &dbfDoc.sheets[0].rows[static_cast<size_t>(row)] : nullptr;
+    };
 
     SpreadsheetSheet featSh;
     featSh.name = L"Shape_Features";
@@ -142,8 +156,9 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
         ++recIdx;
         int sheetRowIdx = static_cast<int>(featSh.rows.size());
         std::wstring recLabel = L"Feature #" + std::to_wstring(recNum);
-        if (hasDbf && recIdx < dbfDoc.sheets[0].rows.size() && !dbfDoc.sheets[0].rows[recIdx].empty()) {
-            recLabel = dbfDoc.sheets[0].rows[recIdx][0];
+        const std::vector<std::wstring>* attrRow = dbfRowFor(recIdx);
+        if (attrRow && !attrRow->empty() && !(*attrRow)[0].empty()) {
+            recLabel = (*attrRow)[0];
         }
 
         std::vector<std::wstring> frow;
@@ -201,8 +216,8 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
         }
 
         if (!frow.empty() && featSh.rows.size() <= 1000) {
-            if (hasDbf && recIdx < dbfDoc.sheets[0].rows.size()) {
-                for (const auto& cell : dbfDoc.sheets[0].rows[recIdx]) frow.push_back(cell);
+            if (attrRow) {
+                for (const auto& cell : *attrRow) frow.push_back(cell);
             }
             featSh.rows.push_back(std::move(frow));
         }

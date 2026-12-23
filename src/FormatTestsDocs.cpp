@@ -1940,6 +1940,46 @@ static std::vector<uint8_t> BuildSiblingDbf(std::string_view stn0, std::string_v
     return dbf;
 }
 
+// Point shapefile with one record per (lon, lat) pair, numbered 1..n
+static std::vector<uint8_t> BuildShpPoints(const std::vector<std::pair<double, double>>& lonLat) {
+    std::vector<uint8_t> shp(100, 0);
+    PutU32BE(shp.data(), 9994);
+    PutU32BE(shp.data() + 24, static_cast<uint32_t>((100 + lonLat.size() * 28) / 2));
+    PutU32LE(shp.data() + 28, 1000);
+    PutU32LE(shp.data() + 32, 1); // Point
+    uint32_t recNum = 0;
+    for (const auto& [lon, lat] : lonLat) {
+        AppendU32BE(shp, ++recNum);
+        AppendU32BE(shp, 10);
+        AppendI32LE(shp, 1);
+        AppendF64LE(shp, lon);
+        AppendF64LE(shp, lat);
+    }
+    return shp;
+}
+
+// One-field ("NAME", C, 12) DBF; a record whose flag is true is stored as deleted ('*')
+static std::vector<uint8_t> BuildDbfNames(const std::vector<std::pair<bool, std::string>>& recs, uint8_t ldid = 0) {
+    std::vector<uint8_t> dbf(65, 0);
+    dbf[0] = 0x03;
+    PutU32LE(dbf.data() + 4, static_cast<uint32_t>(recs.size()));
+    PutU16LE(dbf.data() + 8, 65);
+    PutU16LE(dbf.data() + 10, 13);
+    dbf[29] = ldid;
+    std::memcpy(dbf.data() + 32, "NAME", 4);
+    dbf[32 + 11] = 'C';
+    dbf[32 + 16] = 12;
+    dbf[64] = 0x0D;
+    for (const auto& [deleted, name] : recs) {
+        AppendU8(dbf, deleted ? '*' : ' ');
+        uint8_t f[12]; std::memset(f, ' ', 12);
+        std::memcpy(f, name.data(), std::min<size_t>(name.size(), 12));
+        AppendBytes(dbf, f, 12);
+    }
+    AppendU8(dbf, 0x1A);
+    return dbf;
+}
+
 // 22. Garmin FIT Activity (.fit)
 static std::vector<uint8_t> BuildGarminFitFile(double lat0, double lon0, uint8_t hr0, double lat1, double lon1, uint8_t hr1) {
     std::vector<uint8_t> pay;
@@ -3591,6 +3631,35 @@ void RunFormatTestsDocs(TestCounter& tc) {
                   SheetContains(shB, L"Shape_Features", L"GENEVA_CERN") &&
                   HashParsedDoc(shA) != HashParsedDoc(shB) && InspectFails(shpBad),
             L"DocsOffice.Shapefile.GeometryAndSiblingDbfJoin");
+
+        // The n-th shape belongs to the n-th DBF record even when an earlier record is deleted, and the .cpg sibling
+        // names the code page of the text ("\xA3\xD3" + "DZ" is "ŁÓDZ" in Windows-1250, invalid as UTF-8)
+        {
+            std::wstring shpDel = tmp.Write(L"sites_del.shp", BuildShpPoints({ { 14.44, 50.08 }, { 16.61, 49.20 }, { 19.46, 51.76 } }));
+            tmp.Write(L"sites_del.dbf", BuildDbfNames({ { true, "GONE_SITE" }, { false, "BRNO_NODE" }, { false, "\xA3\xD3" "DZ_HUB" } }));
+            tmp.Write(L"sites_del.cpg", std::vector<uint8_t>{ 'C', 'P', '1', '2', '5', '0', '\r', '\n' });
+            ParsedOfficeDocument shDel;
+            const bool parsed = SpreadsheetDocViewer::InspectOfficeFile(shpDel, shDel) && shDel.valid;
+            auto rowOf = [&](const wchar_t* recNum) -> const std::vector<std::wstring>* {
+                for (const auto& sh : shDel.sheets) {
+                    if (sh.name != L"Shape_Features") continue;
+                    for (const auto& r : sh.rows) if (!r.empty() && r[0] == recNum) return &r;
+                }
+                return nullptr;
+            };
+            auto rowHas = [](const std::vector<std::wstring>* r, const std::wstring& v) {
+                return r && std::find(r->begin(), r->end(), v) != r->end();
+            };
+            const auto* r1 = rowOf(L"1");
+            const auto* r2 = rowOf(L"2");
+            const auto* r3 = rowOf(L"3");
+            const bool deletedOk = r1 && !rowHas(r1, L"GONE_SITE") && !rowHas(r1, L"BRNO_NODE");
+            const bool joinOk = rowHas(r2, L"BRNO_NODE") && rowHas(r3, L"ŁÓDZ_HUB");
+            const bool labelOk = shDel.geoPoints.size() == 3 && shDel.geoPoints[1].label == L"BRNO_NODE";
+            tc.Record(parsed && deletedOk && joinOk && labelOk, L"DocsOffice.Shapefile.DeletedDbfRecordAndCpgCodePage",
+                      L"parsed=" + std::to_wstring(parsed) + L" deleted=" + std::to_wstring(deletedOk) +
+                      L" join=" + std::to_wstring(joinOk) + L" label=" + std::to_wstring(labelOk));
+        }
 
         std::wstring ftA = tmp.Write(L"run_a.fit", BuildGarminFitFile(50.1000, 14.4000, 148, 50.1050, 14.4100, 162));
         std::wstring ftB = tmp.Write(L"ride_b.fit", BuildGarminFitFile(45.9237, 6.8694, 172, 45.9300, 6.8800, 185));
