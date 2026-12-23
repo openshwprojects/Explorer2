@@ -239,6 +239,36 @@ inline void DiscoverDiskPartitions(const VirtualDiskReader& reader, std::vector<
             if ((status != 0x00 && status != 0x80) || ptype == 0 || ptype == 0xEE || firstLba == 0 || numSecs == 0) continue;
             uint64_t pOff = static_cast<uint64_t>(firstLba) * 512ULL;
             if (pOff >= reader.virtualSize) continue;
+            if (ptype == 0x05 || ptype == 0x0F || ptype == 0x85) {
+                // Extended partition: a chain of EBRs, each with one logical partition (entry 1, relative to that
+                // EBR) and the link to the next EBR (entry 2, relative to the start of the extended partition)
+                const uint64_t extBase = firstLba;
+                uint64_t ebrLba = extBase;
+                std::set<uint64_t> seen;
+                int logical = 0;
+                while (logical < 128 && seen.insert(ebrLba).second && ebrLba * 512ULL + 512ULL <= reader.virtualSize) {
+                    uint8_t ebr[512] = {};
+                    if (!reader.readBytes(ebrLba * 512ULL, ebr, 512) || ebr[510] != 0x55 || ebr[511] != 0xAA) break;
+                    const uint8_t* le = ebr + 446;
+                    const uint8_t ltype = le[4];
+                    const uint32_t lRel = RdU32LE(le + 8), lSecs = RdU32LE(le + 12);
+                    if (ltype != 0 && lRel != 0 && lSecs != 0) {
+                        const uint64_t lOff = (ebrLba + lRel) * 512ULL;
+                        if (lOff < reader.virtualSize) {
+                            const uint64_t lLen = std::min<uint64_t>(static_cast<uint64_t>(lSecs) * 512ULL, reader.virtualSize - lOff);
+                            wchar_t llbl[64] = {};
+                            swprintf_s(llbl, L"Logical%d_Type%02X", logical + 5, ltype); // Linux numbers them from 5
+                            outParts.push_back({ lOff, lLen, ltype, llbl });
+                        }
+                    }
+                    ++logical;
+                    const uint8_t* ne = ebr + 462;
+                    const uint32_t nRel = RdU32LE(ne + 8);
+                    if ((ne[4] != 0x05 && ne[4] != 0x0F && ne[4] != 0x85) || nRel == 0) break;
+                    ebrLba = extBase + nRel;
+                }
+                continue;
+            }
             uint64_t pLen = std::min<uint64_t>(static_cast<uint64_t>(numSecs) * 512ULL, reader.virtualSize - pOff);
             wchar_t lbl[64] = {};
             swprintf_s(lbl, L"Partition%d_Type%02X", i, ptype);

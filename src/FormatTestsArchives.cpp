@@ -4689,6 +4689,33 @@ void RunFormatTestsArchives(TestCounter& tc) {
                        ArchiveExplorer::ExtractSingleEntryToMemory(qp1, L"DOCS/Architecture_Guide_2026.md", qo1) &&
                        BytesMatchStr(qo1, f2Long);
 
+        // The same FAT16 volume as a logical partition: MBR entry 0 is an extended partition (type 05) whose EBR
+        // (one sector in) holds the logical volume, relative to the EBR
+        {
+            const uint32_t fatSecs = static_cast<uint32_t>(rawDisk1.size() / 512) - 1u;
+            std::vector<uint8_t> ext((2u + fatSecs) * 512u, 0);
+            ext[446 + 4] = 0x05u;
+            PutU32LE(ext.data() + 446 + 8, 1u);
+            PutU32LE(ext.data() + 446 + 12, 1u + fatSecs);
+            ext[510] = 0x55u; ext[511] = 0xAAu;
+            uint8_t* ebr = ext.data() + 512;
+            ebr[446 + 4] = 0x06u;
+            PutU32LE(ebr + 446 + 8, 1u);
+            PutU32LE(ebr + 446 + 12, fatSecs);
+            ebr[510] = 0x55u; ebr[511] = 0xAAu;
+            std::memcpy(ext.data() + 1024, rawDisk1.data() + 512, static_cast<size_t>(fatSecs) * 512u);
+            auto extVhd = WrapAsFixedVhd(ext);
+            std::wstring ep = baseDir + L"\\logical_volume.vhd";
+            PathUtils::WriteFileBytes(ep, extVhd.data(), extVhd.size());
+            ArchiveSummaryInfo es;
+            std::vector<uint8_t> eo;
+            const bool okExt = ArchiveExplorer::InspectArchiveFile(ep, es) && es.valid &&
+                               FindEntryCI(es, L"ReadMe_First.txt") != nullptr &&
+                               ArchiveExplorer::ExtractSingleEntryToMemory(ep, L"DOCS/Architecture_Guide_2026.md", eo) && BytesMatchStr(eo, f2Long);
+            tc.Record(okExt, L"Stage15.Archives.MbrExtendedPartitionLogicalVolume", L"entries=" + std::to_wstring(es.entries.size()));
+            DeleteFileW(ep.c_str());
+        }
+
         // Stream-optimized VMDK: the grain directory is found through the footer, GTE 1 grains read as zeros
         {
             auto vmdk = WrapAsStreamOptimizedVmdk(rawDisk1);
