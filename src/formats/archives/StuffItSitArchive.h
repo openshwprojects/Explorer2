@@ -66,7 +66,7 @@ inline bool DecodeStuffItHuffman3(
 
     DetailUnixAndLegacyArc::LhaMsbBitReader br(src, srcLen);
     auto readTree = [&](auto& self, int depth) -> int {
-        if (depth > 40 || nodes.size() >= 1024u) return -1;
+        if (depth > 255 || nodes.size() >= 511u) return -1; // 256 leaves
         const uint32_t isLeafBit = br.ReadBits(1u);
         if (br.overread) return -1;
         const int idx = static_cast<int>(nodes.size());

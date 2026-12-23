@@ -2552,12 +2552,14 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         }
         for (int k = 0; k < 120; ++k) runs += std::string(static_cast<size_t>(k % 300), static_cast<char>(k));
         runs += lines.substr(0, 3000);
+        std::string every; // no repeated passage: the code for distances is empty
+        for (int k = 0; k < 256; ++k) every.push_back(static_cast<char>(k));
         ArchiveSummaryInfo sit5Info;
-        const bool listed5 = ArchiveReaders::InspectArchiveFile(sit5Path, sit5Info) && sit5Info.totalFolders == 2 && sit5Info.totalFiles == 6 &&
+        const bool listed5 = ArchiveReaders::InspectArchiveFile(sit5Path, sit5Info) && sit5Info.totalFolders == 2 && sit5Info.totalFiles == 7 &&
                              sit5Info.formatName == L"Aladdin StuffIt 5 Archive (.sit)";
         const std::pair<const wchar_t*, const std::string> want5[] = {
             { L"Old Disk/Own codes", lines }, { L"Old Disk/Caf\u00E9/Ready-made codes", lines }, { L"Old Disk/Caf\u00E9/Arsenic", lines },
-            { L"Old Disk/Arsenic, randomised", runs }, { L"Read me", "stored as it is\r" } };
+            { L"Old Disk/Arsenic, randomised", runs }, { L"Old Disk/No repeats", every }, { L"Read me", "stored as it is\r" } };
         std::wstring failed5;
         for (const auto& [name, plain] : want5) {
             std::vector<uint8_t> got;

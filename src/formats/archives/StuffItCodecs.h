@@ -91,6 +91,7 @@ class SitPrefixCode {
     std::vector<uint16_t> m_symbols;
 
 public:
+    // A code without symbols is fine: a file without matches needs no code for distances
     bool Build(const std::vector<int>& lengths) {
         m_count = {};
         m_symbols.clear();
@@ -107,7 +108,7 @@ public:
         for (int l = 1; l <= 32; ++l) {
             for (size_t s = 0; s < lengths.size(); ++s) if (lengths[s] == l) m_symbols.push_back(static_cast<uint16_t>(s));
         }
-        return !m_symbols.empty();
+        return true;
     }
     int Decode(SitLsbBits& in) const {
         uint64_t code = 0, first = 0;
@@ -285,8 +286,6 @@ public:
         uint32_t storedCrc = 0;
         std::vector<uint8_t> block;
         std::vector<uint32_t> next;
-        uint8_t runByte = 0;
-        int run = 0;
         out.reserve(std::min<size_t>(expectedOut, m_len * 8u + 1024u));
 
         while (!last) {
@@ -332,6 +331,8 @@ public:
             for (size_t i = 0; i < block.size(); ++i) next[start[block[i]]++] = static_cast<uint32_t>(i);
 
             size_t flipAt = kRandom[0], flip = 0;
+            uint8_t runByte = 0; // runs are counted anew in every block
+            int run = 0;
             for (size_t i = 0; i < block.size(); ++i) {
                 at = next[at];
                 uint8_t b = block[at];

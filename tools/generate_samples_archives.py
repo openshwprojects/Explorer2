@@ -3287,7 +3287,7 @@ ARSENIC_RANDOM = [
 
 
 def encode_stuffit_arsenic(data: bytes, block_bits: int, randomise: bool) -> bytes:
-    """StuffIt method 15: run lengths, block sort, move to front, arithmetic coder."""
+    """StuffIt method 15: run lengths (no run goes on in the next block), block sort, move to front, arithmetic coder."""
 
     class Model:
         def __init__(self, first: int, last: int, step: int, limit: int) -> None:
@@ -3319,19 +3319,19 @@ def encode_stuffit_arsenic(data: bytes, block_bits: int, randomise: bool) -> byt
         for k in range(n):
             put(flags, (v >> k) & 1)
 
-    packed, p = bytearray(), 0
+    blocks, p = [bytearray()], 0
     while p < len(data):
         run = 1
         while p + run < len(data) and data[p + run] == data[p] and run < 259:
             run += 1
-        packed += data[p:p + 1] * min(run, 4)
-        if run >= 4:
-            packed.append(run - 4)
+        unit = data[p:p + 1] * min(run, 4) + (bytes([run - 4]) if run >= 4 else b"")
+        if len(blocks[-1]) + len(unit) > 1 << block_bits:
+            blocks.append(bytearray())
+        blocks[-1] += unit
         p += run
     put_bits(ord("A"), 8)
     put_bits(ord("s"), 8)
     put_bits(block_bits - 9, 4)
-    blocks = [bytearray(packed[k:k + (1 << block_bits)]) for k in range(0, len(packed), 1 << block_bits)]
     put(flags, 0)
     for number, block in enumerate(blocks):
         if randomise:
@@ -3377,7 +3377,8 @@ def encode_stuffit_arsenic(data: bytes, block_bits: int, randomise: bool) -> byt
 
 
 def gen_22_stuffit5(out_dir: Path) -> str:
-    """StuffIt 5 archive: nested folders, methods 0, 13 (own and ready-made codes) and 15, a resource fork, an encrypted file."""
+    """StuffIt 5 archive: nested folders, methods 0, 13 (own and ready-made codes) and 15, a resource fork, an encrypted file.
+    unar unpacks all but the encrypted one to the same bytes."""
     fname = "stuffit5_folders.sit"
     mac_time = 2082844800 + 1000000000
     out = bytearray(b"StuffIt (c)1997-1998 Aladdin Systems, Inc., http://www.aladdinsys.com/StuffIt/\r\n")
@@ -3403,13 +3404,15 @@ def gen_22_stuffit5(out_dir: Path) -> str:
     lines = b"".join(b"%4d  StuffIt 5 kept this line for number %d\r" % (k, k * k % 991) for k in range(400))
     runs = b"".join(bytes([k & 255]) * (k % 300) for k in range(120)) + lines[:3000]
     note = b"stored as it is\r"
-    disk = entry("Old Disk", 0, 0x40, 0, b"", 0, 0, 4)
+    every = bytes(range(256))
+    disk = entry("Old Disk", 0, 0x40, 0, b"", 0, 0, 5)
     entry("Own codes", disk, 0, len(lines), encode_stuffit13(lines, False), crc16_arc(lines), 13, 0, resource=b"RSRC" * 5)
     docs = entry("Caf\u00e9", disk, 0x40, 0, b"", 0, 0, 2)
     entry("Ready-made codes", docs, 0, len(lines), encode_stuffit13(lines, True), crc16_arc(lines), 13, 0)
     entry("Arsenic", docs, 0, len(lines), encode_stuffit_arsenic(lines, 14, False), 0, 15, 0)
     end_folder(docs)
     entry("Arsenic, randomised", disk, 0, len(runs), encode_stuffit_arsenic(runs, 11, True), 0, 15, 0)
+    entry("No repeats", disk, 0, len(every), encode_stuffit13(every, False), crc16_arc(every), 13, 0)
     entry("Secret", disk, 0x20, len(note), note, crc16_arc(note), 0, 0, password=b"12345")
     end_folder(disk)
     entry("Read me", 0, 0, len(note), note, crc16_arc(note), 0, 0)
