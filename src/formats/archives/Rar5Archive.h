@@ -22,14 +22,23 @@ struct Rar5ParsedEntry {
     bool isSolid = false;
     bool isDirectory = false;
     bool isEncrypted = false;
-    bool isSplitBefore = false;
-    bool isSplitAfter = false;
+    bool splitBefore = false;   // goes on from the part before
+    bool splitAfter = false;    // goes on in the next part
     size_t dictSize = 128u * 1024u;
+    RarPacked packed;
+
+    // Only the last piece has the checksum of the whole file
+    void TakeEnd(const Rar5ParsedEntry& end) {
+        dataCrc = end.dataCrc;
+        hasDataCrc = end.hasDataCrc;
+        packSize += end.packSize;
+    }
 };
 
-inline bool EnumerateRar5Entries(const uint8_t* data, size_t size, std::vector<Rar5ParsedEntry>& outEntries) {
-    outEntries.clear();
-    if (!data || size < 14 || std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) != 0) return false;
+// False only for an archive with encrypted headers. `more`: another part follows this one
+inline bool ListPart(const uint8_t* data, size_t size, std::vector<Rar5ParsedEntry>& outEntries, bool& more) {
+    more = false;
+    if (!data || size < 14 || std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) != 0) return true;
 
     size_t pos = 8;
     while (size - pos >= 7u) {
@@ -132,8 +141,9 @@ inline bool EnumerateRar5Entries(const uint8_t* data, size_t size, std::vector<R
                             ent.method        = static_cast<uint8_t>((compInfo >> 7u) & 0x07u);
                             ent.isDirectory   = (fileFlags & 0x0001u) != 0u;
                             ent.isEncrypted   = isEncrypted;
-                            ent.isSplitBefore = (hdrFlags & 0x0008u) != 0u;
-                            ent.isSplitAfter  = (hdrFlags & 0x0010u) != 0u;
+                            ent.splitBefore   = (hdrFlags & 0x0008u) != 0u;
+                            ent.splitAfter    = (hdrFlags & 0x0010u) != 0u;
+                            ent.packed.first  = { data + hdrEnd, static_cast<size_t>(dataSize) };
 
                             if (ent.algVer == 0u) {
                                 const uint32_t dictPow = static_cast<uint32_t>((compInfo >> 10u) & 0x0Fu);
@@ -151,13 +161,28 @@ inline bool EnumerateRar5Entries(const uint8_t* data, size_t size, std::vector<R
                 }
             }
         } else if (hdrType == 5u) { // End of archive header
+            uint64_t endFlags = 0;
+            more = ByteIO::RdLeb128(data, mainFieldEnd, hpos, endFlags) && (endFlags & 1u) != 0u;
             break;
         }
 
         pos = hdrEnd + static_cast<size_t>(dataSize);
     }
 
-    return !outEntries.empty();
+    return true;
+}
+
+inline bool ListFiles(std::span<const RarBytes> parts, std::vector<Rar5ParsedEntry>& files, bool& more) {
+    files.clear();
+    for (const RarBytes& part : parts) {
+        std::vector<Rar5ParsedEntry> found;
+        if (!ListPart(part.data, part.size, found, more)) {
+            files.clear();
+            return false;
+        }
+        AppendRarPart(files, std::move(found));
+    }
+    return !files.empty();
 }
 
 // MSB-first bit reader matching UnRAR BitInput (getbits.hpp)
@@ -446,7 +471,7 @@ inline bool DecompressRar5FileStream(
     std::vector<uint8_t>* outFileBytes,
     size_t maxOutBytes = 128u * 1024u * 1024u)
 {
-    if (ent.isEncrypted || ent.isSplitBefore || ent.isSplitAfter || ent.algVer > 1u) return false;
+    if (ent.isEncrypted || ent.splitBefore || ent.splitAfter || ent.algVer > 1u) return false;
     if (ent.unpSize > maxOutBytes) return false;
     if (outFileBytes) {
         outFileBytes->clear();
@@ -628,9 +653,9 @@ inline bool DecompressRar5FileStream(
 
 } // namespace DetailRar5
 
-inline bool ParseRar5Headers(const uint8_t* data, size_t size, ArchiveSummaryInfo& outInfo) {
+inline bool ParseRar5Headers(std::span<const RarBytes> parts, ArchiveSummaryInfo& outInfo, bool& more) {
     std::vector<DetailRar5::Rar5ParsedEntry> entries;
-    if (!DetailRar5::EnumerateRar5Entries(data, size, entries) || entries.empty()) return false;
+    if (!DetailRar5::ListFiles(parts, entries, more)) return false;
 
     outInfo.formatName = L"RAR5";
     outInfo.entries.reserve(entries.size());
@@ -655,13 +680,15 @@ inline bool ParseRar5Headers(const uint8_t* data, size_t size, ArchiveSummaryInf
 
 inline bool ExtractRar5EntryInProcess(
     const std::wstring& archivePath,
-    const uint8_t* data,
-    size_t size,
+    std::span<const RarBytes> parts,
     const std::wstring& normTarget,
     std::vector<uint8_t>& outBytes)
 {
     std::vector<DetailRar5::Rar5ParsedEntry> entries;
-    if (!DetailRar5::EnumerateRar5Entries(data, size, entries)) return false;
+    bool more = false;
+    if (!DetailRar5::ListFiles(parts, entries, more)) return false;
+    size_t size = 0;
+    for (const RarBytes& part : parts) size += part.size;
 
     const std::wstring want = ArchivePath::Normalize(normTarget);
     size_t hitIdx = SIZE_MAX;
@@ -674,18 +701,18 @@ inline bool ExtractRar5EntryInProcess(
     if (hitIdx == SIZE_MAX) return false;
 
     const auto& hit = entries[hitIdx];
-    if (hit.isEncrypted || hit.isSplitBefore || hit.isSplitAfter) return false;
+    if (hit.isEncrypted || hit.splitBefore || hit.splitAfter) return false;
     if (hit.unpSize == 0u && hit.packSize == 0u) {
         outBytes.clear();
         return true;
     }
-    if (hit.rawDataOffset > size || hit.packSize > size - hit.rawDataOffset) return false;
+    std::vector<uint8_t> joined;
 
     // Stored method (0)
     if (hit.method == 0u) {
-        if (hit.unpSize > size - hit.rawDataOffset) return false;
-        const uint8_t* p = data + static_cast<size_t>(hit.rawDataOffset);
-        outBytes.assign(p, p + static_cast<size_t>(hit.unpSize));
+        if (hit.unpSize > hit.packSize) return false;
+        const RarBytes stored = hit.packed.Joined(joined);
+        outBytes.assign(stored.data, stored.data + static_cast<size_t>(hit.unpSize));
         if (hit.hasDataCrc && Checksum::Crc32(outBytes.data(), outBytes.size()) != hit.dataCrc) {
             outBytes.clear();
             return false;
@@ -712,16 +739,16 @@ inline bool ExtractRar5EntryInProcess(
         for (size_t i = from; i <= hitIdx; ++i) {
             const auto& cur = entries[i];
             if (cur.isDirectory || cur.method == 0u) continue;
-            if (cur.rawDataOffset > size || cur.packSize > size - cur.rawDataOffset) return false;
             if (!cur.isSolid && i > startIdx) {
                 state.ResetForNewSolidChain(cur.dictSize);
             } else {
                 state.EnsureDictCapacity(cur.dictSize);
             }
             std::vector<uint8_t>* dst = (i == hitIdx) ? &outBytes : nullptr;
+            const RarBytes bytes = cur.packed.Joined(joined);
             if (!DetailRar5::DecompressRar5FileStream(
-                    data + static_cast<size_t>(cur.rawDataOffset),
-                    static_cast<size_t>(cur.packSize),
+                    bytes.data,
+                    bytes.size,
                     cur,
                     state,
                     dst))

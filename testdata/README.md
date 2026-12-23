@@ -78,7 +78,8 @@ test, so it shows what a genuine ARJ header looks like. `archives/deflate64_made
 `.7z` and `archives/ppmd_made_by_7zip.zip` and `.7z` were packed with 7-Zip, as nothing in Python
 writes Deflate64 or PPMd. `archives/rar?_*_made_by_winrar.rar` were packed with WinRAR 6.02 from
 files generated for the test. `archives/rar20_solid.rar` comes from a packer written for the test,
-as no current program writes RAR 2.0; WinRAR unpacks it to the same files.
+as no current program writes RAR 2.0; WinRAR unpacks it to the same files. `archives/rar4_parts.*` and
+`archives/rar5_parts.*` are one archive each in three parts, made by WinRAR 6.02 from generated texts.
 
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.

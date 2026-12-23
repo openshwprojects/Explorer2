@@ -297,6 +297,8 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
            extLower == L".w3x"   || extLower == L".w3m" || extLower == L".w3n" || extLower == L".scx" ||
            extLower == L".grp"   || extLower == L".pbo" || extLower == L".scs" ||
            extLower == L".squashfs" || extLower == L".snap" || extLower == L".appimage" ||
+           (extLower.size() == 4 && extLower[1] == L'r' && extLower[2] >= L'0' && extLower[2] <= L'9' && extLower[3] >= L'0' &&
+            extLower[3] <= L'9') ||                                                  // .r00 ...: the further parts of a .rar
            extLower == L".erofs" || extLower == L".cpio"|| extLower == L".ar"  ||
            extLower == L".a"     || extLower == L".lib" || extLower == L".xar" ||
            extLower == L".pkg"   || extLower == L".lzh" || extLower == L".lha" ||
@@ -405,6 +407,49 @@ struct MappedArchiveView {
 
     ~MappedArchiveView() {
         Close();
+    }
+};
+
+// The parts of a RAR archive around the one that was opened, as far as they are in its folder
+struct RarSet {
+    std::vector<std::unique_ptr<MappedArchiveView>> opened;
+    std::vector<Formats::RarBytes> parts;
+
+    RarSet(const std::wstring& path, const MappedArchiveView& shown) {
+        const Formats::RarBytes here{ shown.data, shown.size };
+        parts.push_back(here);
+        const bool rar5 = shown.size >= 14 && shown.data[6] == 1;
+        Formats::RarPartName name;
+        if (shown.size < 24 || !Formats::RarPartName::Parse(path, name)) return;
+        if (!rar5 && (shown.data[10] & 1u) == 0u) return;       // the main header says that there are no parts
+        const auto open = [&](int number) -> Formats::RarBytes {
+            const std::wstring next = name.At(number);
+            auto view = std::make_unique<MappedArchiveView>();
+            if (next.empty() || opened.size() >= 2000 || !view->Open(next) || view->size < 14 || std::memcmp(view->data, shown.data, 7) != 0) return {};
+            opened.push_back(std::move(view));
+            return { opened.back()->data, opened.back()->size };
+        };
+        // Between part 9 and part 10 the names may grow by a digit
+        std::vector<Formats::RarBytes> before;
+        for (int n = name.number - 1; n >= name.First(); --n) {
+            const size_t digits = name.digits;
+            Formats::RarBytes part = open(n);
+            while (!part.data && name.digits > 1 && std::to_wstring(n).size() < name.digits) {
+                --name.digits;
+                part = open(n);
+            }
+            if (!part.data) {
+                name.digits = digits;
+                break;
+            }
+            before.push_back(part);
+        }
+        parts.insert(parts.begin(), before.rbegin(), before.rend());
+        for (int n = name.number + 1;; ++n) {
+            const Formats::RarBytes part = open(n);
+            if (!part.data) break;
+            parts.push_back(part);
+        }
     }
 };
 
@@ -877,12 +922,24 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
     StreamKind streamKind = DetectStreamKind(data, size);
 
     bool parsed = false;
+    bool complete = true;       // false: a part of the archive is missing, which may come later
+    const auto nameRarParts = [&](size_t parts, bool more) {
+        complete = !more;
+        if (parts > 1 || more) outInfo.formatName += L", " + std::to_wstring(parts) + (parts == 1 ? L" part" : L" parts");
+        if (more) outInfo.formatName += L", the next one is missing";
+    };
     if (Formats::InspectUnityPackage(data, size, extLower, outInfo)) {
         parsed = true;
     } else if (size >= 8 && std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) == 0) {
-        parsed = Formats::ParseRar5Headers(data, size, outInfo);
+        const RarSet set(archivePath, mapped);
+        bool more = false;
+        parsed = Formats::ParseRar5Headers(set.parts, outInfo, more);
+        nameRarParts(set.parts.size(), more);
     } else if (size >= 7 && std::memcmp(data, "Rar!\x1A\x07\x00", 7) == 0) {
-        parsed = Formats::ParseRar4Headers(data, size, outInfo);
+        const RarSet set(archivePath, mapped);
+        bool more = false;
+        parsed = Formats::ParseRar4Headers(set.parts, outInfo, more);
+        nameRarParts(set.parts.size(), more);
     } else if (size >= 6 && std::memcmp(data, "7z\xBC\xAF\x27\x1C", 6) == 0) {
         parsed = Formats::Parse7zHeaders(data, size, outInfo);
     } else if (streamKind != StreamKind::None) {
@@ -987,7 +1044,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
 
     Formats::DetailDiskAndGameArc::FinalizeArchiveTotals(outInfo);
 
-    {
+    if (complete) {
         std::lock_guard<std::mutex> lock(g_archiveCacheMutex);
         if (g_archiveSummaryCache.size() >= 32) {
             g_archiveSummaryCache.clear();
@@ -1040,10 +1097,10 @@ try {
 
     // 2. RAR5 and RAR 2.0 to 4.x
     if (size >= 8 && std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) == 0) {
-        return Formats::ExtractRar5EntryInProcess(archivePath, data, size, normTarget, outBytes);
+        return Formats::ExtractRar5EntryInProcess(archivePath, RarSet(archivePath, mapped).parts, normTarget, outBytes);
     }
     if (size >= 7 && std::memcmp(data, "Rar!\x1A\x07\x00", 7) == 0) {
-        return Formats::ExtractRar4EntryInProcess(archivePath, data, size, normTarget, outBytes);
+        return Formats::ExtractRar4EntryInProcess(archivePath, RarSet(archivePath, mapped).parts, normTarget, outBytes);
     }
 
     // 3. 7-Zip (native in-process extraction for Copy, LZMA1, LZMA2, BCJ x86, BCJ2, Delta, Deflate, BZip2)

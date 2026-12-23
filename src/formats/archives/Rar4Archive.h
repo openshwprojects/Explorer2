@@ -1,7 +1,9 @@
 #pragma once
 // Rar4Archive.h - RAR 1.5 to 4.x ('Rar!\x1A\x07\x00'): block headers, packed UTF-16 names, and files stored or packed by RAR 2.0 or newer.
+// The archive may be in several parts.
 #include "../common/ArchiveFormatCommon.h"
 #include "Rar4Unpack.h"
+#include "RarVolumes.h"
 #include "SolidProgress.h"
 
 namespace Explorer2::Formats {
@@ -100,11 +102,21 @@ struct FileBlock {
     uint8_t version = 0;    // needed to unpack: 15, 20, 26, 29, 36
     bool solid = false;     // goes on from the file before
     bool encrypted = false;
-    bool split = false;     // goes on from or into another volume
+    bool splitBefore = false;   // goes on from the part before
+    bool splitAfter = false;    // goes on in the next part
+    RarPacked packed;
+
+    // Only the last piece has the checksum of the whole file
+    void TakeEnd(const FileBlock& end) {
+        item.crc32 = end.item.crc32;
+        item.compressedSize += end.item.compressedSize;
+    }
 };
 
-// False only for an archive with encrypted headers
-inline bool ListFiles(const uint8_t* data, size_t size, std::vector<FileBlock>& files) {
+// False only for an archive with encrypted headers. `more`: another part follows this one
+inline bool ListPart(const uint8_t* data, size_t size, std::vector<FileBlock>& files, bool& more) {
+    more = false;
+    if (!data || size < 14 || std::memcmp(data, "Rar!\x1A\x07\x00", 7) != 0) return true;
     size_t pos = 7;
     while (size - pos >= 7u) {
         const uint8_t  headType  = data[pos + 2];
@@ -171,7 +183,9 @@ inline bool ListFiles(const uint8_t* data, size_t size, std::vector<FileBlock>& 
                     file.version   = data[pos + 24];
                     file.solid     = (headFlags & 0x0010u) != 0u;
                     file.encrypted = (headFlags & 0x0004u) != 0u;
-                    file.split     = (headFlags & 0x0003u) != 0u;
+                    file.splitBefore = (headFlags & 0x0001u) != 0u;
+                    file.splitAfter  = (headFlags & 0x0002u) != 0u;
+                    file.packed.first = { data + hdrEnd, static_cast<size_t>(packSize) };
                     ArchiveItemEntry& item = file.item;
                     item.pathInArchive     = normPath;
                     item.name              = ArchivePath::BaseName(normPath);
@@ -187,42 +201,60 @@ inline bool ListFiles(const uint8_t* data, size_t size, std::vector<FileBlock>& 
                 }
             }
         } else if (headType == 0x7Bu) { // ENDARC_HEAD
+            more = (headFlags & 0x0001u) != 0u;
             break;
         }
 
         if (addSize > size - pos - headSize) break;
         pos += headSize + static_cast<size_t>(addSize);
     }
+    if (!files.empty() && files.back().splitAfter) more = true;     // RAR 2 wrote no end block
+    return true;
+}
+
+inline bool ListFiles(std::span<const RarBytes> parts, std::vector<FileBlock>& files, bool& more) {
+    files.clear();
+    for (const RarBytes& part : parts) {
+        std::vector<FileBlock> found;
+        if (!ListPart(part.data, part.size, found, more)) {
+            files.clear();
+            return false;
+        }
+        AppendRarPart(files, std::move(found));
+    }
     return true;
 }
 
 } // namespace DetailRar4
 
-inline bool ParseRar4Headers(const uint8_t* data, size_t size, ArchiveSummaryInfo& outInfo) {
-    if (!data || size < 14 || std::memcmp(data, "Rar!\x1A\x07\x00", 7) != 0) return false;
+inline bool ParseRar4Headers(std::span<const RarBytes> parts, ArchiveSummaryInfo& outInfo, bool& more) {
     std::vector<DetailRar4::FileBlock> files;
-    if (!DetailRar4::ListFiles(data, size, files)) return false;
+    if (!DetailRar4::ListFiles(parts, files, more)) return false;
     outInfo.formatName = L"RAR4";
     for (DetailRar4::FileBlock& f : files) outInfo.entries.push_back(std::move(f.item));
     outInfo.valid = !outInfo.entries.empty();
     return outInfo.valid;
 }
 
-inline bool ExtractRar4EntryInProcess(const std::wstring& archivePath, const uint8_t* data, size_t size, const std::wstring& normTarget,
+inline bool ExtractRar4EntryInProcess(const std::wstring& archivePath, std::span<const RarBytes> parts, const std::wstring& normTarget,
                                       std::vector<uint8_t>& outBytes) {
     using namespace DetailRar4;
     constexpr uint64_t kMaxOut = 128u * 1024u * 1024u; // as for RAR5 and 7z
     outBytes.clear();
     std::vector<FileBlock> files;
-    if (size < 14u || !ListFiles(data, size, files)) return false;
+    bool more = false;
+    if (!ListFiles(parts, files, more)) return false;
+    size_t size = 0;
+    for (const RarBytes& part : parts) size += part.size;
     const std::wstring want = ArchivePath::Normalize(normTarget);
     size_t hit = 0;
     while (hit < files.size() && (files[hit].item.isDirectory || _wcsicmp(files[hit].item.pathInArchive.c_str(), want.c_str()) != 0)) ++hit;
     if (hit == files.size()) return false;
 
     const FileBlock& target = files[hit];
-    if (target.encrypted || target.split || target.item.uncompressedSize > kMaxOut) return false;
+    if (target.encrypted || target.splitBefore || target.splitAfter || target.item.uncompressedSize > kMaxOut) return false;
     if (target.item.uncompressedSize == 0u) return true;
+    std::vector<uint8_t> joined;
     auto sound = [&] {
         if (Checksum::Crc32(outBytes.data(), outBytes.size()) == target.item.crc32) return true;
         outBytes.clear();
@@ -230,8 +262,8 @@ inline bool ExtractRar4EntryInProcess(const std::wstring& archivePath, const uin
     };
     if (target.method == 0x30u) {
         if (target.item.uncompressedSize != target.item.compressedSize) return false;
-        const uint8_t* p = data + static_cast<size_t>(target.item.rawDataOffset); // ListFiles saw that it is all there
-        outBytes.assign(p, p + static_cast<size_t>(target.item.uncompressedSize));
+        const RarBytes stored = target.packed.Joined(joined);
+        outBytes.assign(stored.data, stored.data + stored.size);
         return sound();
     }
 
@@ -246,9 +278,9 @@ inline bool ExtractRar4EntryInProcess(const std::wstring& archivePath, const uin
         for (size_t i = from; i <= hit; ++i) {
             const FileBlock& f = files[i];
             if (i != hit && !packed(f)) continue;
-            if (f.encrypted || f.split || (f.version != 20u && f.version != 26u && f.version != 29u && f.version != 36u)) return false;
-            if (!progress.unpacker->Unpack(data + static_cast<size_t>(f.item.rawDataOffset), static_cast<size_t>(f.item.compressedSize),
-                                           f.item.uncompressedSize, f.version, f.solid, i == hit ? &outBytes : nullptr)) {
+            if (f.encrypted || f.splitBefore || f.splitAfter || (f.version != 20u && f.version != 26u && f.version != 29u && f.version != 36u)) return false;
+            const RarBytes bytes = f.packed.Joined(joined);
+            if (!progress.unpacker->Unpack(bytes.data, bytes.size, f.item.uncompressedSize, f.version, f.solid, i == hit ? &outBytes : nullptr)) {
                 outBytes.clear();
                 return false;
             }

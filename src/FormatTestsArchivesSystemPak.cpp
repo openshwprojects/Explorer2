@@ -1856,6 +1856,45 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                       (std::wstring(L"Stage15.Archives.RarUnpack.") + p.archive + L"." + p.name).c_str(), L"got " + std::to_wstring(got.size()) + L" bytes");
         }
 
+        // Archives in several parts, opened through any of them: an empty file, whose packed data the next one goes on from
+        // in the solid RAR 5 archive, a file in the first part, one that goes through all parts, and the last
+        struct Parts { const wchar_t* opened; const wchar_t* format; };
+        const Parts sets[] = { { L"rar5_parts.part1.rar", L"RAR5, 3 parts" }, { L"rar5_parts.part2.rar", L"RAR5, 3 parts" },
+                               { L"rar4_parts.rar", L"RAR4, 3 parts" },       { L"rar4_parts.r01", L"RAR4, 3 parts" } };
+        struct PartFile { const wchar_t* name; size_t size; uint32_t crc; };
+        const PartFile partFiles[] = { { L"0 empty.txt", 0u, 0u }, { L"one.txt", 4000u, 0xF10CF2F2u }, { L"over all parts.txt", 50000u, 0x0804F0DBu }, { L"zlast.txt", 3000u, 0x58F20907u } };
+        for (const Parts& set : sets) {
+            const std::wstring path = JoinFsPath(sampleArcDir, set.opened);
+            ArchiveSummaryInfo info;
+            bool right = ArchiveReaders::InspectArchiveFile(path, info) && info.formatName == set.format && info.entries.size() == 4u;
+            for (size_t i = 0; i < 4u && right; ++i) {
+                std::vector<uint8_t> got;
+                right = info.entries[i].pathInArchive == partFiles[i].name && info.entries[i].crc32 == partFiles[i].crc &&
+                        ArchiveReaders::ExtractSingleEntryToMemory(path, partFiles[i].name, got) && got.size() == partFiles[i].size &&
+                        Checksum::Crc32(got.data(), got.size()) == partFiles[i].crc;
+            }
+            tc.Record(right, (std::wstring(L"Stage15.Archives.RarParts.") + set.opened).c_str(), info.formatName);
+        }
+        {
+            // Without the last part: listed, and what is whole comes out. Once the part is there, so is the rest.
+            const std::wstring first = JoinFsPath(ScratchTestDir(), L"missing.part1.rar");
+            const std::wstring last = JoinFsPath(ScratchTestDir(), L"missing.part3.rar");
+            DeleteFileW(last.c_str());
+            CopyFileW(JoinFsPath(sampleArcDir, L"rar5_parts.part1.rar").c_str(), first.c_str(), FALSE);
+            CopyFileW(JoinFsPath(sampleArcDir, L"rar5_parts.part2.rar").c_str(), JoinFsPath(ScratchTestDir(), L"missing.part2.rar").c_str(), FALSE);
+            ArchiveSummaryInfo info, whole3;
+            std::vector<uint8_t> got, none;
+            const bool listed = ArchiveReaders::InspectArchiveFile(first, info) && info.entries.size() == 3u &&
+                                info.formatName == L"RAR5, 2 parts, the next one is missing";
+            const bool some = ArchiveReaders::ExtractSingleEntryToMemory(first, L"one.txt", got) && got.size() == 4000u &&
+                              !ArchiveReaders::ExtractSingleEntryToMemory(first, L"over all parts.txt", none);
+            CopyFileW(JoinFsPath(sampleArcDir, L"rar5_parts.part3.rar").c_str(), last.c_str(), FALSE);
+            const bool later = ArchiveReaders::InspectArchiveFile(first, whole3) && whole3.entries.size() == 4u &&
+                               ArchiveReaders::ExtractSingleEntryToMemory(first, L"over all parts.txt", got) && got.size() == 50000u;
+            tc.Record(listed && some && later, L"Stage15.Archives.RarParts.MissingPart", info.formatName);
+            DeleteFileW(last.c_str());
+        }
+
         // A damaged file fails. The one after it in the solid archive fails too, or is right if it used nothing of the
         // damaged part (at 180, 280, 380 and 780, as with WinRAR), but it never comes out wrong.
         std::vector<uint8_t> whole;
