@@ -59,7 +59,8 @@ inline bool DecodeKritaTileLayer(
     for (int t = 0; t < numTiles && pos < streamLen; ++t) {
         std::string_view tHdr;
         if (!readLine(tHdr)) break;
-        // Format: col,row,LZF,compLen  or  col,row,NONE,rawLen
+        // Format: x,y,LZF,compLen  or  x,y,NONE,rawLen: x, y are the pixel position of the tile's corner
+        // (KisTileCompressor2::getHeader writes the tile extent's x and y; multiples of the tile size, may be < 0)
         size_t c1 = tHdr.find(',');
         if (c1 == std::string_view::npos) return false;
         size_t c2 = tHdr.find(',', c1 + 1);
@@ -67,8 +68,8 @@ inline bool DecodeKritaTileLayer(
         size_t c3 = tHdr.find(',', c2 + 1);
         if (c3 == std::string_view::npos) return false;
 
-        int tileCol = ParseIntOr(std::string(tHdr.substr(0, c1)), 0);
-        int tileRow = ParseIntOr(std::string(tHdr.substr(c1 + 1, c2 - c1 - 1)), 0);
+        int tileX = ParseIntOr(std::string(tHdr.substr(0, c1)), 0);
+        int tileY = ParseIntOr(std::string(tHdr.substr(c1 + 1, c2 - c1 - 1)), 0);
         std::string_view codec = tHdr.substr(c2 + 1, c3 - c2 - 1);
         int byteCount = ParseIntOr(std::string(tHdr.substr(c3 + 1)), -1);
         if (byteCount <= 0 || static_cast<size_t>(byteCount) > streamLen - pos) return false;
@@ -105,8 +106,8 @@ inline bool DecodeKritaTileLayer(
         }
 
         // Krita's default 8-bit "RGBA" color space stores bytes in BGRA order in memory!
-        int baseX = tileCol * tileW + layerOffX;
-        int baseY = tileRow * tileH + layerOffY;
+        int baseX = tileX + layerOffX;
+        int baseY = tileY + layerOffY;
         for (int ty = 0; ty < tileH; ++ty) {
             int dy = baseY + ty;
             if (dy < 0 || dy >= imgH) continue;
@@ -250,6 +251,13 @@ inline bool DecodeKritaKra(const uint8_t* data, size_t size, ExtendedImageInfo& 
     if (!data || size < 30 || data[0] != 'P' || data[1] != 'K') return false;
     std::vector<ZipDeflate::ArchiveItemMeta> entries;
     if (!ZipDeflate::ListZipEntriesFromMemory(data, size, entries) || entries.empty()) return false;
+    // mergedimage.png is Krita's own full-resolution flattening of the document (every layer type, masks, filters and
+    // group settings applied): shown when it is there; the paint layers are composited here only without it
+    if (DetailArtFont::FindZipEntryCaseInsensitive(entries, L"mergedimage.png") &&
+        DetailArtFont::DecodeZipArtworkFallback(data, size, entries, L"Krita Document (.kra)", outInfo)) {
+        return true;
+    }
+    outInfo = ExtendedImageInfo{};
     const ZipDeflate::ArchiveItemMeta* mainDocEnt = DetailArtFont::FindZipEntryCaseInsensitive(entries, L"maindoc.xml");
     if (mainDocEnt) {
         std::vector<uint8_t> xmlBytes;

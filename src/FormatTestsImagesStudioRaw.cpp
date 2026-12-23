@@ -1328,6 +1328,36 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                       L"ok=" + std::to_wstring(okTurned) + L" " + std::to_wstring(turned.width) + L"x" + std::to_wstring(turned.height));
         }
 
+        // Krita tile headers hold the tile's pixel position ("64,0,LZF,..."), not its column: a 128 x 64 layer in two
+        // tiles, red on the left, blue on the right
+        {
+            const std::string mainDoc =
+                "<?xml version=\"1.0\"?><DOC><IMAGE width=\"128\" height=\"64\" name=\"Wide\"><layers>"
+                "<layer filename=\"layer1\" nodetype=\"paintlayer\" name=\"Paint\" x=\"0\" y=\"0\" opacity=\"255\" visible=\"1\" "
+                "compositeop=\"normal\"/></layers></IMAGE></DOC>";
+            std::string layer = "VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE 4\nDATA 2\n";
+            auto addTile = [&](const char* hdr, uint8_t b, uint8_t g, uint8_t r) {
+                layer += hdr;
+                layer.push_back('\0'); // LZF flag 0: stored
+                for (int i = 0; i < 64 * 64; ++i) { layer.push_back(static_cast<char>(b)); layer.push_back(static_cast<char>(g)); layer.push_back(static_cast<char>(r)); layer.push_back(static_cast<char>(255)); }
+            };
+            addTile("0,0,LZF,16385\n", 0, 0, 255);
+            addTile("64,0,LZF,16385\n", 255, 0, 0);
+            auto kra = BuildMultiFileStoredZip({
+                { "mimetype", std::vector<uint8_t>({ 'a','p','p','l','i','c','a','t','i','o','n','/','x','-','k','r','i','t','a' }) },
+                { "maindoc.xml", std::vector<uint8_t>(mainDoc.begin(), mainDoc.end()) },
+                { "Wide/layers/layer1", std::vector<uint8_t>(layer.begin(), layer.end()) } });
+            ExtendedImageInfo wide;
+            const bool okWide = ImageFormatLoader::DecodeImageMemory(kra.data(), kra.size(), L".kra", 0, wide) && wide.valid &&
+                                wide.width == 128 && wide.height == 64 && wide.bgraPixels.size() == 128u * 64u * 4u;
+            const uint8_t* left = okWide ? &wide.bgraPixels[(10 * 128 + 20) * 4] : nullptr;
+            const uint8_t* right = okWide ? &wide.bgraPixels[(10 * 128 + 100) * 4] : nullptr;
+            const bool tilesOk = okWide && left[2] > 200 && left[0] < 50 && right[0] > 200 && right[2] < 50 && right[3] > 200;
+            tc.Record(tilesOk, L"Stage15.Images.ArtFonts_KritaTileHeadersArePixelPositions",
+                      okWide ? (L"right=" + std::to_wstring(right[0]) + L"," + std::to_wstring(right[1]) + L"," +
+                                std::to_wstring(right[2]) + L"," + std::to_wstring(right[3])) : std::wstring(L"not decoded"));
+        }
+
         // Procreate NSKeyedArchiver bplist00 + LZFSE (bvx2/bvxn) SilicaTile artwork
         bool proOk = okPro && proInfo.valid && proInfo.width == 16 && proInfo.height == 16 &&
                      proInfo.layerNames.size() == 2 &&

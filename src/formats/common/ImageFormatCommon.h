@@ -2094,15 +2094,19 @@ inline bool DecodeZipArtworkFallback(
         }
     }
 
+    // The full-size flattened image first, then the previews, whatever their order in the archive: mergedimage.png,
+    // preview.png, the thumbnails, else any PNG
     const ZipDeflate::ArchiveItemMeta* bestPng = nullptr;
+    int bestRank = 99;
     for (const auto& e : entries) {
         std::wstring nl = PathUtils::ToLower(e.pathInArchive);
-        if (nl == L"mergedimage.png" || nl == L"thumbnails/thumbnail.png" ||
-            nl == L"quicklook/thumbnail.png" || nl == L"preview.png") {
-            bestPng = &e;
-            break;
-        }
-        if (!bestPng && nl.size() > 4 && nl.substr(nl.size() - 4) == L".png") {
+        int rank = 99;
+        if (nl == L"mergedimage.png") rank = 0;
+        else if (nl == L"preview.png") rank = 1;
+        else if (nl == L"thumbnails/thumbnail.png" || nl == L"quicklook/thumbnail.png") rank = 2;
+        else if (nl.size() > 4 && nl.substr(nl.size() - 4) == L".png") rank = 3;
+        if (rank < bestRank) {
+            bestRank = rank;
             bestPng = &e;
         }
     }
