@@ -894,6 +894,76 @@ static std::vector<uint8_t> BuildSqliteBtreeDb(
     return db;
 }
 
+// A WITHOUT ROWID table: an index b-tree of an interior page (one row in its cell) over two leaves, the last row
+// long enough to spill to an overflow page by the index-page rule; the records keep the primary key column first
+static std::vector<uint8_t> BuildSqliteWithoutRowidDb(const std::string& longNote) {
+    const uint32_t U = 4096;
+    std::vector<uint8_t> db(5 * 4096, 0);
+    std::memcpy(db.data(), "SQLite format 3\0", 16);
+    PutU16BE(db.data() + 16, 4096);
+    db[18] = 1; db[19] = 1; db[20] = 0; db[21] = 64; db[22] = 32; db[23] = 32;
+    PutU32BE(db.data() + 28, 5);
+    PutU32BE(db.data() + 40, 3);
+    PutU32BE(db.data() + 44, 4);
+    PutU32BE(db.data() + 56, 1);
+    PutU32BE(db.data() + 96, 3045000);
+    auto textCol = [](std::string_view t) -> std::pair<uint64_t, std::vector<uint8_t>> {
+        return { 13ULL + 2ULL * t.size(), std::vector<uint8_t>(t.begin(), t.end()) };
+    };
+    const std::string ddl = "CREATE TABLE kv (val TEXT, k INTEGER, note TEXT, PRIMARY KEY (k)) WITHOUT ROWID";
+    std::vector<uint8_t> masterRec = MakeSqliteRecord({ textCol("table"), textCol("kv"), textCol("kv"), { 1ULL, { 2 } }, textCol(ddl) });
+    WriteSqliteLeafPageCells(db.data(), 100, { { 1, masterRec } });
+
+    auto rec = [&](uint8_t k, std::string_view val, std::string_view note) {
+        return MakeSqliteRecord({ { 1ULL, { k } }, textCol(val), textCol(note) });
+    };
+    auto be32 = [](std::vector<uint8_t>& v, uint32_t x) {
+        for (int sh = 24; sh >= 0; sh -= 8) v.push_back(static_cast<uint8_t>(x >> sh));
+    };
+    auto putIndexPage = [](uint8_t* pg, uint8_t type, uint32_t rightMost, const std::vector<std::vector<uint8_t>>& cells) {
+        const size_t hdr = (type == 0x02) ? 12 : 8;
+        size_t w = 4096;
+        std::vector<uint16_t> ptrs;
+        for (const auto& c : cells) {
+            w -= c.size();
+            std::memcpy(pg + w, c.data(), c.size());
+            ptrs.push_back(static_cast<uint16_t>(w));
+        }
+        pg[0] = type;
+        PutU16BE(pg + 3, static_cast<uint16_t>(ptrs.size()));
+        PutU16BE(pg + 5, static_cast<uint16_t>(w));
+        if (type == 0x02) PutU32BE(pg + 8, rightMost);
+        for (size_t i = 0; i < ptrs.size(); ++i) PutU16BE(pg + hdr + i * 2, ptrs[i]);
+    };
+
+    // page 2: interior index page, its one cell holds row k=2 between leaf 3 (k=1) and the right-most leaf 4 (k=3)
+    std::vector<uint8_t> r2 = rec(2, "two", "mid"), ic;
+    be32(ic, 3);
+    AppendSqliteVarint(ic, r2.size());
+    AppendBytes(ic, r2.data(), r2.size());
+    putIndexPage(db.data() + 4096, 0x02, 4, { ic });
+
+    std::vector<uint8_t> r1 = rec(1, "one", "first"), lc1;
+    AppendSqliteVarint(lc1, r1.size());
+    AppendBytes(lc1, r1.data(), r1.size());
+    putIndexPage(db.data() + 2 * 4096, 0x0A, 0, { lc1 });
+
+    // page 4: the long row keeps M bytes on the page (index pages: X = ((U-12)*64/255)-23), the rest on page 5
+    std::vector<uint8_t> r3 = rec(3, "three", longNote), lc3;
+    const uint32_t X = ((U - 12) * 64 / 255) - 23, M = ((U - 12) * 32 / 255) - 23;
+    const size_t P = r3.size();
+    const size_t K = M + (P - M) % (U - 4);
+    const size_t local = (K <= X) ? K : M;
+    AppendSqliteVarint(lc3, P);
+    AppendBytes(lc3, r3.data(), local);
+    be32(lc3, 5);
+    putIndexPage(db.data() + 3 * 4096, 0x0A, 0, { lc3 });
+    uint8_t* ov = db.data() + 4 * 4096;
+    PutU32BE(ov, 0);
+    std::memcpy(ov + 4, r3.data() + local, P - local);
+    return db;
+}
+
 static std::vector<uint8_t> BuildGeoPackageDb(
     std::string_view name0, double lat0, double lon0,
     std::string_view name1, double lat1, double lon1)
@@ -2635,6 +2705,24 @@ void RunFormatTestsDocs(TestCounter& tc) {
                   HashParsedDoc(gdA) != HashParsedDoc(gdB) &&
                   InspectFails(gBad),
             L"DocsOffice.GeoPackage.SqliteWkbGeometryPoints");
+        // WITHOUT ROWID: rows come from the index b-tree in key order (the interior cell's row between its children),
+        // columns go back to table order and the long row is read whole past the index-page overflow limit
+        std::string longNote;
+        for (int i = 0; i < 3000; ++i) longNote.push_back(static_cast<char>('a' + i % 26));
+        std::wstring wr = tmp.Write(L"without_rowid.sqlite", BuildSqliteWithoutRowidDb(longNote));
+        ParsedOfficeDocument wd;
+        const bool wOk = SpreadsheetDocViewer::InspectOfficeFile(wr, wd);
+        const SpreadsheetSheet* kv = nullptr;
+        for (const auto& sh : wd.sheets) if (sh.name == L"kv") kv = &sh;
+        auto rowIs = [&](size_t r, const std::wstring& a, const std::wstring& b, const std::wstring& c) {
+            return kv && kv->rows.size() > r && kv->rows[r].size() >= 3 && kv->rows[r][0] == a && kv->rows[r][1] == b && kv->rows[r][2] == c;
+        };
+        const std::wstring wLong(longNote.begin(), longNote.end());
+        tc.Record(wOk && kv && kv->rows.size() == 4 &&
+                  rowIs(0, L"val", L"k", L"note") && rowIs(1, L"one", L"1", L"first") &&
+                  rowIs(2, L"two", L"2", L"mid") && rowIs(3, L"three", L"3", wLong),
+            L"DocsOffice.Sqlite3.WithoutRowidIndexBTreeAndOverflow",
+            kv ? (L"rows=" + std::to_wstring(kv->rows.size())) : L"no kv sheet");
     }
 
     // ------------------------------------------------------------------------

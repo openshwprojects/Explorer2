@@ -255,14 +255,17 @@ inline bool AssembleCellPayload(
     uint64_t payloadLen,
     const uint8_t*& outPtr,
     size_t& outLen,
-    std::vector<uint8_t>& scratchBuf)
+    std::vector<uint8_t>& scratchBuf,
+    bool indexPage = false)
 {
     if (payloadLen == 0) {
         outPtr = page;
         outLen = 0;
         return true;
     }
-    const uint32_t X = (usableSize > 35) ? (usableSize - 35) : usableSize;
+    // the most a cell keeps on its own page: U-35 on table leaves, ((U-12)*64/255)-23 on index pages
+    const uint32_t X = indexPage ? (((usableSize - 12) * 64 / 255) - 23)
+                                 : ((usableSize > 35) ? (usableSize - 35) : usableSize);
     const uint32_t M = ((usableSize - 12) * 32 / 255) - 23;
     const size_t maxCap = 256 * 1024;
     const size_t wanted = static_cast<size_t>(std::min<uint64_t>(payloadLen, maxCap));
@@ -484,14 +487,81 @@ inline void WalkTableBTree(
     }
 }
 
-// Parses column names and detects INTEGER PRIMARY KEY rowid alias from CREATE TABLE DDL
+// A WITHOUT ROWID table is kept in an index b-tree (pages 0x02 / 0x0A): every cell holds a whole row, the cells
+// of interior pages too, which come between the rows of their left child and the next one
+inline void WalkIndexBTree(
+    SqlitePager& pager,
+    uint32_t pageNum,
+    uint32_t pageSize,
+    uint32_t usableSize,
+    uint32_t textEnc,
+    size_t maxRows,
+    std::set<uint32_t>& visitedPages,
+    std::vector<SqliteDecodedRow>& outRows)
+{
+    if (pageNum == 0 || outRows.size() >= maxRows || visitedPages.size() > 8192) return;
+    if (!visitedPages.insert(pageNum).second) return;
+
+    size_t pageEnd = 0;
+    const uint8_t* page = pager.Page(pageNum, pageEnd);
+    if (!page) return;
+    const size_t hdrOff = (pageNum == 1) ? 100 : 0;
+    if (hdrOff + 8 > pageEnd) return;
+    const uint8_t pageType = page[hdrOff];
+    if (pageType != 0x02 && pageType != 0x0A) return;
+    const bool interior = (pageType == 0x02);
+    if (interior && hdrOff + 12 > pageEnd) return;
+    const uint16_t numCells = RdBE16(page + hdrOff + 3);
+    const size_t ptrArr = hdrOff + (interior ? 12 : 8);
+
+    auto emitRow = [&](size_t cpos) {
+        uint64_t payloadBytes = 0;
+        if (!ReadVarint(page, pageEnd, cpos, payloadBytes)) return;
+        SqliteDecodedRow row;
+        row.rowid = static_cast<int64_t>(outRows.size() + 1);
+        const uint8_t* payloadPtr = nullptr;
+        size_t payloadActual = 0;
+        if (!AssembleCellPayload(pager, usableSize, page, cpos, pageEnd, payloadBytes,
+                                 payloadPtr, payloadActual, row.overflowBuf, true)) {
+            return;
+        }
+        if (DecodeRecordPayload(payloadPtr, payloadActual, textEnc, row.cols)) {
+            outRows.push_back(std::move(row));
+        }
+    };
+
+    for (uint16_t i = 0; i < numCells && outRows.size() < maxRows; ++i) {
+        if (ptrArr + static_cast<size_t>(i) * 2 + 2 > pageEnd) break;
+        const uint16_t cellRel = RdBE16(page + ptrArr + static_cast<size_t>(i) * 2);
+        const size_t cellOff = (cellRel == 0 && pageSize == 65536) ? 65536 : cellRel;
+        if (interior) {
+            if (cellOff + 4 > pageEnd) continue;
+            WalkIndexBTree(pager, RdBE32(page + cellOff), pageSize, usableSize, textEnc, maxRows, visitedPages, outRows);
+            if (outRows.size() < maxRows) emitRow(cellOff + 4);
+        } else {
+            if (cellOff >= pageEnd) continue;
+            emitRow(cellOff);
+        }
+    }
+    if (interior && outRows.size() < maxRows) {
+        WalkIndexBTree(pager, RdBE32(page + hdrOff + 8), pageSize, usableSize, textEnc, maxRows, visitedPages, outRows);
+    }
+}
+
+// Parses column names and detects INTEGER PRIMARY KEY rowid alias from CREATE TABLE DDL; also tells a WITHOUT ROWID
+// table and its primary key columns (in key order), which its records store first
 inline void ParseCreateTableColumns(
     const std::wstring& sql,
     std::vector<std::wstring>& outColNames,
-    int& outRowidAliasCol)
+    int& outRowidAliasCol,
+    bool* outWithoutRowid = nullptr,
+    std::vector<int>* outPkCols = nullptr)
 {
     outColNames.clear();
     outRowidAliasCol = -1;
+    if (outWithoutRowid) *outWithoutRowid = false;
+    if (outPkCols) outPkCols->clear();
+    std::vector<std::wstring> pkNames;
 
     // Find opening '(' of column list outside quotes
     size_t openP = std::wstring::npos;
@@ -523,6 +593,40 @@ inline void ParseCreateTableColumns(
         }
     }
     if (closeP <= openP + 1) return;
+
+    if (outWithoutRowid && closeP < sql.size()) {
+        const std::wstring tail = PathUtils::ToUpper(sql.substr(closeP + 1));
+        const size_t w = tail.find(L"WITHOUT");
+        if (w != std::wstring::npos) {
+            size_t r = w + 7;
+            while (r < tail.size() && tail[r] <= L' ') ++r;
+            if (tail.compare(r, 5, L"ROWID") == 0) *outWithoutRowid = true;
+        }
+    }
+    // names in "PRIMARY KEY (a, "b" COLLATE NOCASE DESC)"
+    auto readKeyList = [&](const std::wstring& item) {
+        const size_t lp = item.find(L'('), rp = item.rfind(L')');
+        if (lp == std::wstring::npos || rp == std::wstring::npos || rp <= lp) return;
+        const std::wstring list = item.substr(lp + 1, rp - lp - 1);
+        size_t st = 0;
+        for (size_t i = 0; i <= list.size(); ++i) {
+            if (i < list.size() && list[i] != L',') continue;
+            std::wstring part = PathUtils::Trim(list.substr(st, i - st));
+            st = i + 1;
+            if (part.empty()) continue;
+            std::wstring nm;
+            if (part[0] == L'"' || part[0] == L'`' || part[0] == L'[') {
+                const wchar_t endQ = (part[0] == L'[') ? L']' : part[0];
+                const size_t q = part.find(endQ, 1);
+                nm = part.substr(1, (q == std::wstring::npos ? part.size() : q) - 1);
+            } else {
+                size_t e = 0;
+                while (e < part.size() && part[e] > L' ' && part[e] != L'(') ++e;
+                nm = part.substr(0, e);
+            }
+            if (!nm.empty()) pkNames.push_back(nm);
+        }
+    };
 
     std::wstring body = sql.substr(openP + 1, closeP - openP - 1);
     std::vector<std::wstring> items;
@@ -580,6 +684,9 @@ inline void ParseCreateTableColumns(
             std::wstring kw = PathUtils::ToUpper(colName);
             if (kw == L"CONSTRAINT" || kw == L"PRIMARY" || kw == L"FOREIGN" ||
                 kw == L"UNIQUE" || kw == L"CHECK") {
+                const std::wstring itemUpper = PathUtils::ToUpper(s);
+                const size_t pk = itemUpper.find(L"PRIMARY");
+                if (pk != std::wstring::npos && itemUpper.find(L"KEY", pk) != std::wstring::npos) readKeyList(s.substr(pk));
                 continue;
             }
         }
@@ -597,6 +704,22 @@ inline void ParseCreateTableColumns(
             restUpper.find(L"PRIMARY KEY DESC") == std::wstring::npos)
         {
             outRowidAliasCol = colIdx;
+        }
+        const size_t pkPos = restUpper.find(L"PRIMARY");
+        if (pkPos != std::wstring::npos && restUpper.find(L"KEY", pkPos) != std::wstring::npos && pkNames.empty()) {
+            pkNames.push_back(colName);
+        }
+    }
+
+    if (outPkCols) {
+        for (const auto& nm : pkNames) {
+            const std::wstring want = PathUtils::ToLower(nm);
+            for (size_t c = 0; c < outColNames.size(); ++c) {
+                if (PathUtils::ToLower(outColNames[c]) != want) continue;
+                if (std::find(outPkCols->begin(), outPkCols->end(), static_cast<int>(c)) == outPkCols->end())
+                    outPkCols->push_back(static_cast<int>(c));
+                break;
+            }
         }
     }
 }
@@ -735,11 +858,32 @@ static bool ParseSqliteDatabase(const std::vector<uint8_t>& raw, ParsedOfficeDoc
         const auto& tbl = userTables[ti];
         std::vector<std::wstring> colNames;
         int rowidAliasCol = -1;
-        SqliteDetail::ParseCreateTableColumns(tbl.sql, colNames, rowidAliasCol);
+        bool withoutRowid = false;
+        std::vector<int> pkCols;
+        SqliteDetail::ParseCreateTableColumns(tbl.sql, colNames, rowidAliasCol, &withoutRowid, &pkCols);
 
         std::vector<SqliteDetail::SqliteDecodedRow> tRows;
         std::set<uint32_t> visited;
-        SqliteDetail::WalkTableBTree(pager, tbl.rootPage, pageSize, usableSize, textEnc, kMaxRowsPerTable, visited, tRows);
+        if (withoutRowid) {
+            rowidAliasCol = -1; // no rowid to stand in for an INTEGER PRIMARY KEY
+            SqliteDetail::WalkIndexBTree(pager, tbl.rootPage, pageSize, usableSize, textEnc, kMaxRowsPerTable, visited, tRows);
+            // the records hold the primary key columns first, then the others in table order
+            if (!pkCols.empty()) {
+                std::vector<int> recToTable(pkCols.begin(), pkCols.end());
+                for (int c = 0; c < static_cast<int>(colNames.size()); ++c)
+                    if (std::find(pkCols.begin(), pkCols.end(), c) == pkCols.end()) recToTable.push_back(c);
+                for (auto& r : tRows) {
+                    std::vector<SqliteDetail::SqliteDecodedCell> ordered(std::max(r.cols.size(), colNames.size()));
+                    for (size_t k = 0; k < r.cols.size(); ++k) {
+                        const size_t dst = (k < recToTable.size()) ? static_cast<size_t>(recToTable[k]) : k;
+                        ordered[dst] = std::move(r.cols[k]);
+                    }
+                    r.cols = std::move(ordered);
+                }
+            }
+        } else {
+            SqliteDetail::WalkTableBTree(pager, tbl.rootPage, pageSize, usableSize, textEnc, kMaxRowsPerTable, visited, tRows);
+        }
 
         size_t maxRowCols = colNames.size();
         for (const auto& r : tRows) {
