@@ -1076,15 +1076,75 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   L"Stage15.EDA.CadstarCPA_SampleMotorBoardParsed");
 
         const char* cpaSimple =
-            "(CADSTAR_PCB (HEADER (RESOLUTION MM 1)) "
-            "(LAYOUT (BOARD (CLOSEDLINE (PT 0 0) (PT 25 0) (PT 25 18))) "
-            "(COMP C1 R99 RES_1206 (PT 12 9))))\n";
+            "(CADSTARPCB (HEADER (FORMAT LAYOUT 2 21) (RESOLUTION (METRIC HUNDREDTH MICRON))) (LIBRARY) (PARTS) "
+            "(LAYOUT (BOARD BD0 LC0 (OUTLINE (PT 0 0) (PT 2500000 0) (PT 2500000 1800000) (PT 0 0))) "
+            "(COMP CMP0 \"R99\" PAR0 L0 (PT 1200000 900000))))\n";
         bool ok2 = EdaViewer::InspectEdaFile(writeEdaText(L"simple.cpa", cpaSimple), b2);
         tc.Record(ok2 && b2.valid && b2.components.size() == 1 && HashEdaBoard(b1) != HashEdaBoard(b2),
                   L"Stage15.EDA.CadstarCPA_DistinctBoardHash");
 
+        // The archive as CADSTAR writes it: 0.01 um units, pads from the LIBRARY footprint through their PADCODE, a
+        // mirrored part mirrored first and turned after that, tracks in NET / CONN / ROUTE with a width per vertex and
+        // arcs by centre and end, vias by VIACODE, net names from the net's PINs; no pads are made up for a part
+        // whose footprint is not in the file; a library archive shows its footprints
+        {
+            auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.005f && std::fabs(ay - by) < 0.005f; };
+            auto padAt = [&](const ParsedEdaBoard& b, float x, float y) -> const EdaPadPrim* {
+                for (const auto& pd : b.pads) if (at(pd.x, pd.y, x, y)) return &pd;
+                return nullptr;
+            };
+            const EdaPadPrim* u1p1 = padAt(b1, 121.375f, 117.905f);  // SO8 pad 1, 0.075 off towards its longer end
+            const EdaPadPrim* u1p5 = padAt(b1, 126.625f, 114.095f);  // pad 5 turned by 180 degrees
+            const EdaPadPrim* q1p1 = padAt(b1, 113.1f, 109.05f);     // SOT23 turned by 90 degrees
+            const EdaPadPrim* r2p1 = padAt(b1, 136.0f, 117.0f);      // mirrored, then turned by 90 degrees
+            const bool padsOk = b1.pads.size() == 15 && u1p1 && std::fabs(u1p1->w - 1.55f) < 0.001f && std::fabs(u1p1->h - 0.6f) < 0.001f &&
+                                u1p1->shape == 1 && u1p1->netName == L"VMOT_24V" && u1p1->layer == EdaLayerId::TopCopper &&
+                                u1p5 && u1p5->pinName == L"5" && q1p1 && q1p1->pinName == L"1" &&
+                                r2p1 && r2p1->pinName == L"1" && r2p1->layer == EdaLayerId::BottomCopper;
+            int arcSegs = 0, edge = 0, paste = 0;
+            bool arcOk = true, lastLeg = false, bottomLeg = false;
+            for (const auto& t : b1.traces) {
+                if (t.layer == EdaLayerId::EdgeCuts) ++edge;
+                if (t.x1 > 120.9f && t.x1 < 121.6f && t.y1 < 113.6f && t.layer == EdaLayerId::TopSilk) ++paste; // paste layer
+                if (t.layer == EdaLayerId::TopCopper && std::fabs(t.width - 0.8f) < 0.001f && t.x1 < 121.001f) {
+                    ++arcSegs;
+                    // quarter circle, radius 2 mm around (121, 119.905), clockwise from below to the left
+                    for (int k = 0; k < 2; ++k) {
+                        const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                        if (std::fabs(std::hypot(px - 121.0f, py - 119.905f) - 2.0f) > 0.005f || px > 121.005f || py > 119.91f) arcOk = false;
+                    }
+                }
+                if (t.layer == EdaLayerId::TopCopper && std::fabs(t.width - 0.6f) < 0.001f && at(t.x2, t.y2, 119.0f, 122.0f)) lastLeg = true;
+                if (t.layer == EdaLayerId::BottomCopper && std::fabs(t.width - 0.8f) < 0.001f && at(t.x1, t.y1, 119.0f, 122.0f) && at(t.x2, t.y2, 123.0f, 125.0f)) bottomLeg = true;
+            }
+            const bool routeOk = arcSegs == 9 && arcOk && lastLeg && bottomLeg;
+            const bool viaOk = b1.vias.size() == 2 && at(b1.vias[0].x, b1.vias[0].y, 119.0f, 122.0f) &&
+                               std::fabs(b1.vias[0].diameter - 1.016f) < 0.001f && std::fabs(b1.vias[0].drill - 0.508f) < 0.001f;
+            bool namesOk = b1.components.size() == 4 && b1.components[0].refDes == L"U1" && b1.components[0].value == L"DRV8833" &&
+                           b1.components[0].footprint == L"SO8" && b1.components[3].bottomSide && b1.components[3].footprint == L"R0805 (Reflow)";
+            const bool boardOk = edge == 4 + 36 && paste == 0 && std::fabs(b1.minX - 100.0f) < 3.0f && std::fabs(b1.maxX - 148.0f) < 3.0f;
+            const bool noMadeUpPads = b2.pads.empty() && b2.components.size() == 1 && b2.components[0].refDes == L"R99";
+
+            const char* cpaLib =
+                "(CADSTARPCB (HEADER (FORMAT LIBRARY 2 21) (RESOLUTION (METRIC HUNDREDTH MICRON))) "
+                "(ASSIGNMENTS (LAYERDEFS (LAYER LAY6 \"Top Elec\" (ELEC 1)) (LAYER LAY7 \"Bottom Elec\" (ELEC 2))) "
+                "(CODEDEFS (PADCODE PC0 \"Finger\" (FINGER 30000 35000 35000)))) "
+                "(LIBRARY (SYMDEF L0 \"TWO_PADS\" \"\" (PT 5000000 5000000) (PAD 1 (PT 4900000 5000000) PC0 TOP) (PAD 2 (PT 5100000 5000000) PC0 TOP (ORIENT 90000)))))\n";
+            ParsedEdaBoard b3;
+            const bool ok3 = EdaViewer::InspectEdaFile(writeEdaText(L"lib.cpa", cpaLib), b3);
+            const bool libOk = ok3 && b3.pads.size() == 2 && b3.pads[0].shape == 3 && std::fabs(b3.pads[0].w - 1.0f) < 0.001f &&
+                               std::fabs(b3.pads[1].x - b3.pads[0].x - 2.0f) < 0.001f && std::fabs(b3.pads[1].rotDeg - 90.0f) < 0.01f &&
+                               b3.formatTitle.find(L"1 footprints") != std::wstring::npos;
+            tc.Record(padsOk && routeOk && viaOk && namesOk && boardOk && noMadeUpPads && libOk,
+                      L"Stage15.EDA.CadstarCPA_RealArchiveUnitsFootprintsRoutesAndLibrary",
+                      L"pads=" + std::to_wstring(padsOk) + L"(" + std::to_wstring(b1.pads.size()) + L") route=" + std::to_wstring(routeOk) +
+                      L"(" + std::to_wstring(arcSegs) + std::to_wstring(arcOk) + std::to_wstring(lastLeg) + std::to_wstring(bottomLeg) + L") via=" + std::to_wstring(viaOk) +
+                      L" names=" + std::to_wstring(namesOk) + L" board=" + std::to_wstring(boardOk) + L"(" + std::to_wstring(edge) + L"," + std::to_wstring(paste) + L")" +
+                      L" none=" + std::to_wstring(noMadeUpPads) + L" lib=" + std::to_wstring(libOk));
+        }
+
         assertEdaRejected(L"Stage15.EDA.CadstarCPA_RejectUnclosedSExpr",
-                          writeEdaText(L"unclosed.cpa", "(CADSTAR_PCB (LAYOUT (BOARD (PT 0 0) (PT 10 0))"));
+                          writeEdaText(L"unclosed.cpa", "(CADSTARPCB (LAYOUT (BOARD BD0 LC0 (OUTLINE (PT 0 0) (PT 10 0))"));
         assertEdaRejected(L"Stage15.EDA.CadstarCPA_RejectNonCadstarSExpr",
                           writeEdaText(L"other.cpa", "(foo (bar 1 2 3))"));
     }
