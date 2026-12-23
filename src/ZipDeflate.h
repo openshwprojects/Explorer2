@@ -23,7 +23,7 @@ struct ArchiveItemMeta {
     uint64_t compressedSize = 0;
     uint64_t localHeaderOffset = 0;
     uint32_t crc32 = 0;
-    uint16_t compressionMethod = 0; // 0=Store, 8=Deflate, 9=Deflate64, 12=BZip2, 14=LZMA, 93=Zstd, 95=XZ
+    uint16_t compressionMethod = 0; // 0=Store, 8=Deflate, 9=Deflate64, 12=BZip2, 14=LZMA, 93=Zstd, 95=XZ, 98=PPMd
     uint16_t generalFlags = 0;
     uint16_t dosTime = 0;
     uint16_t dosDate = 0;

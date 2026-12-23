@@ -75,7 +75,8 @@ Domain-organized sample files live in semantic subdirectories matching `src/form
 
 `archives/arj32_made_by_arj.arj` was packed with the ARJ32 3.10 program from text written for the
 test, so it shows what a genuine ARJ header looks like. `archives/deflate64_made_by_7zip.zip` and
-`.7z` were packed with 7-Zip, as nothing in Python writes Deflate64.
+`.7z` and `archives/ppmd_made_by_7zip.zip` and `.7z` were packed with 7-Zip, as nothing in Python
+writes Deflate64 or PPMd.
 
 ## Adding a sample
 

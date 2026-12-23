@@ -3,6 +3,7 @@
 #include "ByteIO.h"
 #include "StreamCodecs.h"
 #include "PkwareDcl.h"
+#include "Ppmd.h"
 #include "formats/common/ArchiveFormatCommon.h"
 #include <algorithm>
 #include <cstring>
@@ -376,6 +377,9 @@ bool DecompressZipPayloadBuffer(
     }
     if (method == 95u) { // XZ
         return StreamCodecs::DecompressXzStream(payload, compSz, outBytes, maxOutputBytes);
+    }
+    if (method == 98u) { // PPMd, variant I revision 1
+        return Ppmd::UnpackZip(payload, compSz, expectedUncompSz, outBytes);
     }
     return false;
 }

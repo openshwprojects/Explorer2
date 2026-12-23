@@ -1689,6 +1689,29 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                       (std::wstring(L"Stage15.Archives.Deflate64.") + (name + 23)).c_str());
         }
 
+        // PPMd as 7-Zip writes it, with so little memory that the model fills up: the 7z file and restart.txt start over
+        // then, cutoff.txt drops the oldest parts of the model
+        auto pick = [&](uint32_t n) {
+            seed = (seed * 1103515245u + 12345u) & 0x7FFFFFFFu;
+            return (seed >> 16) % n;
+        };
+        seed = 1u;
+        std::vector<std::string> words(48);
+        for (std::string& word : words) {
+            for (uint32_t left = 3u + pick(6u); left; --left) word.push_back(static_cast<char>('a' + pick(26u)));
+        }
+        std::string ppmdText;
+        while (ppmdText.size() < 50000u) {
+            ppmdText += words[pick(48u)];
+            ppmdText.push_back(pick(9u) == 0u ? '\n' : ' ');
+        }
+        for (const auto& [archive, name] : { std::pair{ L"ppmd_made_by_7zip.7z", L"words.txt" }, std::pair{ L"ppmd_made_by_7zip.zip", L"restart.txt" },
+                                             std::pair{ L"ppmd_made_by_7zip.zip", L"cutoff.txt" } }) {
+            std::vector<uint8_t> got;
+            tc.Record(ArchiveReaders::ExtractSingleEntryToMemory(JoinFsPath(sampleArcDir, archive), name, got) && BytesEqualStr(got, ppmdText),
+                      (std::wstring(L"Stage15.Archives.Ppmd.") + name).c_str(), L"got " + std::to_wstring(got.size()) + L" bytes");
+        }
+
         // A 7z header that announces dates and attributes (properties 14h and 15h: "all defined", then "elsewhere")
         // but does not hold them, once with the right checksums
         std::vector<uint8_t> hollow;

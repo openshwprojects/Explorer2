@@ -1,6 +1,7 @@
 #pragma once
-// SevenZipArchive.h — In-process 7-Zip ('7z\xBC\xAF\x27\x1C') StreamsInfo, kEncodedHeader, kHeader & solid folder extractor (LZMA1, LZMA2, BCJ, BCJ2, Delta, Deflate, BZip2).
+// SevenZipArchive.h — In-process 7-Zip ('7z\xBC\xAF\x27\x1C') StreamsInfo, kEncodedHeader, kHeader & solid folder extractor (LZMA1, LZMA2, PPMd, BCJ, BCJ2, Delta, Deflate, BZip2).
 #include "../common/ArchiveFormatCommon.h"
+#include "../../Ppmd.h"
 
 namespace Explorer2::Formats {
 
@@ -679,6 +680,9 @@ inline bool Decode7zFolder(
             } else if (cd.methodId == 0x040202ULL) {
                 // BZip2
                 ok = StreamCodecs::DecompressBzip2Stream(inPtr, inLen, dst, maxOut);
+            } else if (cd.methodId == 0x030401ULL) {
+                // PPMd, variant H
+                ok = Ppmd::Unpack7z(cd.props.data(), cd.props.size(), inPtr, inLen, wantOut, dst);
             } else {
                 return false;
             }
