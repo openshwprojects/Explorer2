@@ -1,75 +1,57 @@
 #pragma once
 // MicrowindMaskMsk.h — Microwind CMOS IC Physical Mask Layout (.msk) Reader
-// Parses Microwind ASCII VLSI mask layouts:
-//   - `VERSION`, `LAMBDA <um>`, `VIEW <x> <y> <w> <h>`, `BB <xmin> <ymin> <xmax> <ymax>`, `TITLE`
-//   - `C <layer> <x> <y> <w> <h>` (CIF-style lambda mask boxes across `NTUB`/`NWELL`, `DN`/`NDIF`,
-//     `DP`/`PDIF`, `POLY`/`PO`, `POLY2`, `CO`/`CONT`, `ME1`..`ME6`, `VIA`..`VIA5`, `PAD`)
-//   - `P <layer> <x0> <y0> <x1> <y1> ...` (polygons)
-//   - `T <layer> <x> <y> <signal>` / `S <x> <y> <layer> <signal>` (node/port text labels)
-// Automatically detects MOSFET channel intersections (`POLY` crossing `DN`/`DP` diffusion) and maps
-// contacts/vias to `EdaViaPrim` and I/O labels to `EdaPadPrim`!
+// A Microwind file is plain text, one statement per line, coordinates in lambda with y upwards:
+//   VERSION <date>          FIG #<path of the file it was saved to>          BB(xmin,ymin,xmax,ymax)          SIMU #5.00
+//   REC(x,y,width,height,LAYER)      a mask box from its lower left corner; NW N-well, DP / DN P+ / N+ diffusion, PO / P2
+//                                    polysilicon, CO contact, ME metal 1, VI via, M2..M8 metals, V2..V7 vias between them
+//   TITLE x y  #name                 a label, followed by a "$.." line with the simulation property of its node:
+//                                    $1 supply, $0 ground, $c clock with its times, $v shown node, $- plain
+// MOS transistors are found where polysilicon crosses diffusion.
 // NOTE: Included inside `namespace Explorer2`. Do NOT add `#include` directives here.
 
 namespace Formats {
 
 namespace DetailMicrowindMsk {
 
-enum class MskLayerKind : uint8_t {
-    Well = 0,
-    NDiff,
-    PDiff,
-    Poly,
-    Contact,
-    Metal1,
-    Metal2,
-    MetalUpper,
-    Via,
-    Pad,
-    Other
-};
+enum class MskLayerKind : uint8_t { Well = 0, NDiff, PDiff, Poly, Contact, Metal1, Metal2, MetalUpper, Via, Other };
 
-inline bool ClassifyMicrowindLayer(std::string_view raw, MskLayerKind& outKind, EdaLayerId& outEda) {
-    const std::string up = ReaderText::ToUpperAscii(raw);
-    if (up == "NTUB" || up == "NWELL" || up == "NW" || up == "PTUB" || up == "PWELL") {
-        outKind = MskLayerKind::Well; outEda = EdaLayerId::BottomSilk; return true;
-    }
-    if (up == "DN" || up == "NDIF" || up == "NDIFF" || up == "ACTN") {
-        outKind = MskLayerKind::NDiff; outEda = EdaLayerId::InnerCopper; return true;
-    }
-    if (up == "DP" || up == "PDIF" || up == "PDIFF" || up == "ACTP") {
-        outKind = MskLayerKind::PDiff; outEda = EdaLayerId::SchSymbol; return true;
-    }
-    if (up == "POLY" || up == "PO" || up == "POLY1" || up == "POLY2" || up == "POLYG") {
-        outKind = MskLayerKind::Poly; outEda = EdaLayerId::BottomCopper; return true;
-    }
-    if (up == "CO" || up == "CONT" || up == "CONTACT") {
-        outKind = MskLayerKind::Contact; outEda = EdaLayerId::PadsThrough; return true;
-    }
-    if (up == "ME1" || up == "MET1" || up == "M1" || up == "METAL1") {
-        outKind = MskLayerKind::Metal1; outEda = EdaLayerId::TopCopper; return true;
-    }
-    if (up == "ME2" || up == "MET2" || up == "M2" || up == "METAL2") {
-        outKind = MskLayerKind::Metal2; outEda = EdaLayerId::SchWire; return true;
-    }
-    if (up == "ME3" || up == "ME4" || up == "ME5" || up == "ME6" ||
-        up == "MET3" || up == "MET4" || up == "MET5" || up == "MET6" ||
-        up == "M3" || up == "M4" || up == "M5" || up == "M6") {
-        outKind = MskLayerKind::MetalUpper; outEda = EdaLayerId::InnerCopper; return true;
-    }
-    if (up == "VIA" || up == "VIA1" || up == "VIA2" || up == "VIA3" || up == "VIA4" || up == "VIA5") {
-        outKind = MskLayerKind::Via; outEda = EdaLayerId::PadsThrough; return true;
-    }
-    if (up == "PAD" || up == "PASS" || up == "OVG") {
-        outKind = MskLayerKind::Pad; outEda = EdaLayerId::TopSilk; return true;
-    }
-    return false;
+inline MskLayerKind ClassifyMicrowindLayer(const std::string& up, EdaLayerId& outEda) {
+    if (up == "NW" || up == "PW") { outEda = EdaLayerId::BottomSilk; return MskLayerKind::Well; }
+    if (up == "DN") { outEda = EdaLayerId::InnerCopper; return MskLayerKind::NDiff; }
+    if (up == "DP") { outEda = EdaLayerId::SchSymbol; return MskLayerKind::PDiff; }
+    if (up == "PO" || up == "P2") { outEda = EdaLayerId::BottomCopper; return MskLayerKind::Poly; }
+    if (up == "CO") { outEda = EdaLayerId::PadsThrough; return MskLayerKind::Contact; }
+    if (up == "ME" || up == "M1") { outEda = EdaLayerId::TopCopper; return MskLayerKind::Metal1; }
+    if (up == "M2") { outEda = EdaLayerId::SchWire; return MskLayerKind::Metal2; }
+    if (up.size() == 2 && up[0] == 'M' && up[1] >= '3' && up[1] <= '9') { outEda = EdaLayerId::InnerCopper; return MskLayerKind::MetalUpper; }
+    if (up == "VI" || (up.size() == 2 && up[0] == 'V' && up[1] >= '1' && up[1] <= '9')) { outEda = EdaLayerId::PadsThrough; return MskLayerKind::Via; }
+    outEda = EdaLayerId::TopSilk; // passivation, options and layers of newer versions: their outline
+    return MskLayerKind::Other;
 }
 
 struct MskBox {
     MskLayerKind kind = MskLayerKind::Other;
-    EdaLayerId edaLayer = EdaLayerId::TopCopper;
+    EdaLayerId edaLayer = EdaLayerId::TopSilk;
     float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
 };
+
+// The numbers and the trailing layer code of "(a,b,c,d,CODE)"; how many numbers there were
+inline int ReadArgs(std::string_view s, float (&v)[4], std::string& code) {
+    const size_t open = s.find('('), close = s.find(')');
+    if (open == std::string_view::npos || close == std::string_view::npos || close < open) return -1;
+    std::string_view in = s.substr(open + 1, close - open - 1);
+    int n = 0;
+    while (!in.empty()) {
+        const size_t c = in.find(',');
+        const std::string_view one = ReaderText::TrimSv(in.substr(0, c));
+        float f = 0.0f;
+        if (n < 4 && ReaderText::ParseFloatSv(one, f) && std::isfinite(f)) v[n++] = f;
+        else if (n == 4 && code.empty()) code = ReaderText::ToUpperAscii(one);
+        else return -1;
+        in = c == std::string_view::npos ? std::string_view() : in.substr(c + 1);
+    }
+    return n;
+}
 
 } // namespace DetailMicrowindMsk
 
@@ -84,227 +66,154 @@ inline bool ParseMicrowindMaskMsk(
     if (!FormatPrologue::PrepareUtf8TextNoNul(data, size, sv, 16u, (32u << 20))) return false;
 
     constexpr float kLambdaToMm = 0.4f; // 1 lambda -> 0.4 mm visual scale on IC layout canvas
-    double lambdaUm = 0.06;
-    bool sawMskHeader = false;
-    bool hasBb = false;
-    float bbX0 = 0, bbY0 = 0, bbX1 = 0, bbY1 = 0;
-    std::string designTitle;
-
-    std::vector<MskBox> boxes;
-    std::vector<MskBox> polyBoxes, nDiffBoxes, pDiffBoxes;
-    std::set<std::string> signalNames;
-
     outBoard = ParsedEdaBoard{};
     outBoard.kind = EdaDocKind::KiCadPcb;
 
+    std::vector<MskBox> boxes;
+    std::set<std::string> signalNames;
+    std::string designName;
+    bool sawHeader = false, haveBb = false;
+    float bb[4] = {};
+
     size_t pos = 0u;
     std::string_view rawLine;
+    struct Label { float x, y; std::string name; char prop; };
+    std::vector<Label> labels;
     while (ReaderText::NextLineSv(sv, pos, rawLine)) {
-        std::string_view line = ReaderText::TrimSv(rawLine);
-        if (line.empty() || line.front() == '*' || line.front() == '#' ||
-            (line.size() >= 2u && line[0] == '/' && line[1] == '/')) {
+        const std::string_view line = ReaderText::TrimSv(rawLine);
+        if (line.empty()) continue;
+        if (line.front() == '$') { // the property of the node named by the TITLE before it
+            if (!labels.empty() && line.size() >= 2) labels.back().prop = line[1];
             continue;
         }
-
+        if (ReaderText::StartsWithCI(line, "REC(")) {
+            float v[4] = {};
+            std::string code;
+            if (ReadArgs(line, v, code) != 4 || code.empty()) return false;
+            MskBox b;
+            b.kind = ClassifyMicrowindLayer(code, b.edaLayer);
+            b.x0 = std::min(v[0], v[0] + v[2]) * kLambdaToMm;
+            b.x1 = std::max(v[0], v[0] + v[2]) * kLambdaToMm;
+            b.y0 = std::min(v[1], v[1] + v[3]) * kLambdaToMm;
+            b.y1 = std::max(v[1], v[1] + v[3]) * kLambdaToMm;
+            if (b.x1 > b.x0 && b.y1 > b.y0 && boxes.size() < 65536u) boxes.push_back(b);
+            continue;
+        }
+        if (ReaderText::StartsWithCI(line, "BB(")) {
+            std::string code;
+            haveBb = ReadArgs(line, bb, code) == 4;
+            sawHeader = true;
+            continue;
+        }
         std::string_view rem = line, cmd;
-        if (!ReaderText::NextTokenSv(rem, cmd)) continue;
-        const std::string upCmd = ReaderText::ToUpperAscii(cmd);
-
-        if (upCmd == "VERSION" || upCmd == "FOUNDRY" || upCmd == "RULE" || upCmd == "GRID" ||
-            upCmd == "STEP" || upCmd == "SIMU" || upCmd == "END") {
-            sawMskHeader = true;
-            continue;
-        }
-        if (upCmd == "TITLE" || upCmd == "NAME") {
-            sawMskHeader = true;
-            designTitle = std::string(ReaderText::TrimSv(rem));
-            continue;
-        }
-        if (upCmd == "LAMBDA") {
-            sawMskHeader = true;
-            std::string_view vTok;
-            double lv = 0.0;
-            if (ReaderText::NextTokenSv(rem, vTok) && ReaderText::ParseDoubleSv(vTok, lv) && lv > 0.0) {
-                lambdaUm = lv;
-            }
-            continue;
-        }
-        if (upCmd == "VIEW" || upCmd == "BB") {
-            sawMskHeader = true;
-            std::string_view t0, t1, t2, t3;
-            float a = 0, b = 0, c = 0, d = 0;
-            if (ReaderText::NextTokenSv(rem, t0) && ReaderText::NextTokenSv(rem, t1) &&
-                ReaderText::NextTokenSv(rem, t2) && ReaderText::NextTokenSv(rem, t3) &&
-                ReaderText::ParseFloatSv(t0, a) && ReaderText::ParseFloatSv(t1, b) &&
-                ReaderText::ParseFloatSv(t2, c) && ReaderText::ParseFloatSv(t3, d))
-            {
-                if (upCmd == "BB") {
-                    hasBb = true;
-                    bbX0 = std::min(a, c) * kLambdaToMm;
-                    bbX1 = std::max(a, c) * kLambdaToMm;
-                    bbY0 = std::min(b, d) * kLambdaToMm;
-                    bbY1 = std::max(b, d) * kLambdaToMm;
-                }
-            }
-            continue;
-        }
-        if (upCmd == "C" || upCmd == "B" || upCmd == "BOX") {
-            // `C <layer> <x> <y> <w> <h>` (lower-left corner `(x,y)` + width `w` + height `h` in lambda!)
-            std::string_view lyrTok, tx, ty, tw, th;
-            float x = 0, y = 0, w = 0, h = 0;
-            if (!ReaderText::NextTokenSv(rem, lyrTok) ||
-                !ReaderText::NextTokenSv(rem, tx) || !ReaderText::NextTokenSv(rem, ty) ||
-                !ReaderText::NextTokenSv(rem, tw) || !ReaderText::NextTokenSv(rem, th) ||
-                !ReaderText::ParseFloatSv(tx, x) || !ReaderText::ParseFloatSv(ty, y) ||
-                !ReaderText::ParseFloatSv(tw, w) || !ReaderText::ParseFloatSv(th, h)) {
-                return false;
-            }
-            MskLayerKind kind = MskLayerKind::Other;
-            EdaLayerId edaLyr = EdaLayerId::TopCopper;
-            if (!ClassifyMicrowindLayer(lyrTok, kind, edaLyr)) return false;
-
-            const float x0 = std::min(x, x + w) * kLambdaToMm;
-            const float x1 = std::max(x, x + w) * kLambdaToMm;
-            const float y0 = std::min(y, y + h) * kLambdaToMm;
-            const float y1 = std::max(y, y + h) * kLambdaToMm;
-            if (x1 - x0 < 0.01f || y1 - y0 < 0.01f) continue;
-
-            MskBox mb{ kind, edaLyr, x0, y0, x1, y1 };
-            if (kind == MskLayerKind::Poly)  polyBoxes.push_back(mb);
-            if (kind == MskLayerKind::NDiff) nDiffBoxes.push_back(mb);
-            if (kind == MskLayerKind::PDiff) pDiffBoxes.push_back(mb);
-            if (boxes.size() < 65536u) boxes.push_back(mb);
-            continue;
-        }
-        if (upCmd == "P" || upCmd == "POLY") {
-            // `P <layer> <x0> <y0> <x1> <y1> ...`
-            std::string_view lyrTok;
-            if (!ReaderText::NextTokenSv(rem, lyrTok)) return false;
-            MskLayerKind kind = MskLayerKind::Other;
-            EdaLayerId edaLyr = EdaLayerId::TopCopper;
-            if (!ClassifyMicrowindLayer(lyrTok, kind, edaLyr)) return false;
-
-            std::vector<std::pair<float, float>> pts;
+        ReaderText::NextTokenSv(rem, cmd);
+        if (ReaderText::AsciiEqCI(cmd, "TITLE")) {
             std::string_view tx, ty;
-            while (ReaderText::NextTokenSv(rem, tx) && ReaderText::NextTokenSv(rem, ty)) {
-                float px = 0, py = 0;
-                if (!ReaderText::ParseFloatSv(tx, px) || !ReaderText::ParseFloatSv(ty, py)) return false;
-                pts.push_back({ px * kLambdaToMm, py * kLambdaToMm });
+            float x = 0.0f, y = 0.0f;
+            if (ReaderText::NextTokenSv(rem, tx) && ReaderText::NextTokenSv(rem, ty) && ReaderText::ParseFloatSv(tx, x) && ReaderText::ParseFloatSv(ty, y)) {
+                std::string_view name = ReaderText::TrimSv(rem);
+                if (!name.empty() && name.front() == '#') name.remove_prefix(1);
+                if (!name.empty() && labels.size() < 20000u) labels.push_back({ x * kLambdaToMm, y * kLambdaToMm, std::string(name), '-' });
             }
-            if (pts.size() >= 3u) {
-                for (size_t k = 0; k < pts.size(); ++k) {
-                    const auto& a = pts[k];
-                    const auto& bPt = pts[(k + 1u) % pts.size()];
-                    outBoard.traces.push_back({ a.first, a.second, bPt.first, bPt.second, 0.22f, edaLyr, static_cast<int>(kind) + 1 });
-                }
-                DetailBoardFabEda::HatchPolygonHorizontal(pts, edaLyr, static_cast<int>(kind) + 1, outBoard);
-            }
-            continue;
+        } else if (ReaderText::AsciiEqCI(cmd, "VERSION") || ReaderText::AsciiEqCI(cmd, "SIMU")) {
+            sawHeader = true;
+        } else if (ReaderText::AsciiEqCI(cmd, "FIG")) {
+            sawHeader = true;
+            std::string_view path = ReaderText::TrimSv(rem);
+            const size_t sl = path.find_last_of("\\/#");
+            if (sl != std::string_view::npos) path = path.substr(sl + 1);
+            const size_t dot = path.find_last_of('.');
+            designName = std::string(path.substr(0, dot));
+        } else if (!sawHeader && boxes.empty()) {
+            return false; // some other .msk text
         }
-        if (upCmd == "T" || upCmd == "TEXT" || upCmd == "S" || upCmd == "V" || upCmd == "CLK" || upCmd == "PULSE") {
-            // `T <layer> <x> <y> <signal>` OR `S <x> <y> <layer> <signal>` stimulus/label
-            std::string_view t0, t1, t2;
-            if (ReaderText::NextTokenSv(rem, t0) && ReaderText::NextTokenSv(rem, t1) && ReaderText::NextTokenSv(rem, t2)) {
-                float lx = 0, ly = 0;
-                std::string_view sigRest = ReaderText::TrimSv(rem);
-                bool parsedXY = false;
-                if (ReaderText::ParseFloatSv(t1, lx) && ReaderText::ParseFloatSv(t2, ly)) {
-                    parsedXY = true;
-                } else if (ReaderText::ParseFloatSv(t0, lx) && ReaderText::ParseFloatSv(t1, ly)) {
-                    parsedXY = true;
-                }
-                if (parsedXY && !sigRest.empty()) {
-                    std::string_view sigTok;
-                    ReaderText::NextTokenSv(sigRest, sigTok);
-                    if (!sigTok.empty()) {
-                        std::string sig(sigTok);
-                        signalNames.insert(sig);
-                        const float wx = lx * kLambdaToMm;
-                        const float wy = ly * kLambdaToMm;
-                        outBoard.pads.push_back({
-                            wx, wy, 0.90f, 0.90f, 0.0f, 0.0f, 1u, EdaLayerId::TopCopper,
-                            PathUtils::Utf8ToWide(sig), PathUtils::Utf8ToWide(sig)
-                        });
-                        outBoard.labels.push_back({ wx + 0.5f, wy + 0.4f, 0.85f, EdaLayerId::SchLabel, PathUtils::Utf8ToWide(sig) });
-                    }
-                }
-            }
-            continue;
-        }
-
-        // Reject arbitrary non-Microwind text files (e.g. binary/shader/image `.msk` files)
-        if (!sawMskHeader && boxes.empty()) return false;
     }
+    if (boxes.empty() || !sawHeader) return false;
 
-    if (boxes.empty() && outBoard.traces.empty()) return false;
-    if (!sawMskHeader && boxes.size() < 2u) return false;
-
-    if (hasBb && bbX1 > bbX0 && bbY1 > bbY0) {
-        DrawEdaBoxRect(outBoard, bbX0, bbY0, bbX1, bbY1, 0.28f, EdaLayerId::EdgeCuts, 0);
+    for (const auto& l : labels) {
+        const std::wstring name = PathUtils::Utf8ToWide(l.name);
+        outBoard.labels.push_back({ l.x + 0.5f, l.y + 0.4f, 0.85f, EdaLayerId::SchLabel, name });
+        // a node with a property, or a one-word name; anything else is a remark on the drawing
+        if (l.prop == '-' && l.name.find(' ') != std::string::npos) continue;
+        signalNames.insert(l.name);
+        outBoard.pads.push_back({ l.x, l.y, 0.90f, 0.90f, 0.0f, 0.0f, 1u, EdaLayerId::TopCopper, name, name });
+    }
+    if (haveBb && bb[2] > bb[0] && bb[3] > bb[1]) {
+        DrawEdaBoxRect(outBoard, bb[0] * kLambdaToMm, bb[1] * kLambdaToMm, bb[2] * kLambdaToMm, bb[3] * kLambdaToMm, 0.28f, EdaLayerId::EdgeCuts, 0);
     }
 
     // Emit physical mask rectangles, contacts, and vias
     for (const auto& b : boxes) {
-        const float cx = (b.x0 + b.x1) * 0.5f;
-        const float cy = (b.y0 + b.y1) * 0.5f;
-        const float bw = b.x1 - b.x0;
-        const float bh = b.y1 - b.y0;
-
+        const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (b.kind == MskLayerKind::Contact || b.kind == MskLayerKind::Via) {
-            const float dia = std::max(0.45f, std::min(bw, bh));
+            const float dia = std::max(0.45f, std::min(b.x1 - b.x0, b.y1 - b.y0));
             outBoard.vias.push_back({ cx, cy, dia, dia * 0.5f, static_cast<int>(b.kind) + 1 });
             DrawEdaBoxRect(outBoard, b.x0, b.y0, b.x1, b.y1, 0.16f, EdaLayerId::TopSilk, 0);
-        } else if (b.kind == MskLayerKind::Well) {
+        } else if (b.kind == MskLayerKind::Well || b.kind == MskLayerKind::Other) {
             DrawEdaBoxRect(outBoard, b.x0, b.y0, b.x1, b.y1, 0.18f, b.edaLayer, 0);
         } else {
             DrawEdaBoxRect(outBoard, b.x0, b.y0, b.x1, b.y1, 0.22f, b.edaLayer, static_cast<int>(b.kind) + 1);
-            std::vector<std::pair<float, float>> rectPts = {
-                { b.x0, b.y0 }, { b.x1, b.y0 }, { b.x1, b.y1 }, { b.x0, b.y1 }
-            };
+            const std::vector<std::pair<float, float>> rectPts = { { b.x0, b.y0 }, { b.x1, b.y0 }, { b.x1, b.y1 }, { b.x0, b.y1 } };
             DetailBoardFabEda::HatchPolygonHorizontal(rectPts, b.edaLayer, static_cast<int>(b.kind) + 1, outBoard);
         }
     }
 
-    // Geometric LVS extraction: detect NMOS (`POLY` ∩ `DN`) and PMOS (`POLY` ∩ `DP`) active channel regions!
-    size_t nmosCount = 0u, pmosCount = 0u;
-    auto detectMosIntersections = [&](const std::vector<MskBox>& diffVec, bool isPmos) {
-        for (const auto& po : polyBoxes) {
-            for (const auto& df : diffVec) {
-                const float ix0 = std::max(po.x0, df.x0);
-                const float ix1 = std::min(po.x1, df.x1);
-                const float iy0 = std::max(po.y0, df.y0);
-                const float iy1 = std::min(po.y1, df.y1);
-                if (ix1 > ix0 + 0.02f && iy1 > iy0 + 0.02f && outBoard.components.size() < 256u) {
-                    const size_t idx = isPmos ? ++pmosCount : ++nmosCount;
-                    EdaComponent3D mos;
-                    mos.refDes = (isPmos ? L"MP" : L"MN") + std::to_wstring(idx);
-                    wchar_t wlBuf[64] = {};
-                    const float wLam = std::max(ix1 - ix0, iy1 - iy0) / kLambdaToMm;
-                    const float lLam = std::min(ix1 - ix0, iy1 - iy0) / kLambdaToMm;
-                    swprintf_s(wlBuf, L"W=%.1fL L=%.1fL", wLam, lLam);
-                    mos.value = wlBuf;
-                    mos.footprint = isPmos ? L"CMOS_PMOS_CH" : L"CMOS_NMOS_CH";
-                    mos.x = (ix0 + ix1) * 0.5f;
-                    mos.y = (iy0 + iy1) * 0.5f;
-                    mos.widthMm = ix1 - ix0;
-                    mos.lengthMm = iy1 - iy0;
-                    mos.heightMm = 0.4f;
-                    mos.pinCount = 4;
-                    mos.category = EdaPartCategory::TransistorSOT;
-                    outBoard.components.push_back(std::move(mos));
+    // Channels: polysilicon over diffusion. Microwind cuts masks into many boxes, so pieces that touch are one channel.
+    size_t mosCount[2] = {};
+    std::vector<MskBox> gates, diffusion[2];
+    for (const auto& b : boxes) {
+        if (b.kind == MskLayerKind::Poly) gates.push_back(b);
+        else if (b.kind == MskLayerKind::NDiff) diffusion[0].push_back(b);
+        else if (b.kind == MskLayerKind::PDiff) diffusion[1].push_back(b);
+    }
+    for (int isPmos = 0; isPmos < 2; ++isPmos) {
+        if (gates.size() * diffusion[isPmos].size() > 20000000u) continue; // a whole chip: too much to pair up
+        std::vector<MskBox> ch;
+        for (const auto& po : gates) {
+            for (const auto& df : diffusion[isPmos]) {
+                if (ch.size() >= 4096u) break;
+                MskBox c;
+                c.x0 = std::max(po.x0, df.x0); c.x1 = std::min(po.x1, df.x1);
+                c.y0 = std::max(po.y0, df.y0); c.y1 = std::min(po.y1, df.y1);
+                if (c.x1 > c.x0 + 0.02f && c.y1 > c.y0 + 0.02f) ch.push_back(c);
+            }
+        }
+        for (bool merged = ch.size() < 1024u; merged;) {
+            merged = false;
+            for (size_t i = 0; i < ch.size(); ++i) for (size_t k = i + 1; k < ch.size();) {
+                if (ch[i].x0 <= ch[k].x1 + 0.01f && ch[k].x0 <= ch[i].x1 + 0.01f && ch[i].y0 <= ch[k].y1 + 0.01f && ch[k].y0 <= ch[i].y1 + 0.01f) {
+                    ch[i].x0 = std::min(ch[i].x0, ch[k].x0); ch[i].x1 = std::max(ch[i].x1, ch[k].x1);
+                    ch[i].y0 = std::min(ch[i].y0, ch[k].y0); ch[i].y1 = std::max(ch[i].y1, ch[k].y1);
+                    ch.erase(ch.begin() + static_cast<std::ptrdiff_t>(k));
+                    merged = true;
+                } else {
+                    ++k;
                 }
             }
         }
-    };
-    detectMosIntersections(nDiffBoxes, false);
-    detectMosIntersections(pDiffBoxes, true);
+        for (const auto& c : ch) {
+            if (outBoard.components.size() >= 2048u) break;
+            EdaComponent3D mos;
+            mos.refDes = (isPmos ? L"MP" : L"MN") + std::to_wstring(++mosCount[isPmos]);
+            wchar_t wlBuf[64] = {};
+            swprintf_s(wlBuf, L"%.4g x %.4g lambda", std::max(c.x1 - c.x0, c.y1 - c.y0) / kLambdaToMm, std::min(c.x1 - c.x0, c.y1 - c.y0) / kLambdaToMm);
+            mos.value = wlBuf;
+            mos.footprint = isPmos ? L"CMOS_PMOS_CH" : L"CMOS_NMOS_CH";
+            mos.x = (c.x0 + c.x1) * 0.5f;
+            mos.y = (c.y0 + c.y1) * 0.5f;
+            mos.widthMm = c.x1 - c.x0;
+            mos.lengthMm = c.y1 - c.y0;
+            mos.heightMm = 0.4f;
+            mos.pinCount = 4;
+            mos.category = EdaPartCategory::TransistorSOT;
+            outBoard.components.push_back(std::move(mos));
+        }
+    }
 
-    wchar_t titleBuf[240] = {};
-    swprintf_s(titleBuf, L"Microwind CMOS Mask Layout (.msk — \x03BB=%.3g um, %zu boxes, %zu NMOS, %zu PMOS%ls)",
-               lambdaUm, boxes.size(), nmosCount, pmosCount,
-               designTitle.empty() ? L"" : (L", " + PathUtils::Utf8ToWide(designTitle)).c_str());
-    outBoard.formatTitle = titleBuf;
-    outBoard.netCount = std::max<size_t>(1u, signalNames.empty() ? (nmosCount + pmosCount + 1u) : signalNames.size());
+    wchar_t titleBuf[160] = {};
+    swprintf_s(titleBuf, L"Microwind CMOS Mask Layout (.msk — %zu boxes, %zu NMOS, %zu PMOS", boxes.size(), mosCount[0], mosCount[1]);
+    outBoard.formatTitle = titleBuf + (designName.empty() ? std::wstring() : (L", " + PathUtils::Utf8ToWide(designName))) + L")";
+    outBoard.netCount = std::max<size_t>(1u, signalNames.size());
     return true;
 }
 

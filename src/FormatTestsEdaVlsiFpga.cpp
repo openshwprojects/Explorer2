@@ -1696,33 +1696,35 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
         ParsedEdaBoard nandMsk, invMsk;
         bool okNand = EdaViewer::InspectEdaFile(edaDir + L"\\cmos_nand2_cell.msk", nandMsk);
         tc.Record(okNand && nandMsk.valid &&
-                  nandMsk.components.size() >= 4 &&
+                  nandMsk.components.size() == 4 &&
                   nandMsk.pads.size() == 5 && nandMsk.vias.size() == 13 &&
                   nandMsk.netCount == 5 &&
-                  nandMsk.formatTitle.find(L"CMOS_NAND2_65NM_STDCELL") != std::wstring::npos &&
-                  HasLabelSubstr(nandMsk, L"VDD") && HasLabelSubstr(nandMsk, L"Y"),
+                  nandMsk.formatTitle.find(L"2 NMOS, 2 PMOS, nand2") != std::wstring::npos &&
+                  HasLabelSubstr(nandMsk, L"VDD") && HasLabelSubstr(nandMsk, L"Y") && HasLabelSubstr(nandMsk, L"Two input NAND"),
                   L"Stage15.Eda.MicrowindMsk.CmosNand2MasksContactsAndMosfetLvs");
 
         const char* invMskTxt =
-            "VERSION 3.5\nTITLE CMOS_INV_CELL\nLAMBDA 0.05\nBB 0 0 20 30\n"
-            "C NTUB 0 15 20 15\n"
-            "C DP 4 18 12 6\n"
-            "C DN 4 4 12 6\n"
-            "C POLY 8 2 4 26\n"
-            "P ME1 0 0 20 0 20 3 0 3\n"
-            "C CO 5 5 2 2\n"
-            "T ME1 10 15 OUT\n"
-            "END\n";
+            "VERSION 3/31/2003 8:53:09 PM\nFIG #C:\\microwind2\\cells\\inv.MSK\nBB(0,0,20,30)\nSIMU #5.00\n"
+            "REC(0,15,20,15,NW)\n"
+            "REC(4,18,12,3,DP)\nREC(4,21,12,3,DP)\n" // one diffusion in two boxes: still one transistor
+            "REC(4,4,12,6,DN)\n"
+            "REC(8,2,4,26,PO)\n"
+            "REC(0,0,20,3,ME)\n"
+            "REC(5,5,2,2,CO)\n"
+            "TITLE 10 15  #OUT\n$v 1000 0 \n"
+            "FFIG C:\\microwind2\\cells\\inv.MSK\n";
         bool okInv = EdaViewer::InspectEdaFile(writeEdaText(L"cmos_inv.msk", invMskTxt), invMsk);
         tc.Record(okInv && invMsk.valid && invMsk.components.size() == 2 &&
                   invMsk.pads.size() == 1 && invMsk.vias.size() == 1 &&
+                  invMsk.components[1].refDes == L"MP1" && std::fabs(invMsk.components[1].lengthMm - 6 * 0.4f) < 0.001f &&
+                  invMsk.formatTitle.find(L"1 NMOS, 1 PMOS, inv") != std::wstring::npos &&
                   HashEdaBoard(nandMsk) != HashEdaBoard(invMsk),
-                  L"Stage15.Eda.MicrowindMsk.PolygonInverterAndDistinctHash");
+                  L"Stage15.Eda.MicrowindMsk.InverterChannelsAndDistinctHash");
 
-        assertEdaRejected(L"Stage15.Eda.MicrowindMsk.RejectUnknownMaskLayer",
-                          writeEdaText(L"bad_layer.msk", "VERSION 3.5\nC UNKNOWN_MASK 0 0 10 10\nEND\n"));
+        assertEdaRejected(L"Stage15.Eda.MicrowindMsk.RejectOtherMskText",
+                          writeEdaText(L"bad_layer.msk", "mask file of some other program\nVERSION 3.5\nREC(0,0,10,10,ME)\n"));
         assertEdaRejected(L"Stage15.Eda.MicrowindMsk.RejectTruncatedBoxCoords",
-                          writeEdaText(L"trunc_box.msk", "VERSION 3.5\nC ME1 0 0 10\nEND\n"));
+                          writeEdaText(L"trunc_box.msk", "VERSION 3/31/2003\nBB(0,0,10,10)\nREC(0,0,10\n"));
         assertEdaRejected(L"Stage15.Eda.MicrowindMsk.RejectBinaryMaskBitmap",
                           writeEdaBytes(L"bitmap.msk", { 0x4D, 0x53, 0x4B, 0x00, 0x10, 0x00, 0xFF, 0xAA, 0x55, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 }));
     }

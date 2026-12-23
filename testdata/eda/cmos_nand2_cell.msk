@@ -1,53 +1,50 @@
-VERSION 3.5
-TITLE CMOS_NAND2_65NM_STDCELL
-FOUNDRY cmos65nm.rul
-LAMBDA 0.035
-VIEW -6 -6 46 54
-BB 0 0 36 42
-* N-Well tub for dual parallel PMOS pull-up network
-C NTUB 0 22 36 20
-* VDD and VSS Metal-1 power rails
-C ME1 0 37 36 5
-C ME1 0 0 36 5
-* P+ active diffusion (PMOS M_PA, M_PB) & N+ active diffusion (series NMOS M_NA, M_NB)
-C DP 4 25 28 9
-C DN 4 7 28 9
-* Polysilicon gates for inputs A and B crossing both N+ and P+ active regions
-C POLY 10 5 4 32
-C POLY 22 5 4 32
-* Source/Drain diffusion-to-Metal1 contacts
-C CO 5 30 2 2
-C CO 5 38 2 2
-C CO 16 28 2 2
-C CO 28 30 2 2
-C CO 28 38 2 2
-C CO 5 9 2 2
-C CO 5 1 2 2
-C CO 28 9 2 2
-* Metal-1 local interconnect straps (VDD ties, VSS tie, output Y drain strap)
-C ME1 4 29 4 11
-C ME1 27 29 4 11
-C ME1 4 1 4 10
-C ME1 15 26 4 8
-C ME1 15 18 16 4
-C ME1 27 8 4 14
-* Input A / B poly contact landing pads + Metal-2 vertical signal pins
-C POLY 8 17 6 5
-C CO 9 18 2 2
-C ME1 8 17 5 5
-C VIA 9 18 2 2
-C ME2 8 14 4 12
-C POLY 21 12 6 5
-C CO 22 13 2 2
-C ME1 21 12 5 5
-C VIA 22 13 2 2
-C ME2 21 10 4 12
-C VIA 16 19 2 2
-C ME2 15 16 4 14
-* Signal & Supply Port Labels
-T ME1 2 39 VDD
-T ME1 2 2 VSS
-T ME2 10 20 A
-T ME2 23 15 B
-T ME2 17 24 Y
-END
+VERSION 23/12/2026 10:15:00 AM
+FIG #C:/microwind3/cells/nand2.MSK
+BB(0,0,36,42)
+SIMU #5.00
+REC(0,22,36,20,NW)
+REC(0,37,36,5,ME)
+REC(0,0,36,5,ME)
+REC(4,25,28,9,DP)
+REC(4,7,28,9,DN)
+REC(10,5,4,32,PO)
+REC(22,5,4,32,PO)
+REC(5,30,2,2,CO)
+REC(5,38,2,2,CO)
+REC(16,28,2,2,CO)
+REC(28,30,2,2,CO)
+REC(28,38,2,2,CO)
+REC(5,9,2,2,CO)
+REC(5,1,2,2,CO)
+REC(28,9,2,2,CO)
+REC(4,29,4,11,ME)
+REC(27,29,4,11,ME)
+REC(4,1,4,10,ME)
+REC(15,26,4,8,ME)
+REC(15,18,16,4,ME)
+REC(27,8,4,14,ME)
+REC(8,17,6,5,PO)
+REC(9,18,2,2,CO)
+REC(8,17,5,5,ME)
+REC(9,18,2,2,VI)
+REC(8,14,4,12,M2)
+REC(21,12,6,5,PO)
+REC(22,13,2,2,CO)
+REC(21,12,5,5,ME)
+REC(22,13,2,2,VI)
+REC(21,10,4,12,M2)
+REC(16,19,2,2,VI)
+REC(15,16,4,14,M2)
+TITLE 2 39  #VDD
+$1 1000 0 
+TITLE 2 2  #VSS
+$0 1000 0 
+TITLE 10 20  #A
+$c 1000 0 0.4750 0.5000 0.9750 1.0000 
+TITLE 23 15  #B
+$c 1000 0 0.9750 1.0000 1.9750 2.0000 
+TITLE 17 24  #Y
+$v 1000 0 
+TITLE 2 -6  #Two input NAND
+$- 1000 0 
+FFIG C:/microwind3/cells/nand2.MSK
