@@ -1704,6 +1704,77 @@ std::vector<uint8_t> WrapAsDynamicVhd(const std::vector<uint8_t>& rawDisk) {
     return vhd;
 }
 
+// Stream-optimized VMDK, as VMware / VirtualBox write into .ova exports: header with gdOffset = GD_AT_END, deflate
+// grains behind 12-byte markers (lba, size), then the grain tables, the grain directory, a footer marker, the footer
+// (the header again, with the real gdOffset) and the end-of-stream marker. Empty grains get GTE 0 or 1 by turns.
+std::vector<uint8_t> WrapAsStreamOptimizedVmdk(const std::vector<uint8_t>& rawDisk) {
+    const size_t grainSec = 8, grainBytes = grainSec * 512;
+    const size_t nGrains = (rawDisk.size() + grainBytes - 1) / grainBytes;
+    const uint32_t gtesPerGt = 512;
+    const size_t nGts = (nGrains + gtesPerGt - 1) / gtesPerGt;
+    auto header = [&](uint64_t gdOffset) {
+        std::vector<uint8_t> h(512, 0);
+        std::memcpy(h.data(), "KDMV", 4);
+        PutU32LE(h.data() + 4, 3u);
+        PutU32LE(h.data() + 8, 0x30001u); // newline test | compressed grains | markers
+        PutU64LE(h.data() + 12, static_cast<uint64_t>(nGrains * grainSec));
+        PutU64LE(h.data() + 20, grainSec);
+        PutU32LE(h.data() + 44, gtesPerGt);
+        PutU64LE(h.data() + 28, 1u);   // embedded descriptor at sector 1
+        PutU64LE(h.data() + 36, 1u);
+        PutU64LE(h.data() + 56, gdOffset);
+        PutU64LE(h.data() + 64, 128u); // grains start after 128 sectors of header + descriptor
+        h[73] = '\n'; h[74] = ' '; h[75] = '\r'; h[76] = '\n';
+        PutU16LE(h.data() + 77, 1u); // deflate
+        return h;
+    };
+    std::vector<uint8_t> v = header(0xFFFFFFFFFFFFFFFFULL);
+    const char* desc = "# Disk DescriptorFile\nversion=1\ncreateType=\"streamOptimized\"\n";
+    v.insert(v.end(), desc, desc + std::strlen(desc));
+    v.resize(128u * 512u, 0);
+    auto padSector = [&]() { v.resize((v.size() + 511) & ~static_cast<size_t>(511), 0); };
+    std::vector<uint32_t> gte(nGts * gtesPerGt, 0);
+    size_t emptyGrains = 0;
+    for (size_t g = 0; g < nGrains; ++g) {
+        std::vector<uint8_t> grain(grainBytes, 0);
+        std::memcpy(grain.data(), rawDisk.data() + g * grainBytes, std::min(grainBytes, rawDisk.size() - g * grainBytes));
+        if (std::all_of(grain.begin(), grain.end(), [](uint8_t b) { return b == 0; })) {
+            gte[g] = (emptyGrains++ % 2 == 0) ? 0u : 1u;
+            continue;
+        }
+        // zlib stream of stored blocks, Adler-32 at the end
+        std::vector<uint8_t> z = { 0x78, 0x01 };
+        z.push_back(1u);
+        AppendU16LE(z, static_cast<uint16_t>(grain.size()));
+        AppendU16LE(z, static_cast<uint16_t>(~grain.size()));
+        z.insert(z.end(), grain.begin(), grain.end());
+        uint32_t a = 1, b = 0;
+        for (uint8_t c : grain) { a = (a + c) % 65521u; b = (b + a) % 65521u; }
+        AppendU32BE(z, (b << 16) | a);
+        gte[g] = static_cast<uint32_t>(v.size() / 512);
+        AppendU64LE(v, static_cast<uint64_t>(g * grainSec));
+        AppendU32LE(v, static_cast<uint32_t>(z.size()));
+        v.insert(v.end(), z.begin(), z.end());
+        padSector();
+    }
+    std::vector<uint32_t> gtSecs;
+    for (size_t t = 0; t < nGts; ++t) {
+        gtSecs.push_back(static_cast<uint32_t>(v.size() / 512));
+        for (uint32_t k = 0; k < gtesPerGt; ++k) AppendU32LE(v, gte[t * gtesPerGt + k]);
+        padSector();
+    }
+    const uint64_t gdSec = v.size() / 512;
+    for (uint32_t gs : gtSecs) AppendU32LE(v, gs);
+    padSector();
+    v.resize(v.size() + 512, 0); // footer marker: 1 sector, size 0, type 3
+    PutU64LE(v.data() + v.size() - 512, 1u);
+    PutU32LE(v.data() + v.size() - 512 + 12, 3u);
+    const auto ftr = header(gdSec);
+    v.insert(v.end(), ftr.begin(), ftr.end());
+    v.resize(v.size() + 512, 0); // end-of-stream marker
+    return v;
+}
+
 std::vector<uint8_t> WrapAsQcow2(const std::vector<uint8_t>& rawDisk) {
     // Cluster 0: Header, Cluster 1: L1 table, Cluster 2: L2 table, Cluster 3+: Data clusters (clusterBits=12 => 4096B)
     const size_t clusSz = 4096;
@@ -4617,6 +4688,22 @@ void RunFormatTestsArchives(TestCounter& tc) {
         bool okQcow2 = ArchiveExplorer::InspectArchiveFile(qp1, qs1) && qs1.valid &&
                        ArchiveExplorer::ExtractSingleEntryToMemory(qp1, L"DOCS/Architecture_Guide_2026.md", qo1) &&
                        BytesMatchStr(qo1, f2Long);
+
+        // Stream-optimized VMDK: the grain directory is found through the footer, GTE 1 grains read as zeros
+        {
+            auto vmdk = WrapAsStreamOptimizedVmdk(rawDisk1);
+            std::wstring vmp = baseDir + L"\\appliance-disk1.vmdk";
+            PathUtils::WriteFileBytes(vmp, vmdk.data(), vmdk.size());
+            ArchiveSummaryInfo vms;
+            std::vector<uint8_t> vmo1, vmo2;
+            const bool okVmdk = ArchiveExplorer::InspectArchiveFile(vmp, vms) && vms.valid &&
+                                FindEntryCI(vms, L"ReadMe_First.txt") != nullptr &&
+                                ArchiveExplorer::ExtractSingleEntryToMemory(vmp, L"ReadMe_First.txt", vmo1) && BytesMatchStr(vmo1, f1Text) &&
+                                ArchiveExplorer::ExtractSingleEntryToMemory(vmp, L"DOCS/Architecture_Guide_2026.md", vmo2) && BytesMatchStr(vmo2, f2Long);
+            tc.Record(okVmdk, L"Stage15.Archives.VmdkStreamOptimizedFooterAndZeroGrains",
+                      L"entries=" + std::to_wstring(vms.entries.size()));
+            DeleteFileW(vmp.c_str());
+        }
 
         std::string wimPayload1 = "Windows Imaging MSWIM #1 DIRENTRY + SHA-1 LookupTable Extracted File!";
         std::string wimPayload2 = "<unattend xmlns=\"urn:schemas-microsoft-com:unattend\"><settings pass=\"windowsPE\"/></unattend>";

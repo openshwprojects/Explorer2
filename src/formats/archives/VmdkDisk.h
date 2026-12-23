@@ -24,7 +24,22 @@ inline bool BuildVmdkDiskReader(
         uint32_t numGtesPerGt = RdU32LE(data + 44);
         uint64_t rgdSec       = RdU64LE(data + 48);
         uint64_t gdSec        = RdU64LE(data + 56);
-        if (gdSec == 0xFFFFFFFFFFFFFFFFULL) gdSec = rgdSec;
+        if (gdSec == 0xFFFFFFFFFFFFFFFFULL) {
+            // GD_AT_END: a stream-optimized disk (the kind inside .ova exports) is written in one pass, so the grain
+            // directory comes last and its offset is in the footer, a copy of this header 1024 bytes before the end
+            // (footer marker, footer, end-of-stream marker); look a little further back for padded files
+            uint64_t footGd = 0;
+            for (size_t back = 1024; back <= 64u * 1024u && back + 512 <= size && size >= 1536; back += 512) {
+                const uint8_t* f = data + size - back;
+                if (std::memcmp(f, "KDMV", 4) == 0) {
+                    const uint64_t g = RdU64LE(f + 56);
+                    if (g != 0xFFFFFFFFFFFFFFFFULL && g != 0) { footGd = g; flags = RdU32LE(f + 8); }
+                    break;
+                }
+            }
+            gdSec = footGd ? footGd : rgdSec;
+        }
+        if (gdSec == 0) return false;
         if (capacitySec == 0 || capacitySec > (UINT64_MAX / 512ULL)) return false;
         if (grainSec == 0 || grainSec > (256ULL * 1024 * 1024 / 512ULL) || numGtesPerGt == 0) return false;
         if (gdSec >= size / 512ULL) return false;
@@ -53,7 +68,8 @@ inline bool BuildVmdkDiskReader(
                     if (gtSec > 0 && gtByteOff <= size && (gteIdx + 1ULL) * 4ULL <= size - gtByteOff) {
                         uint32_t gSec = RdU32LE(data + static_cast<size_t>(gtByteOff + gteIdx * 4ULL));
                         uint64_t gByteOff = static_cast<uint64_t>(gSec) * 512ULL;
-                        if (gSec > 0 && gByteOff < size) {
+                        // 0: not allocated, 1: a zeroed grain (sector 1 is header / descriptor space, never data)
+                        if (gSec > 1 && gByteOff < size) {
                             if (!compressedGrains) {
                                 if (offInGrain <= size - gByteOff && chunk <= size - gByteOff - offInGrain) {
                                     std::memcpy(dst + done, data + static_cast<size_t>(gByteOff + offInGrain), chunk);
