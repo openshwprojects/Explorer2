@@ -123,8 +123,7 @@ inline bool ProcessSchRecords(const std::vector<KvMap>& records, ParsedEdaBoard&
             ++decodedCount;
             break;
         }
-        case 14:   // Rectangle
-        case 15: { // RoundRect
+        case 14: { // Rectangle
             float x1 = GetSchCoordMm(kv, "location.x") + offsetX;
             float y1 = GetSchCoordMm(kv, "location.y") + offsetY;
             float x2 = GetSchCoordMm(kv, "corner.x", (x1 - offsetX) + 10.16f) + offsetX;
@@ -132,6 +131,43 @@ inline bool ProcessSchRecords(const std::vector<KvMap>& records, ParsedEdaBoard&
             DetailSiliconAndBusEda::AddRectOutline(out, (x1 + x2) * 0.5f, (y1 + y2) * 0.5f, std::fabs(x2 - x1), std::fabs(y2 - y1), EdaLayerId::SchSymbol, 0.30f);
             expandOwnerBody(x1, y1);
             expandOwnerBody(x2, y2);
+            ++decodedCount;
+            break;
+        }
+        case 10: { // Round rectangle (a common symbol body): LOCATION, CORNER, CORNERXRADIUS / CORNERYRADIUS
+            float x1 = GetSchCoordMm(kv, "location.x") + offsetX;
+            float y1 = GetSchCoordMm(kv, "location.y") + offsetY;
+            float x2 = GetSchCoordMm(kv, "corner.x", (x1 - offsetX) + 10.16f) + offsetX;
+            float y2 = GetSchCoordMm(kv, "corner.y", (y1 - offsetY) + 7.62f) + offsetY;
+            if (x2 < x1) std::swap(x1, x2);
+            if (y2 < y1) std::swap(y1, y2);
+            const float rx = std::clamp(GetSchCoordMm(kv, "cornerxradius", 0.0f), 0.0f, (x2 - x1) * 0.5f);
+            const float ry = std::clamp(GetSchCoordMm(kv, "corneryradius", 0.0f), 0.0f, (y2 - y1) * 0.5f);
+            // straight sides between the corner arcs, then a quarter ellipse in each corner
+            out.traces.push_back({ x1 + rx, y1, x2 - rx, y1, 0.30f, EdaLayerId::SchSymbol, 0 });
+            out.traces.push_back({ x2, y1 + ry, x2, y2 - ry, 0.30f, EdaLayerId::SchSymbol, 0 });
+            out.traces.push_back({ x2 - rx, y2, x1 + rx, y2, 0.30f, EdaLayerId::SchSymbol, 0 });
+            out.traces.push_back({ x1, y2 - ry, x1, y1 + ry, 0.30f, EdaLayerId::SchSymbol, 0 });
+            if (rx > 0.0f && ry > 0.0f) {
+                const float ccx[4] = { x2 - rx, x1 + rx, x1 + rx, x2 - rx }, ccy[4] = { y2 - ry, y2 - ry, y1 + ry, y1 + ry };
+                for (int q = 0; q < 4; ++q) {
+                    for (int sgm = 0; sgm < 6; ++sgm) {
+                        const float a0 = (q * 90.0f + sgm * 15.0f) * 3.14159265f / 180.0f, a1 = (q * 90.0f + (sgm + 1) * 15.0f) * 3.14159265f / 180.0f;
+                        out.traces.push_back({ ccx[q] + rx * std::cos(a0), ccy[q] + ry * std::sin(a0),
+                                               ccx[q] + rx * std::cos(a1), ccy[q] + ry * std::sin(a1), 0.30f, EdaLayerId::SchSymbol, 0 });
+                    }
+                }
+            }
+            expandOwnerBody(x1, y1);
+            expandOwnerBody(x2, y2);
+            ++decodedCount;
+            break;
+        }
+        case 15: { // Sheet symbol: LOCATION is its top-left corner, XSIZE / YSIZE run right and down
+            const float x1 = GetSchCoordMm(kv, "location.x") + offsetX;
+            const float y1 = GetSchCoordMm(kv, "location.y") + offsetY;
+            const float w = GetSchCoordMm(kv, "xsize", 10.16f), h = GetSchCoordMm(kv, "ysize", 7.62f);
+            DetailSiliconAndBusEda::AddRectOutline(out, x1 + w * 0.5f, y1 - h * 0.5f, std::fabs(w), std::fabs(h), EdaLayerId::SchSymbol, 0.30f);
             ++decodedCount;
             break;
         }
@@ -178,21 +214,43 @@ inline bool ProcessSchRecords(const std::vector<KvMap>& records, ParsedEdaBoard&
             if (cnt >= 2) ++decodedCount;
             break;
         }
-        case 8:  // Ellipse
-        case 11: // EllipticalArc
-        case 12: { // Arc
+        case 8:  // Ellipse: RADIUS (x), SECONDARYRADIUS (y)
+        case 11: // EllipticalArc: the same, from STARTANGLE to ENDANGLE
+        case 12: { // Arc: RADIUS, STARTANGLE to ENDANGLE (degrees, counter-clockwise from +X)
             float cx = GetSchCoordMm(kv, "location.x") + offsetX;
             float cy = GetSchCoordMm(kv, "location.y") + offsetY;
-            float r  = std::max(0.4f, GetSchCoordMm(kv, "radius", 1.27f));
-            out.circles.push_back({ cx, cy, r, 0.22f, false, EdaLayerId::SchSymbol });
-            expandOwnerBody(cx - r, cy - r);
-            expandOwnerBody(cx + r, cy + r);
+            float r  = std::max(0.1f, GetSchCoordMm(kv, "radius", 1.27f));
+            float r2 = (recId == 12) ? r : std::max(0.1f, GetSchCoordMm(kv, "secondaryradius", r));
+            double a0 = 0.0, a1 = 360.0;
+            if (recId != 8) {
+                a0 = std::strtod(GetKvStr(kv, "startangle").c_str(), nullptr);
+                const std::string endStr = GetKvStr(kv, "endangle");
+                a1 = endStr.empty() ? 360.0 : std::strtod(endStr.c_str(), nullptr);
+                if (!std::isfinite(a0) || !std::isfinite(a1)) { a0 = 0.0; a1 = 360.0; }
+                while (a1 <= a0) a1 += 360.0;
+            }
+            if (a1 - a0 >= 359.99 && std::fabs(r - r2) < 1e-4f) {
+                out.circles.push_back({ cx, cy, r, 0.22f, false, EdaLayerId::SchSymbol });
+            } else {
+                const int segs = std::clamp(static_cast<int>(std::ceil((a1 - a0) / 10.0)), 2, 36);
+                for (int sgm = 0; sgm < segs; ++sgm) {
+                    const double t0 = (a0 + (a1 - a0) * sgm / segs) * 3.14159265358979 / 180.0;
+                    const double t1 = (a0 + (a1 - a0) * (sgm + 1) / segs) * 3.14159265358979 / 180.0;
+                    out.traces.push_back({ cx + r * static_cast<float>(std::cos(t0)), cy + r2 * static_cast<float>(std::sin(t0)),
+                                           cx + r * static_cast<float>(std::cos(t1)), cy + r2 * static_cast<float>(std::sin(t1)),
+                                           0.22f, EdaLayerId::SchSymbol, 0 });
+                }
+            }
+            expandOwnerBody(cx - r, cy - r2);
+            expandOwnerBody(cx + r, cy + r2);
             ++decodedCount;
             break;
         }
         case 17: // PowerPort
         case 18: // Port
         case 25: // NetLabel
+        case 32: // Sheet name (owned by a sheet symbol)
+        case 33: // Sheet file name
         case 4: { // Text Label
             std::wstring txt = PathUtils::Utf8ToWide(GetKvStr(kv, "text"));
             if (txt.empty()) txt = PathUtils::Utf8ToWide(GetKvStr(kv, "name"));

@@ -1434,6 +1434,74 @@ void RunFormatTestsEda(TestCounter& tc) {
             L" pcb=" + std::to_wstring(pA.components.size()) + L"/" + std::to_wstring(pB.components.size()));
     }
 
+    // Altium SchDoc primitives: an arc covers only STARTANGLE..ENDANGLE, an ellipse uses SECONDARYRADIUS,
+    // a round rectangle (record 10) is drawn, and a sheet symbol (15) runs right and down from LOCATION by XSIZE / YSIZE.
+    {
+        std::vector<uint8_t> fh;
+        AppendAltiumLenBlock(fh, "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|WEIGHT=6|");
+        AppendAltiumLenBlock(fh, "|RECORD=31|SHEETSTYLE=4|");
+        AppendAltiumLenBlock(fh, "|RECORD=12|LOCATION.X=100|LOCATION.Y=100|RADIUS=10|STARTANGLE=0.000|ENDANGLE=90.000|");
+        AppendAltiumLenBlock(fh, "|RECORD=8|LOCATION.X=300|LOCATION.Y=100|RADIUS=20|SECONDARYRADIUS=10|");
+        AppendAltiumLenBlock(fh, "|RECORD=10|LOCATION.X=700|LOCATION.Y=100|CORNER.X=760|CORNER.Y=140|CORNERXRADIUS=10|CORNERYRADIUS=10|");
+        AppendAltiumLenBlock(fh, "|RECORD=15|LOCATION.X=500|LOCATION.Y=300|XSIZE=100|YSIZE=50|");
+        AppendAltiumLenBlock(fh, "|RECORD=32|OWNERINDEX=5|TEXT=PowerSheet|LOCATION.X=500|LOCATION.Y=310|");
+        auto ole = BuildOle2CompoundFile({ { L"FileHeader", std::move(fh) } });
+        ParsedEdaBoard sp;
+        const bool okSp = WriteAndInspect(dir + L"\\prims.schdoc", ole.data(), ole.size(), sp);
+
+        struct Box { float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; int n = 0; };
+        auto boxIn = [&](float cx, float cy, float half) {
+            Box b;
+            for (const auto& t : sp.traces) {
+                const float px[2] = { t.x1, t.x2 }, py[2] = { t.y1, t.y2 };
+                bool inside = true;
+                for (int k = 0; k < 2; ++k)
+                    if (std::fabs(px[k] - cx) > half || std::fabs(py[k] - cy) > half) inside = false;
+                if (!inside) continue;
+                ++b.n;
+                for (int k = 0; k < 2; ++k) {
+                    b.x0 = std::min(b.x0, px[k]); b.x1 = std::max(b.x1, px[k]);
+                    b.y0 = std::min(b.y0, py[k]); b.y1 = std::max(b.y1, py[k]);
+                }
+            }
+            return b;
+        };
+        auto closeTo = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+        // arc: centre (25.4, 25.4), r 2.54, first quadrant only, no full circle
+        const Box arc = boxIn(25.4f, 25.4f, 4.0f);
+        bool arcCircle = false;
+        for (const auto& c : sp.circles)
+            if (std::fabs(c.cx - 25.4f) < 0.1f && std::fabs(c.cy - 25.4f) < 0.1f) arcCircle = true;
+        const bool arcOk = arc.n >= 3 && !arcCircle && closeTo(arc.x0, 25.4f) && closeTo(arc.x1, 27.94f) &&
+                           closeTo(arc.y0, 25.4f) && closeTo(arc.y1, 27.94f);
+        // ellipse: centre (76.2, 25.4), 5.08 across x, 2.54 across y
+        const Box ell = boxIn(76.2f, 25.4f, 7.0f);
+        const bool ellOk = ell.n >= 8 && closeTo(ell.x0, 71.12f) && closeTo(ell.x1, 81.28f) &&
+                           closeTo(ell.y0, 22.86f) && closeTo(ell.y1, 27.94f);
+        // round rectangle: (177.8, 25.4) - (193.04, 35.56), corners rounded (a point on the 45 degree diagonal of a corner)
+        const Box rr = boxIn(185.42f, 30.48f, 9.0f);
+        bool rrCornerArc = false;
+        const float diag = 2.54f * (1.0f - 0.70710678f);
+        for (const auto& t : sp.traces)
+            for (int k = 0; k < 2; ++k) {
+                const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                if (std::fabs(px - (193.04f - diag)) < 0.05f && std::fabs(py - (35.56f - diag)) < 0.05f) rrCornerArc = true;
+            }
+        const bool rrOk = rr.n >= 4 + 24 && rrCornerArc && closeTo(rr.x0, 177.8f) && closeTo(rr.x1, 193.04f) &&
+                          closeTo(rr.y0, 25.4f) && closeTo(rr.y1, 35.56f);
+        // sheet symbol: top-left (127, 76.2), 25.4 wide, 12.7 down
+        const Box sh = boxIn(139.7f, 69.85f, 14.0f);
+        const bool shOk = sh.n >= 4 && closeTo(sh.x0, 127.0f) && closeTo(sh.x1, 152.4f) &&
+                          closeTo(sh.y0, 63.5f) && closeTo(sh.y1, 76.2f);
+        bool nameOk = false;
+        for (const auto& l : sp.labels) if (l.text == L"PowerSheet") nameOk = true;
+
+        tc.Record(okSp && arcOk && ellOk && rrOk && shOk && nameOk, L"Stage15.Eda.AltiumSchDoc_ArcEllipseRoundRectSheetSymbol",
+                  L"ok=" + std::to_wstring(okSp) + L" arc=" + std::to_wstring(arcOk) + L"(" + std::to_wstring(arc.n) + L")" +
+                  L" ellipse=" + std::to_wstring(ellOk) + L" roundrect=" + std::to_wstring(rrOk) + L"(" + std::to_wstring(rr.n) + L")" +
+                  L" sheet=" + std::to_wstring(shOk) + L" name=" + std::to_wstring(nameOk));
+    }
+
     // ------------------------------------------------------------------------
     // 4. Vector CAN (.dbc, CAN .asc, and Binary .blf with zlib LOG_CONTAINER)
     // ------------------------------------------------------------------------
