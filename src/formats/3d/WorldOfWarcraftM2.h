@@ -39,8 +39,9 @@ inline bool ParseWowM2(const uint8_t* data, size_t size, const std::wstring& ful
     uint32_t nSeqs = 0;
     std::memcpy(&nSeqs, md20 + 0x1C, 4);
 
-    // Vertex M2Array offset: 0x44 in Vanilla (256..260), 0x3C in TBC..Modern (261+)
-    const size_t vertArrOff = (version <= 260) ? 0x44 : 0x3C;
+    // Vertex M2Array offset: Vanilla and The Burning Crusade (256..263) still have the playable_animation_lookup
+    // array before the bones, so their vertices sit at 0x44; Wrath of the Lich King on (264+) at 0x3C
+    const size_t vertArrOff = (version < 264) ? 0x44 : 0x3C;
     const size_t viewFieldOff = vertArrOff + 8;
     if (viewFieldOff + 8 > md20Size) return false;
 

@@ -365,6 +365,30 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
             assertMeshRejected(L"Stage15.3D.Blizzard.RejectM2WithoutSkin", writeBytes(L"orphan_noskin.m2", orphanM2));
         }
 
+        // The Burning Crusade M2 (version 263): the playable_animation_lookup array still comes before the bones, so the
+        // vertices are at 0x44 and the embedded view after them, as in Vanilla
+        {
+            std::vector<uint8_t> m2(0x260, 0);
+            std::memcpy(m2.data(), "MD20", 4);
+            auto put32 = [&](size_t off, uint32_t v) { std::memcpy(m2.data() + off, &v, 4); };
+            auto putF = [&](size_t off, float v) { std::memcpy(m2.data() + off, &v, 4); };
+            put32(4, 263u);
+            put32(0x44, 3u); put32(0x48, 0x100u);  // vertices
+            put32(0x4C, 1u); put32(0x50, 0x200u);  // embedded views
+            putF(0x100 + 48 + 0, 10.0f);           // vertex 1 at x = 10
+            putF(0x100 + 96 + 4, 10.0f);           // vertex 2 at y = 10
+            put32(0x200, 3u); put32(0x204, 0x240u); // view: vertex lookup
+            put32(0x208, 3u); put32(0x20C, 0x250u); // view: triangle indices
+            const uint16_t idx[3] = { 0, 1, 2 };
+            std::memcpy(m2.data() + 0x240, idx, 6);
+            std::memcpy(m2.data() + 0x250, idx, 6);
+            LoadedMesh3D mTbc;
+            const bool okTbc = Model3DViewer::InspectMeshFile(writeBytes(L"tbc_v263.m2", m2), mTbc) && mTbc.loadedOk &&
+                               mTbc.rawTriangleCount == 1 && mTbc.rawVertexCount == 3;
+            tc.Record(okTbc, L"Stage15.3D.Blizzard.TbcM2Version263VerticesAt0x44",
+                      L"tris=" + std::to_wstring(mTbc.rawTriangleCount) + L" verts=" + std::to_wstring(mTbc.rawVertexCount));
+        }
+
         std::vector<uint8_t> badWmo = { 'R','E','V','M',4,0,0,0,17,0,0,0,'P','G','O','M',100,0,0,0,0,0 };
         assertMeshRejected(L"Stage15.3D.Blizzard.RejectTruncatedWMO", writeBytes(L"trunc.wmo", badWmo));
     }
