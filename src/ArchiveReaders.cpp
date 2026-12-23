@@ -297,8 +297,8 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
            extLower == L".w3x"   || extLower == L".w3m" || extLower == L".w3n" || extLower == L".scx" ||
            extLower == L".grp"   || extLower == L".pbo" || extLower == L".scs" ||
            extLower == L".squashfs" || extLower == L".snap" || extLower == L".appimage" ||
-           (extLower.size() == 4 && extLower[1] == L'r' && extLower[2] >= L'0' && extLower[2] <= L'9' && extLower[3] >= L'0' &&
-            extLower[3] <= L'9') ||                                                  // .r00 ...: the further parts of a .rar
+           (extLower.size() == 4 && (extLower[1] == L'r' || extLower[1] == L'c') && extLower[2] >= L'0' && extLower[2] <= L'9' && extLower[3] >= L'0' &&
+            extLower[3] <= L'9') ||                                                  // .r00, .c00 ...: the further parts of a .rar or .ace
            extLower == L".erofs" || extLower == L".cpio"|| extLower == L".ar"  ||
            extLower == L".a"     || extLower == L".lib" || extLower == L".xar" ||
            extLower == L".pkg"   || extLower == L".lzh" || extLower == L".lha" ||
@@ -410,7 +410,7 @@ struct MappedArchiveView {
     }
 };
 
-// The parts of a RAR archive around the one that was opened, as far as they are in its folder
+// The parts of a RAR or ACE archive around the one that was opened, as far as they are in its folder
 struct RarSet {
     std::vector<std::unique_ptr<MappedArchiveView>> opened;
     std::vector<Formats::RarBytes> parts;
@@ -418,14 +418,17 @@ struct RarSet {
     RarSet(const std::wstring& path, const MappedArchiveView& shown) {
         const Formats::RarBytes here{ shown.data, shown.size };
         parts.push_back(here);
-        const bool rar5 = shown.size >= 14 && shown.data[6] == 1;
+        const bool ace = Formats::IsAceArchive(shown.data, shown.size);
+        const bool rar5 = !ace && shown.size >= 14 && shown.data[6] == 1;
         Formats::RarPartName name;
-        if (shown.size < 24 || !Formats::RarPartName::Parse(path, name)) return;
-        if (!rar5 && (shown.data[10] & 1u) == 0u) return;       // the main header says that there are no parts
+        if (shown.size < 24 || !Formats::RarPartName::Parse(path, ace, name)) return;
+        if (!rar5 && (ace ? shown.data[6] & 8u : shown.data[10] & 1u) == 0u) return;    // the main header says that there are no parts
+        const size_t sign = ace ? 7u : 0u;
         const auto open = [&](int number) -> Formats::RarBytes {
             const std::wstring next = name.At(number);
             auto view = std::make_unique<MappedArchiveView>();
-            if (next.empty() || opened.size() >= 2000 || !view->Open(next) || view->size < 14 || std::memcmp(view->data, shown.data, 7) != 0) return {};
+            if (next.empty() || opened.size() >= 2000 || !view->Open(next) || view->size < 14 ||
+                std::memcmp(view->data + sign, shown.data + sign, 7) != 0) return {};
             opened.push_back(std::move(view));
             return { opened.back()->data, opened.back()->size };
         };
@@ -940,6 +943,11 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
         bool more = false;
         parsed = Formats::ParseRar4Headers(set.parts, outInfo, more);
         nameRarParts(set.parts.size(), more);
+    } else if (Formats::IsAceArchive(data, size)) {
+        const RarSet set(archivePath, mapped);
+        bool more = false;
+        parsed = Formats::ParseAceHeaders(set.parts, outInfo, more);
+        nameRarParts(set.parts.size(), more);
     } else if (size >= 6 && std::memcmp(data, "7z\xBC\xAF\x27\x1C", 6) == 0) {
         parsed = Formats::Parse7zHeaders(data, size, outInfo);
     } else if (streamKind != StreamKind::None) {
@@ -1023,7 +1031,6 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
                  Formats::InspectAppleXarPkg(data, size, extLower, outInfo) ||
                  Formats::InspectLhaArchive(data, size, outInfo) ||
                  Formats::InspectArjArchive(archivePath, data, size, outInfo) ||
-                 Formats::InspectWinAceArchive(data, size, outInfo) ||
                  Formats::InspectIsoOrHybridUdf(data, size, outInfo) ||
                  Formats::InspectCabinetMscf(data, size, outInfo) ||
                  Formats::InspectDebianDeb(data, size, extLower, outInfo) ||
@@ -1181,8 +1188,8 @@ try {
         return true;
     }
 
-    if (size >= 32 && std::memcmp(data + 7, "**ACE**", 7) == 0) {
-        return Formats::ExtractWinAceArchiveEntry(data, size, normTarget, outBytes);
+    if (Formats::IsAceArchive(data, size)) {
+        return Formats::ExtractAceEntryInProcess(archivePath, RarSet(archivePath, mapped).parts, normTarget, outBytes);
     }
 
     auto tryExtractUnixOrLegacyArc = [&]() -> bool {

@@ -48,10 +48,10 @@ inline std::vector<uint8_t> BuildWinAceV2Large64Stored(std::string_view innerPat
     AppendU16LE(arc, static_cast<uint16_t>(mainBody.size()));
     arc.insert(arc.end(), mainBody.begin(), mainBody.end());
 
-    // 2. File Header (hdrType = 1, hdrFlgs = 0x4001 = ADDSIZE | LARGE_64BIT)
+    // 2. File Header (hdrType = 3, hdrFlgs = 5 = ADDSIZE | 64BIT)
     std::vector<uint8_t> fileBody;
-    fileBody.push_back(1u); // hdrType = 1 (FILE)
-    AppendU16LE(fileBody, 0x4001u);
+    fileBody.push_back(3u); // hdrType = 3 (FILE64)
+    AppendU16LE(fileBody, 5u);
     AppendU64LE(fileBody, static_cast<uint64_t>(content.size())); // packSz (64-bit)
     AppendU64LE(fileBody, static_cast<uint64_t>(content.size())); // origSz (64-bit)
     AppendU32LE(fileBody, 0x54211020u);                           // dosTime

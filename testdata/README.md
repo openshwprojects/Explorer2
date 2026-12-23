@@ -80,6 +80,8 @@ writes Deflate64 or PPMd. `archives/rar?_*_made_by_winrar.rar` were packed with 
 files generated for the test. `archives/rar20_solid.rar` comes from a packer written for the test,
 as no current program writes RAR 2.0; WinRAR unpacks it to the same files. `archives/rar4_parts.*` and
 `archives/rar5_parts.*` are one archive each in three parts, made by WinRAR 6.02 from generated texts.
+`archives/ace_modes.ace` and `archives/ace_parts.*` come from a packer written for the test after the
+sources of `acefile`, as WinACE is no longer sold; no file packed by WinACE itself was at hand.
 
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.

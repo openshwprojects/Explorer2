@@ -1875,6 +1875,27 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
             }
             tc.Record(right, (std::wstring(L"Stage15.Archives.RarParts.") + set.opened).c_str(), info.formatName);
         }
+        // ACE: a solid archive whose files go through every way of packing there is, and one in three parts
+        const Packed ace[] = {
+            { L"ace_modes.ace", L"text.txt", 3000u, 0xDA1E7DB1u },     { L"ace_modes.ace", L"table.bin", 3900u, 0xD67907FFu },
+            { L"ace_modes.ace", L"calls.exe", 4600u, 0x854EF43Eu },    { L"ace_modes.ace", L"mono.raw", 2000u, 0x98243F4Bu },
+            { L"ace_modes.ace", L"stereo.raw", 5000u, 0x9CA63EB3u },   { L"ace_modes.ace", L"picture.raw", 3957u, 0xA104AD3Eu },
+            { L"ace_modes.ace", L"again.txt", 2000u, 0xEB8FE438u },    { L"ace_modes.ace", L"calls.exe", 4600u, 0x854EF43Eu },
+            { L"ace_parts.ace", L"one.txt", 2000u, 0x928910F1u },      { L"ace_parts.c01", L"over all parts.txt", 9000u, 0x7ADB9488u },
+            { L"ace_parts.c00", L"zlast.txt", 700u, 0x5DE70E57u },
+        };
+        for (const Packed& p : ace) {
+            std::vector<uint8_t> got;
+            const bool ok = ArchiveReaders::ExtractSingleEntryToMemory(JoinFsPath(sampleArcDir, p.archive), p.name, got);
+            tc.Record(ok && got.size() == p.size && Checksum::Crc32(got.data(), got.size()) == p.crc,
+                      (std::wstring(L"Stage15.Archives.AceUnpack.") + p.archive + L"." + p.name).c_str(), L"got " + std::to_wstring(got.size()) + L" bytes");
+        }
+        {
+            ArchiveSummaryInfo modes, parts;
+            tc.Record(ArchiveReaders::InspectArchiveFile(JoinFsPath(sampleArcDir, L"ace_modes.ace"), modes) && modes.entries.size() == 7u && modes.totalUncompressedBytes == 24457u &&
+                      ArchiveReaders::InspectArchiveFile(JoinFsPath(sampleArcDir, L"ace_parts.c00"), parts) && parts.entries.size() == 3u &&
+                      parts.formatName == L"WinACE 2.0 Archive (.ace), 3 parts", L"Stage15.Archives.AceUnpack.List", parts.formatName);
+        }
         {
             // Without the last part: listed, and what is whole comes out. Once the part is there, so is the rest.
             const std::wstring first = JoinFsPath(ScratchTestDir(), L"missing.part1.rar");
