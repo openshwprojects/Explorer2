@@ -155,7 +155,7 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
         auto g = [&](int code, std::string_view val) { dxf += std::to_string(code); dxf += '\n'; dxf.append(val); dxf += '\n'; };
         g(0, "SECTION"); g(2, "HEADER");
         g(9, "$ACADVER"); g(1, "AC1015");
-        g(9, "$DWGCODEPAGE"); g(3, "ANSI_1250");
+        g(9, "$DWGCODEPAGE"); g(3, "ANSI_1251"); // not the default of the machines this runs on (1250, 1252)
         g(0, "ENDSEC");
         g(0, "SECTION"); g(2, "TABLES");
         g(0, "TABLE"); g(2, "LAYER"); g(70, "2");
@@ -190,7 +190,8 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
         g(0, "CIRCLE"); g(8, "WALLS"); g(10, "10.0"); g(20, "0.0"); g(40, "1.5"); g(210, "0.0"); g(220, "0.0"); g(230, "-1.0");
         g(0, "LINE"); g(8, "HIDDEN"); g(10, "1000.0"); g(20, "1000.0"); g(11, "1001.0"); g(21, "1000.0");
         g(0, "LINE"); g(8, "WALLS"); g(67, "1"); g(10, "-1000.0"); g(20, "0.0"); g(11, "-999.0"); g(21, "0.0");
-        g(0, "TEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "40.0"); g(40, "2.5"); g(1, "\xA3\xF3" "d\x9F %%c8");
+        g(0, "TEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "40.0"); g(40, "2.5"); g(1, "\xCF\xEB\xE0\xED %%c8");
+        g(0, "TEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "50.0"); g(40, "2.5"); g(1, "Gr\xC3\xB6\xC3\x9F" "e"); // UTF-8 all the same
         g(0, "MTEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "60.0"); g(40, "2.0"); g(1, "{\\fArial|b1|i0;FIRST}\\PSECOND");
         g(0, "ENDSEC");
         g(0, "EOF");
@@ -218,16 +219,19 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
             if (close2(c.cx, 50) && close2(c.cy, 50) && close2(c.radius, 2)) blockCircle = true;
             if (close2(c.cx, -10) && close2(c.cy, 0) && close2(c.radius, 1.5f)) mirroredCircle = true;
         }
-        const bool textOk = BoardHasLabel(dx, L"Łódź ⌀8") && BoardHasLabel(dx, L"FIRST") &&
+        const bool textOk = BoardHasLabel(dx, L"План ⌀8") && BoardHasLabel(dx, L"Größe") &&
+                            BoardHasLabel(dx, L"FIRST") && dx.formatTitle.find(L"AutoCAD 2000 ") == 0 &&
                             BoardHasLabel(dx, L"SECOND") && !BoardHasLabel(dx, L"Arial");
         const bool leftOut = dx.maxX < 500.0f && dx.minX > -500.0f;
+        std::wstring labelText = L" " + dx.formatTitle;
+        for (const auto& l : dx.labels) labelText += L" [" + l.text + L"]";
         const bool shapes = dip && upperEllipse && !lowerEllipse && !dummySeg && closingSeg;
         const bool blocks = blockLine && blockCircle && mirroredCircle;
         tc.Record(parsed && shapes && blocks && textOk && leftOut, L"Stage15.EDA.AutoCadDxf2D_BlocksBulgesOcsTextAndHiddenLayers",
                   L"parsed=" + std::to_wstring(parsed) + L" dip=" + std::to_wstring(dip) + L" ellipse=" + std::to_wstring(upperEllipse) +
                   std::to_wstring(lowerEllipse) + L" dummy=" + std::to_wstring(dummySeg) + L" closing=" + std::to_wstring(closingSeg) +
                   L" blockLine=" + std::to_wstring(blockLine) + L" blockCircle=" + std::to_wstring(blockCircle) +
-                  L" ocs=" + std::to_wstring(mirroredCircle) + L" text=" + std::to_wstring(textOk) + L" leftOut=" + std::to_wstring(leftOut));
+                  L" ocs=" + std::to_wstring(mirroredCircle) + L" text=" + std::to_wstring(textOk) + L" leftOut=" + std::to_wstring(leftOut) + labelText);
 
         ParsedEdaBoard badDxf;
         tc.Record(!EdaViewer::InspectEdaFile(writeText(L"notes.dxf", "This is not a drawing\nat all\n"), badDxf),

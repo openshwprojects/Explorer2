@@ -204,7 +204,8 @@ inline void ParseStructure(Doc& doc) {
         if (pr.val == "SECTION") {
             section = (i + 1 < n && p[i + 1].code == 2) ? Upper(p[i + 1].val) : std::string();
             if (section == "ENTITIES") { doc.topFirst = doc.ents.size(); entitiesOpen = true; }
-            i = NextEntity(p, i);
+            // the header's variables have no 0 group: going to the next one would skip them all
+            if (section == "HEADER") i += 2; else i = NextEntity(p, i);
             continue;
         }
         if (pr.val == "ENDSEC") {
@@ -264,9 +265,12 @@ inline void ParseStructure(Doc& doc) {
     }
 }
 
+// Some programs write UTF-8 under an old version number: with a single-byte code page, bytes that are valid UTF-8
+// are taken as such (two-byte pages such as 936 can look like UTF-8 by chance)
 inline std::wstring BytesToWide(std::string_view s, unsigned cp) {
     if (s.empty()) return {};
-    if (cp != 0) {
+    const bool singleByte = cp < 900 || (cp >= 1250 && cp <= 1258);
+    if (cp != 0 && !(singleByte && PathUtils::ValidUtf8PrefixLength(s) == s.size())) {
         const int wn = MultiByteToWideChar(cp, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
         if (wn > 0) {
             std::wstring w(static_cast<size_t>(wn), L'\0');
