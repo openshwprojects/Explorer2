@@ -3331,6 +3331,50 @@ void RunFormatTests3D(TestCounter& tc) {
                   L"Stage15.3D.IGES.Nurbs128SurfaceAnd126CurveDistinct",
                   L"domeTris=" + std::to_wstring(mDome.rawTriangleCount) +
                   L" domeSpanX=" + std::to_wstring(mDome.bboxSize.x));
+
+        // Trimmed planar face (144 over a bilinear 128 patch, as SolidWorks / CATIA / NX write planar faces): drawn
+        // inside its outer boundary with the inner loop as a hole, not as the whole untrimmed patch. A 10 x 10 square
+        // with a circular hole of radius 2: area 100 - 4 pi, about 87.4 (the untrimmed patch has 100)
+        {
+            IgesDocBuilder trim;
+            const int l1 = trim.AddEntity(110, "110,0.0,0.0,0.0,10.0,0.0,0.0");
+            const int l2 = trim.AddEntity(110, "110,10.0,0.0,0.0,10.0,10.0,0.0");
+            const int l3 = trim.AddEntity(110, "110,10.0,10.0,0.0,0.0,10.0,0.0");
+            const int l4 = trim.AddEntity(110, "110,0.0,10.0,0.0,0.0,0.0,0.0");
+            const int comp = trim.AddEntity(102, "102,4," + std::to_string(l1) + "," + std::to_string(l2) + "," +
+                                                 std::to_string(l3) + "," + std::to_string(l4));
+            const int circ = trim.AddEntity(100, "100,0.0,5.0,5.0,7.0,5.0,7.0,5.0");
+            const int patch = trim.AddEntity(128,
+                "128,1,1,1,1,0,0,1,0,0,"
+                "0.0,0.0,1.0,1.0,"
+                "0.0,0.0,1.0,1.0,"
+                "1.0,1.0,1.0,1.0,"
+                "0.0,0.0,0.0, 10.0,0.0,0.0, 0.0,10.0,0.0, 10.0,10.0,0.0,"
+                "0.0,1.0,0.0,1.0");
+            const int outer142 = trim.AddEntity(142, "142,1," + std::to_string(patch) + ",0," + std::to_string(comp) + ",1");
+            const int inner142 = trim.AddEntity(142, "142,1," + std::to_string(patch) + ",0," + std::to_string(circ) + ",1");
+            trim.AddEntity(144, "144," + std::to_string(patch) + ",1,1," + std::to_string(outer142) + "," + std::to_string(inner142));
+            const std::string trimTxt = trim.Finish();
+            LoadedMesh3D mTrim;
+            const bool okTrim = Model3DViewer::InspectMeshFile(writeText(L"trimmed_plate.iges", trimTxt.c_str()), mTrim) && mTrim.loadedOk;
+            double area = 0.0;
+            for (const auto& t : mTrim.tris) {
+                if (t.i0 >= mTrim.vertices.size() || t.i1 >= mTrim.vertices.size() || t.i2 >= mTrim.vertices.size()) continue;
+                const Vec3f& a = mTrim.vertices[t.i0];
+                const Vec3f& b = mTrim.vertices[t.i1];
+                const Vec3f& c = mTrim.vertices[t.i2];
+                const double ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+                const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                area += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+            }
+            // Vertices are normalised to a span of 2; bboxSize keeps model units
+            const double unit = std::max({ mTrim.bboxSize.x, mTrim.bboxSize.y, mTrim.bboxSize.z }) / 2.0;
+            area *= unit * unit;
+            tc.Record(okTrim && area > 86.0 && area < 89.0, L"Stage15.3D.IGES.TrimmedPlanarFaceWithHole",
+                      L"area=" + std::to_wstring(area) + L" tris=" + std::to_wstring(mTrim.tris.size()) +
+                      L" box=" + std::to_wstring(mTrim.bboxSize.x) + L"," + std::to_wstring(mTrim.bboxSize.y) + L"," +
+                      std::to_wstring(mTrim.bboxSize.z));
+        }
     }
 
     // ========================================================================

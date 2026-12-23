@@ -813,16 +813,74 @@ inline bool ParseIgesCadMesh(std::string_view sv, LoadedMesh3D& mesh) {
                                   loopPts.front().z - loopPts.back().z)) < 1e-6) {
             --n;
         }
-        if (n < 3) return false;
-        uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+        if (n < 3 || mesh.tris.size() >= kMaxTris) return false;
+        // Ear-clipped, so concave outlines (an L-shaped face, a slot) are filled right, not fanned from one corner;
+        // repeated points (joints of composite curves) left out
+        std::vector<Vec3f> outer;
+        outer.reserve(n);
         for (size_t i = 0; i < n; ++i) {
-            mesh.vertices.push_back(ToViewerYUp(loopPts[i]));
+            const Vec3f v = ToViewerYUp(loopPts[i]);
+            if (!outer.empty() && std::fabs(v.x - outer.back().x) + std::fabs(v.y - outer.back().y) + std::fabs(v.z - outer.back().z) < 1e-7f) continue;
+            outer.push_back(v);
         }
-        size_t before = mesh.tris.size();
-        for (size_t i = 1; i + 1 < n && mesh.tris.size() < kMaxTris; ++i) {
-            mesh.tris.push_back({ base, base + static_cast<uint32_t>(i), base + static_cast<uint32_t>(i + 1), {} });
-        }
+        if (outer.size() < 3) return false;
+        const size_t before = mesh.tris.size();
+        MeshBuild3D::EmitPlanarPolygon(mesh, outer, {});
         return mesh.tris.size() > before;
+    };
+
+    // Control points of a 128 rational B-spline surface (IGES 5.3 4.23), for the planarity test below
+    auto bsplineSurfaceCtrl = [&](const IgesEntity& sf, int& K1, int& K2, std::vector<Vec3d>& ctrl) -> bool {
+        if (sf.entityType != 128 || sf.toks.size() < 16) return false;
+        K1 = ParseIgesInt(sf.toks[1], -1);
+        K2 = ParseIgesInt(sf.toks[2], -1);
+        const int M1 = ParseIgesInt(sf.toks[3], -1), M2 = ParseIgesInt(sf.toks[4], -1);
+        if (K1 < 1 || K1 > 2000 || K2 < 1 || K2 > 2000 || M1 < 1 || M1 > K1 || M2 < 1 || M2 > K2) return false;
+        const size_t nCtrl = static_cast<size_t>(K1 + 1) * static_cast<size_t>(K2 + 1);
+        if (nCtrl > 500000) return false;
+        const size_t cur0 = 10 + static_cast<size_t>(K1 + M1 + 2) + static_cast<size_t>(K2 + M2 + 2) + nCtrl;
+        if (sf.toks.size() < cur0 + 3 * nCtrl) return false;
+        ctrl.resize(nCtrl);
+        for (size_t i = 0; i < nCtrl; ++i) {
+            ctrl[i].x = ParseIgesDouble(sf.toks[cur0 + 3 * i]);
+            ctrl[i].y = ParseIgesDouble(sf.toks[cur0 + 3 * i + 1]);
+            ctrl[i].z = ParseIgesDouble(sf.toks[cur0 + 3 * i + 2]);
+        }
+        return true;
+    };
+    // A surface lying in one plane: plane entities (108, 190), and B-spline surfaces whose control points are
+    // coplanar (SolidWorks, CATIA and NX write planar faces as bilinear 128 patches over a bounding rectangle)
+    auto isPlanarSurface = [&](const IgesEntity& sf) -> bool {
+        if (sf.entityType == 108 || sf.entityType == 190) return true;
+        int K1 = 0, K2 = 0;
+        std::vector<Vec3d> c;
+        if (!bsplineSurfaceCtrl(sf, K1, K2, c) || c.size() < 3) return false;
+        auto sub = [](const Vec3d& a, const Vec3d& b) { return Vec3d{ a.x - b.x, a.y - b.y, a.z - b.z }; };
+        auto len = [](const Vec3d& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+        auto cross = [](const Vec3d& a, const Vec3d& b) { return Vec3d{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; };
+        // the two control points farthest apart, then the one farthest from their line, span the plane
+        size_t ia = 0, ib = 0;
+        double best = -1.0;
+        for (size_t i = 1; i < c.size(); ++i) { const double d = len(sub(c[i], c[0])); if (d > best) { best = d; ib = i; } }
+        best = -1.0;
+        for (size_t i = 0; i < c.size(); ++i) { const double d = len(sub(c[i], c[ib])); if (d > best) { best = d; ia = i; } }
+        const Vec3d ab = sub(c[ib], c[ia]);
+        const double span = len(ab);
+        if (!(span > 1e-12)) return false;
+        Vec3d n{};
+        double nBest = 0.0;
+        for (size_t i = 0; i < c.size(); ++i) {
+            const Vec3d cr = cross(ab, sub(c[i], c[ia]));
+            const double l = len(cr);
+            if (l > nBest) { nBest = l; n = cr; }
+        }
+        if (!(nBest > 1e-9 * span * span)) return false; // all on a line
+        n = { n.x / nBest, n.y / nBest, n.z / nBest };
+        for (const Vec3d& pt : c) {
+            const Vec3d d = sub(pt, c[ia]);
+            if (std::fabs(d.x * n.x + d.y * n.y + d.z * n.z) > 1e-6 * span) return false;
+        }
+        return true;
     };
 
     std::set<int> emittedSurfaces;
@@ -1017,6 +1075,61 @@ inline bool ParseIgesCadMesh(std::string_view sv, LoadedMesh3D& mesh) {
                 if (se.toks.size() < 2) return false;
                 int ptsDe = ParseIgesInt(se.toks[1], 0);
                 const IgesEntity* baseSurf = findEnt(ptsDe);
+                // A trimmed face of a planar surface: its model-space boundary curves (the 142 entities' CPTR),
+                // the outer one (or a bilinear patch's own corners when N1 = 0) with the inner ones as holes, instead
+                // of the whole untrimmed base surface (holes filled, round faces drawn square)
+                if (baseSurf && isPlanarSurface(*baseSurf) && se.toks.size() >= 5) {
+                    const int n1 = ParseIgesInt(se.toks[2], 0), n2 = ParseIgesInt(se.toks[3], 0);
+                    auto loopOf = [&](int de142, std::vector<Vec3f>& outLoop) -> bool {
+                        const IgesEntity* c142 = findEnt(de142);
+                        if (!c142 || c142->entityType != 142 || c142->toks.size() < 5) return false;
+                        const IgesEntity* cptr = findEnt(ParseIgesInt(c142->toks[4], 0));
+                        std::vector<Vec3d> pts;
+                        if (!cptr || !sampleCurveEntity(*cptr, pts, depth + 1) || pts.size() < 3) return false;
+                        // a composite curve repeats each joint (one segment's end, the next one's start): drop
+                        // repeated points, the closing one too, or the ear clipper meets zero-length edges
+                        std::vector<Vec3d> uniq;
+                        for (const Vec3d& p : pts) {
+                            if (!uniq.empty() && std::fabs(p.x - uniq.back().x) + std::fabs(p.y - uniq.back().y) + std::fabs(p.z - uniq.back().z) < 1e-9) continue;
+                            uniq.push_back(p);
+                        }
+                        while (uniq.size() > 1 && std::fabs(uniq.front().x - uniq.back().x) + std::fabs(uniq.front().y - uniq.back().y) +
+                                                  std::fabs(uniq.front().z - uniq.back().z) < 1e-9) uniq.pop_back();
+                        for (const Vec3d& p : uniq) outLoop.push_back(ToViewerYUp(totalXf.TransformPoint(p)));
+                        return outLoop.size() >= 3;
+                    };
+                    std::vector<Vec3f> outer;
+                    bool haveOuter = false;
+                    if (n1 != 0) {
+                        haveOuter = loopOf(ParseIgesInt(se.toks[4], 0), outer);
+                    } else {
+                        int K1 = 0, K2 = 0;
+                        std::vector<Vec3d> c;
+                        if (bsplineSurfaceCtrl(*baseSurf, K1, K2, c) && K1 == 1 && K2 == 1) {
+                            for (int idx : { 0, 1, 3, 2 }) outer.push_back(ToViewerYUp(totalXf.TransformPoint(c[static_cast<size_t>(idx)])));
+                            haveOuter = true;
+                        }
+                    }
+                    if (haveOuter && n2 >= 0 && n2 <= 10000 && se.toks.size() >= 5 + static_cast<size_t>(n2)) {
+                        std::vector<std::vector<Vec3f>> holes;
+                        size_t total = outer.size();
+                        for (int k = 0; k < n2; ++k) {
+                            std::vector<Vec3f> h;
+                            if (loopOf(ParseIgesInt(se.toks[5 + static_cast<size_t>(k)], 0), h)) {
+                                total += h.size();
+                                holes.push_back(std::move(h));
+                            }
+                        }
+                        if (mesh.vertices.size() + total <= kMaxVerts && mesh.tris.size() < kMaxTris) {
+                            const size_t before = mesh.tris.size();
+                            MeshBuild3D::EmitPlanarPolygon(mesh, outer, holes);
+                            if (mesh.tris.size() > before) {
+                                emittedSurfaces.insert(ptsDe);
+                                return true;
+                            }
+                        }
+                    }
+                }
                 if (baseSurf) {
                     if (baseSurf->entityType == 128 || baseSurf->entityType == 120 || baseSurf->entityType == 122) {
                         if (emittedSurfaces.insert(ptsDe).second || se.transformPtr != 0) {
