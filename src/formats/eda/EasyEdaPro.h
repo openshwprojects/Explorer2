@@ -721,9 +721,11 @@ inline bool ParseEasyEdaProFile(const uint8_t* data, size_t size, const std::wst
         if (!ZipDeflate::ListZipEntriesFromMemory(data, size, zEntries) || zEntries.empty()) {
             return false;
         }
+        std::unordered_map<std::string, const ZipDeflate::ArchiveItemMeta*> byPath;
         auto extract = [&](const std::string& name, std::string& text) {
             std::vector<uint8_t> b;
-            if (!ZipDeflate::ExtractZipEntryFromMemory(data, size, name.c_str(), b) || b.empty()) return false;
+            const auto it = byPath.find(name);
+            if (it == byPath.end() || !ZipDeflate::ExtractZipEntryFromMemory(data, size, *it->second, b) || b.empty()) return false;
             text.assign(b.begin(), b.end());
             return true;
         };
@@ -739,6 +741,7 @@ inline bool ParseEasyEdaProFile(const uint8_t* data, size_t size, const std::wst
         for (const auto& ze : zEntries) {
             if (ze.isDirectory) continue;
             const std::string p = PathUtils::WideToUtf8(ze.pathInArchive);
+            byPath[p] = &ze;
             const std::wstring low = PathUtils::ToLower(ze.pathInArchive);
             const std::wstring e5 = low.size() > 5 ? low.substr(low.size() - 5) : std::wstring();
             if (e5 == L".epcb") epcbPaths.push_back(p);
