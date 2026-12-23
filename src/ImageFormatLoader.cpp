@@ -7,12 +7,14 @@
 #include "JsonDom.h"
 #include "ByteIO.h"
 #include "FaxDecoder.h"
+#include "Base64.h"
 #if defined(_WIN32) || defined(E2_WIN32_HAL)
 // Windows codecs: WIC (JPEG / PNG inside other formats, HEIF), DirectWrite and GDI (fonts, metafiles), Media
 // Foundation (HEVC, H.264). On Linux with E2_WIN32_HAL, WIC is supplied by linux/win32_hal/src/WicHal.cpp.
 #include "OsCompat.h"
 #include <wrl/client.h>
 #include <wincodec.h>
+#include <d2d1.h>
 #include <dwrite_3.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -29,15 +31,22 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <deque>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
 
 namespace Explorer2 {
@@ -56,8 +65,6 @@ namespace {
 #include "formats/images/Dds.h"
 #include "formats/images/Xbm.h"
 #include "formats/images/Xpm.h"
-#include "formats/images/Svg.h"
-
 } // namespace
 
 #include "formats/images/Pam.h"
@@ -107,6 +114,9 @@ namespace {
 #include "formats/images/OpenTypeFontOtf.h"
 #include "formats/images/WoffFont.h"
 #include "formats/images/Woff2Font.h"
+#include "formats/common/VectorCanvas.h"
+#include "formats/common/TextOutline.h"
+#include "formats/images/Svg.h"
 #include "formats/images/WindowsCursorCur.h"
 #include "formats/raw/CanonCr2.h"
 #include "formats/raw/CanonCr3.h"
@@ -265,7 +275,7 @@ try {
     } else if (extLower == L".svgz") {
         ok = Formats::DecodeSVGZ(data, size, maxDimension, outInfo);
     } else if (extLower == L".svg") {
-        ok = DecodeSVG(data, size, maxDimension, outInfo);
+        ok = Formats::DecodeSVG(data, size, maxDimension, outInfo);
     } else if (extLower == L".dds") {
         ok = DecodeDDS(data, size, outInfo);
     } else if (extLower == L".xbm") {

@@ -4724,6 +4724,81 @@ void RunFormatTestsImages(TestCounter& tc) {
                    (bgPx[3] == 0);
         }
         tc.Record(ggOk, L"Stage15.Images.Svg_GroupTransformStackDefsSkipAndGradients");
+
+        // What drawing programs write: each piece is drawn and one or more pixels are looked at.
+        // rgba: the colour with the alpha that is expected there, within a small tolerance
+        struct Probe { uint32_t x, y; uint32_t rgba; };
+        const auto check = [&](const wchar_t* name, const std::string& inner, std::initializer_list<Probe> probes) {
+            const std::vector<uint8_t> file = strToBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 128 128\">" + inner + "</svg>");
+            ExtendedImageInfo pic;
+            std::wstring why;
+            if (!ImageFormatLoader::DecodeImageMemory(file.data(), file.size(), L".svg", 128, pic) || pic.width != 128u || pic.height != 128u) {
+                tc.Record(false, name, L"not drawn");
+                return;
+            }
+            for (const Probe& p : probes) {
+                const uint8_t* q = &pic.bgraPixels[(static_cast<size_t>(p.y) * 128u + p.x) * 4u];
+                const int a = static_cast<int>(p.rgba & 255u);
+                const int want[4] = { static_cast<int>(p.rgba >> 8 & 255u) * a / 255, static_cast<int>(p.rgba >> 16 & 255u) * a / 255, static_cast<int>(p.rgba >> 24) * a / 255, a };
+                bool good = true;
+                for (int c = 0; c < 4; ++c) good = good && std::abs(q[c] - want[c]) <= 6;
+                if (!good) why += L" (" + std::to_wstring(p.x) + L"," + std::to_wstring(p.y) + L") is " + std::to_wstring(q[2]) + L"," + std::to_wstring(q[1]) + L"," + std::to_wstring(q[0]) + L"," + std::to_wstring(q[3]);
+            }
+            tc.Record(why.empty(), name, why);
+        };
+        constexpr uint32_t kRed = 0xFF0000FFu, kBlue = 0x0000FFFFu, kGreen = 0x008000FFu, kNone = 0u;
+        check(L"Stage15.Images.Svg_SmoothEdgesAndGroupOpacity",
+              "<rect x=\"10.5\" y=\"10\" width=\"20\" height=\"20\" fill=\"red\"/>"
+              "<g opacity=\".5\"><rect x=\"50\" y=\"50\" width=\"40\" height=\"40\" fill=\"blue\"/><rect x=\"60\" y=\"60\" width=\"40\" height=\"40\" fill=\"red\"/></g>",
+              { { 10, 20, 0xFF000080u }, { 20, 20, kRed }, { 30, 20, 0xFF000080u }, { 55, 55, 0x0000FF80u }, { 70, 70, 0xFF000080u } });
+        check(L"Stage15.Images.Svg_ClipPathAndMask",
+              "<clipPath id=\"c\"><circle cx=\"32\" cy=\"32\" r=\"20\"/></clipPath><rect width=\"64\" height=\"64\" fill=\"red\" clip-path=\"url(#c)\"/>"
+              "<mask id=\"m\"><rect x=\"64\" width=\"32\" height=\"64\" fill=\"white\"/><rect x=\"96\" width=\"32\" height=\"64\" fill=\"#fff\" fill-opacity=\".5\"/></mask>"
+              "<rect x=\"64\" width=\"64\" height=\"64\" fill=\"blue\" mask=\"url(#m)\"/>",
+              { { 32, 32, kRed }, { 4, 4, kNone }, { 47, 47, kNone }, { 80, 32, kBlue }, { 110, 32, 0x0000FF80u } });
+        check(L"Stage15.Images.Svg_PatternMarkerDashes",
+              "<pattern id=\"p\" width=\"16\" height=\"16\" patternUnits=\"userSpaceOnUse\"><rect width=\"8\" height=\"16\" fill=\"red\"/></pattern><rect width=\"64\" height=\"32\" fill=\"url(#p)\"/>"
+              "<marker id=\"k\" markerWidth=\"4\" markerHeight=\"4\" refX=\"2\" refY=\"2\" orient=\"auto\"><path d=\"M0 0L4 2L0 4z\" fill=\"blue\"/></marker>"
+              "<path d=\"M16 64V112\" stroke=\"green\" stroke-width=\"4\" marker-end=\"url(#k)\"/>"
+              "<path d=\"M40 80H120\" stroke=\"red\" stroke-width=\"8\" stroke-dasharray=\"20 10\"/>",
+              { { 4, 16, kRed }, { 12, 16, kNone }, { 20, 16, kRed }, { 28, 16, kNone }, { 16, 80, kGreen }, { 10, 105, kBlue }, { 22, 105, kBlue }, { 50, 80, kRed }, { 65, 80, kNone }, { 80, 80, kRed } });
+        check(L"Stage15.Images.Svg_CssRulesUseAndSymbols",
+              "<style><![CDATA[ .a{fill:red} #b , .none { fill : blue !important } g > rect.c { fill: var(--k, green) } ]]></style>"
+              "<rect class=\"a\" width=\"32\" height=\"32\" fill=\"blue\"/><rect id=\"b\" x=\"32\" width=\"32\" height=\"32\" style=\"fill:red\"/><g><rect class=\"c\" x=\"64\" width=\"32\" height=\"32\"/></g>"
+              "<symbol id=\"s\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"5\"/></symbol><use xlink:href=\"#s\" x=\"0\" y=\"64\" width=\"64\" height=\"64\" fill=\"red\"/>"
+              "<use href=\"#b\" x=\"40\" y=\"70\" transform=\"translate(10 0)\"/>",
+              { { 16, 16, kRed }, { 48, 16, kBlue }, { 80, 16, kGreen }, { 32, 80, kRed }, { 32, 110, kNone }, { 90, 80, kBlue } });
+        check(L"Stage15.Images.Svg_FiltersOffsetAndFlood",
+              "<filter id=\"f\" x=\"0\" y=\"0\" width=\"2\" height=\"2\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"blue\"/><feComposite operator=\"in\" in2=\"SourceAlpha\"/><feOffset dx=\"30\" dy=\"30\" result=\"o\"/>"
+              "<feMerge><feMergeNode in=\"o\"/><feMergeNode in=\"SourceGraphic\"/></feMerge></filter><rect x=\"20\" y=\"20\" width=\"40\" height=\"40\" fill=\"red\" filter=\"url(#f)\"/>",
+              { { 30, 30, kRed }, { 55, 55, kRed }, { 75, 75, kBlue }, { 75, 30, kNone } });
+
+        // Text: a capital I in a big size fills the column it stands in; the same letters set to the right end elsewhere
+        const auto countText = [&](const std::string& inner, uint32_t x0, uint32_t x1) {
+            const std::vector<uint8_t> file = strToBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\">" + inner + "</svg>");
+            ExtendedImageInfo pic;
+            size_t n = 0;
+            if (!ImageFormatLoader::DecodeImageMemory(file.data(), file.size(), L".svg", 128, pic) || pic.width != 128u) return n;
+            for (uint32_t y = 0; y < pic.height; ++y) for (uint32_t x = x0; x < x1; ++x) if (pic.bgraPixels[(static_cast<size_t>(y) * 128u + x) * 4u + 3u] > 128u) ++n;
+            return n;
+        };
+        const std::string startText = "<text x=\"64\" y=\"80\" font-family=\"Arial, sans-serif\" font-size=\"40\">HH</text>";
+        const std::string endText = "<text x=\"64\" y=\"80\" font-family=\"Arial, sans-serif\" font-size=\"40\" text-anchor=\"end\">H<tspan font-weight=\"bold\">H</tspan></text>";
+        const size_t startLeft = countText(startText, 0, 64), startRight = countText(startText, 64, 128), endLeft = countText(endText, 0, 64), endRight = countText(endText, 64, 128);
+        tc.Record(startLeft == 0u && startRight > 300u && endRight == 0u && endLeft > startRight, L"Stage15.Images.Svg_TextAndAnchor",
+                  std::to_wstring(startLeft) + L" " + std::to_wstring(startRight) + L" " + std::to_wstring(endLeft) + L" " + std::to_wstring(endRight));
+
+        // A file of symbols or letters only is drawn as a sheet; one that refers to itself ends
+        const std::vector<uint8_t> font = strToBytes(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><font horiz-adv-x=\"1000\"><font-face units-per-em=\"1000\" ascent=\"800\"/>"
+            "<glyph unicode=\"a\" d=\"M0 0H1000V800H0z\"/><glyph unicode=\"b\" d=\"M0 0H1000V800H0z\"/></font></defs></svg>");
+        const std::vector<uint8_t> loop = strToBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><g id=\"a\"><use href=\"#b\"/><rect width=\"8\" height=\"8\"/></g><g id=\"b\"><use href=\"#a\"/></g></svg>");
+        const std::vector<uint8_t> nothing = strToBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><g fill=\"none\"><rect width=\"8\" height=\"8\"/></g></svg>");
+        ExtendedImageInfo sheet, looped, empty;
+        const bool sheetOk = ImageFormatLoader::DecodeImageMemory(font.data(), font.size(), L".svg", 128, sheet) && sheet.width == 128u && sheet.height == 64u &&
+                             sheet.bgraPixels[(32u * 128u + 32u) * 4u + 3u] == 255u && sheet.bgraPixels[(32u * 128u + 96u) * 4u + 3u] == 255u && sheet.bgraPixels[(32u * 128u + 64u) * 4u + 3u] == 0u;
+        tc.Record(sheetOk && ImageFormatLoader::DecodeImageMemory(loop.data(), loop.size(), L".svg", 64, looped) &&
+                  !ImageFormatLoader::DecodeImageMemory(nothing.data(), nothing.size(), L".svg", 64, empty), L"Stage15.Images.Svg_FontSheetSelfReferenceAndEmpty");
     }
 
     // 26. Pure-C++ Windows Metafile (.wmf Aldus Placeable) & Enhanced Metafile (.emf Paths/Transforms/4x4 AA)
