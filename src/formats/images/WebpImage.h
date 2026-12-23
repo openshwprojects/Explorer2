@@ -15,80 +15,142 @@ inline uint32_t DivRoundUpU32(uint32_t num, uint32_t den) {
     return (num + den - 1u) / den;
 }
 
-inline bool ReadVp8lPrefixCode(DetailBrotli::BitReader& br, uint32_t alphabetSize, DetailBrotli::PrefixTree& outTree) {
-    bool isSimple = br.ReadBits(1u) != 0u;
-    if (br.eof) return false;
-    if (isSimple) {
-        uint32_t numSyms = br.ReadBits(1u) + 1u;
-        uint32_t isFirst8 = br.ReadBits(1u);
-        uint32_t s0 = br.ReadBits(isFirst8 ? 8u : 1u);
-        if (br.eof || s0 >= alphabetSize) return false;
-        if (numSyms == 1u) {
-            outTree.isSingle = true;
-            outTree.singleSym = s0;
-            outTree.maxLen = 0u;
-            outTree.table.clear();
-            return true;
+// Bits come lowest first. Zeros follow the end of the data, and Eof tells that some of them have been used.
+struct Vp8lBits {
+    const uint8_t* p;
+    const uint8_t* end;
+    uint64_t value = 0;
+    uint32_t have = 0;
+    uint32_t zeros = 0; // how many of them are from behind the end
+
+    Vp8lBits(const uint8_t* d, size_t n) : p(d), end(d + n) {}
+    bool Eof() const { return have < zeros; }
+    void Fill() { // at least 56 bits
+        if (end - p >= 8) {
+            value |= ByteIO::RdU64LE(p) << have;
+            p += (63u - have) >> 3u;
+            have |= 56u;
+            return;
         }
-        uint32_t s1 = br.ReadBits(8u);
-        if (br.eof || s1 >= alphabetSize || s1 == s0) return false;
-        outTree.isSingle = false;
-        outTree.maxLen = 1u;
-        outTree.table.resize(2u);
-        outTree.table[0] = (1u << 16u) | s0;
-        outTree.table[1] = (1u << 16u) | s1;
+        for (; have <= 56u; have += 8u) {
+            if (p < end) value |= static_cast<uint64_t>(*p++) << have;
+            else zeros += 8u;
+        }
+    }
+    void Drop(uint32_t n) { value >>= n; have -= n; }
+    uint32_t ReadBits(uint32_t n) {
+        if (have < n) Fill();
+        const uint32_t v = static_cast<uint32_t>(value & ((1ull << n) - 1u));
+        Drop(n);
+        return v;
+    }
+};
+
+// A prefix code: a table for the first bits and, for longer codes, further ones behind it
+struct Vp8lCode {
+    static constexpr uint32_t kFirstBits = 9u;
+    std::vector<uint32_t> table; // length << 16 | symbol, or 1 << 31 | bits of the further table << 16 | where it starts
+    uint32_t mask = 0;
+
+    bool Build(const std::vector<uint8_t>& lengths) {
+        uint32_t count[16] = {}, longest = 0u, used = 0u, last = 0u, room = 0u;
+        for (uint32_t s = 0; s < lengths.size(); ++s) {
+            if (lengths[s] == 0u) continue;
+            ++count[lengths[s]]; ++used; last = s;
+            longest = std::max<uint32_t>(longest, lengths[s]);
+            room += 1u << (15u - lengths[s]);
+        }
+        if (used == 1u) { Only(last); return true; }
+        if (used == 0u || room != 1u << 15u) return false;
+
+        uint32_t next[16] = {};
+        for (uint32_t l = 1u; l < 16u; ++l) next[l] = (next[l - 1u] + count[l - 1u]) << 1u;
+        const uint32_t firstBits = std::min(longest, kFirstBits);
+        mask = (1u << firstBits) - 1u;
+        std::vector<uint16_t> codes(lengths.size());
+        uint8_t further[1u << kFirstBits] = {};
+        for (uint32_t s = 0; s < lengths.size(); ++s) {
+            const uint32_t l = lengths[s];
+            if (l == 0u) continue;
+            uint32_t code = 0u;
+            for (uint32_t c = next[l]++, i = 0; i < l; ++i, c >>= 1u) code = (code << 1u) | (c & 1u);
+            codes[s] = static_cast<uint16_t>(code);
+            if (l > firstBits) further[code & mask] = std::max(further[code & mask], static_cast<uint8_t>(l - firstBits));
+        }
+        table.assign(mask + 1u, 0u);
+        for (uint32_t i = 0; i <= mask; ++i) {
+            if (further[i] == 0u) continue;
+            table[i] = 1u << 31u | static_cast<uint32_t>(further[i]) << 16u | static_cast<uint32_t>(table.size());
+            table.resize(table.size() + (size_t{ 1 } << further[i]));
+        }
+        for (uint32_t s = 0; s < lengths.size(); ++s) {
+            const uint32_t l = lengths[s];
+            if (l == 0u) continue;
+            const uint32_t entry = l << 16u | s;
+            if (l <= firstBits) {
+                for (uint32_t i = codes[s]; i <= mask; i += 1u << l) table[i] = entry;
+            } else {
+                const uint32_t first = table[codes[s] & mask], size = 1u << ((first >> 16u) & 0xFu);
+                for (uint32_t i = codes[s] >> firstBits; i < size; i += 1u << (l - firstBits)) table[(first & 0xFFFFu) + i] = entry;
+            }
+        }
         return true;
+    }
+    void Only(uint32_t symbol) { table.assign(1u, symbol); mask = 0u; } // takes no bits at all
+
+    // The caller sees to it that 15 bits are there
+    uint32_t Next(Vp8lBits& br) const {
+        uint32_t e = table[br.value & mask];
+        if ((e >> 31u) != 0u) e = table[(e & 0xFFFFu) + ((br.value >> kFirstBits) & ((1u << ((e >> 16u) & 0xFu)) - 1u))];
+        br.Drop(e >> 16u);
+        return e & 0xFFFFu;
+    }
+};
+
+inline bool ReadVp8lPrefixCode(Vp8lBits& br, uint32_t alphabetSize, Vp8lCode& out) {
+    std::vector<uint8_t> lengths(alphabetSize, 0u);
+    if (br.ReadBits(1u) != 0u) { // one or two symbols, spelled out
+        const bool two = br.ReadBits(1u) != 0u;
+        const uint32_t a = br.ReadBits(br.ReadBits(1u) != 0u ? 8u : 1u);
+        const uint32_t b = two ? br.ReadBits(8u) : a;
+        if (br.Eof() || a >= alphabetSize || b >= alphabetSize) return false;
+        lengths[a] = lengths[b] = 1u;
+        return out.Build(lengths);
     }
 
     static constexpr uint8_t kClOrder[19] = {
         17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
     };
-    uint32_t numCl = br.ReadBits(4u) + 4u;
-    if (br.eof) return false;
-    uint8_t clLengths[19] = {};
-    for (uint32_t i = 0; i < numCl; ++i) {
-        clLengths[kClOrder[i]] = static_cast<uint8_t>(br.ReadBits(3u));
-    }
-    if (br.eof) return false;
-
-    DetailBrotli::PrefixTree clTree;
-    if (!clTree.BuildFromLengths(clLengths, 19u)) return false;
+    const uint32_t numCl = br.ReadBits(4u) + 4u;
+    std::vector<uint8_t> clLengths(19u, 0u);
+    for (uint32_t i = 0; i < numCl; ++i) clLengths[kClOrder[i]] = static_cast<uint8_t>(br.ReadBits(3u));
+    Vp8lCode clCode;
+    if (br.Eof() || !clCode.Build(clLengths)) return false;
 
     uint32_t maxSymbol = alphabetSize;
     if (br.ReadBits(1u) != 0u) {
-        uint32_t lenNbits = 2u + 2u * br.ReadBits(3u);
-        maxSymbol = 2u + br.ReadBits(lenNbits);
-        if (br.eof || maxSymbol > alphabetSize) maxSymbol = alphabetSize;
+        maxSymbol = 2u + br.ReadBits(2u + 2u * br.ReadBits(3u));
+        if (maxSymbol > alphabetSize) return false;
     }
 
-    std::vector<uint8_t> lengths(alphabetSize, 0u);
     uint8_t prevNonZero = 8u;
-    uint32_t sym = 0u;
-    while (sym < alphabetSize && maxSymbol > 0u) {
-        --maxSymbol;
-        uint32_t code = 0u;
-        if (!clTree.Decode(br, code)) return false;
+    for (uint32_t sym = 0u; sym < alphabetSize && maxSymbol > 0u; --maxSymbol) {
+        br.Fill();
+        const uint32_t code = clCode.Next(br);
         if (code < 16u) {
             lengths[sym++] = static_cast<uint8_t>(code);
             if (code != 0u) prevNonZero = static_cast<uint8_t>(code);
-        } else if (code == 16u) {
-            uint32_t rep = 3u + br.ReadBits(2u);
-            if (br.eof || sym + rep > alphabetSize) return false;
-            for (uint32_t k = 0; k < rep; ++k) lengths[sym++] = prevNonZero;
-        } else if (code == 17u) {
-            uint32_t rep = 3u + br.ReadBits(3u);
-            if (br.eof || sym + rep > alphabetSize) return false;
-            sym += rep;
-        } else {
-            uint32_t rep = 11u + br.ReadBits(7u);
-            if (br.eof || sym + rep > alphabetSize) return false;
-            sym += rep;
+            continue;
         }
+        const uint32_t rep = code == 16u ? 3u + br.ReadBits(2u) : code == 17u ? 3u + br.ReadBits(3u) : 11u + br.ReadBits(7u);
+        if (br.Eof() || sym + rep > alphabetSize) return false;
+        if (code == 16u) std::fill_n(lengths.begin() + sym, rep, prevNonZero);
+        sym += rep;
     }
-    return outTree.BuildFromLengths(lengths.data(), alphabetSize);
+    return !br.Eof() && out.Build(lengths);
 }
 
-inline uint32_t DecodeVp8lLzPrefix(DetailBrotli::BitReader& br, uint32_t prefixCode) {
+inline uint32_t DecodeVp8lLzPrefix(Vp8lBits& br, uint32_t prefixCode) {
     if (prefixCode < 4u) return prefixCode + 1u;
     uint32_t extra = (prefixCode - 2u) >> 1u;
     uint32_t offset = (2u + (prefixCode & 1u)) << extra;
@@ -166,7 +228,7 @@ struct Vp8lTransformRecord {
 };
 
 inline bool DecodeVp8lImageStream(
-    DetailBrotli::BitReader& br, uint32_t width, uint32_t height, bool isRootLevel, int depth,
+    Vp8lBits& br, uint32_t width, uint32_t height, bool isRootLevel, int depth,
     std::vector<uint32_t>& outArgb)
 {
     if (depth > 4 || width == 0 || height == 0 || width > 16384 || height > 16384) return false;
@@ -178,7 +240,7 @@ inline bool DecodeVp8lImageStream(
     if (isRootLevel) {
         while (br.ReadBits(1u) != 0u) {
             uint8_t trType = static_cast<uint8_t>(br.ReadBits(2u));
-            if (br.eof || (seenMask & (1u << trType)) != 0u) return false;
+            if (br.Eof() || (seenMask & (1u << trType)) != 0u) return false;
             seenMask |= static_cast<uint8_t>(1u << trType);
 
             Vp8lTransformRecord tr;
@@ -193,7 +255,6 @@ inline bool DecodeVp8lImageStream(
                 // SubtractGreen has no sub-stream
             } else { // ColorIndexing (palette)
                 uint32_t palSize = br.ReadBits(8u) + 1u;
-                if (br.eof) return false;
                 if (!DecodeVp8lImageStream(br, palSize, 1u, false, depth + 1, tr.data)) return false;
                 for (uint32_t i = 1u; i < palSize; ++i) {
                     tr.data[i] = AddArgbBytes(tr.data[i], tr.data[i - 1u]);
@@ -213,7 +274,7 @@ inline bool DecodeVp8lImageStream(
     uint32_t colorCacheSize = 0u;
     if (br.ReadBits(1u) != 0u) {
         colorCacheBits = br.ReadBits(4u);
-        if (br.eof || colorCacheBits < 1u || colorCacheBits > 11u) return false;
+        if (br.Eof() || colorCacheBits < 1u || colorCacheBits > 11u) return false;
         colorCacheSize = 1u << colorCacheBits;
     }
 
@@ -227,27 +288,31 @@ inline bool DecodeVp8lImageStream(
         huffGridW = DivRoundUpU32(curW, 1u << huffBits);
         uint32_t huffGridH = DivRoundUpU32(height, 1u << huffBits);
         if (!DecodeVp8lImageStream(br, huffGridW, huffGridH, false, depth + 1, huffImage)) return false;
-        for (uint32_t px : huffImage) {
-            uint32_t grp = (px >> 8u) & 0xFFFFu;
-            if (grp + 1u > numHuffGroups) numHuffGroups = grp + 1u;
+        for (uint32_t& px : huffImage) {
+            px = (px >> 8u) & 0xFFFFu;
+            numHuffGroups = std::max(numHuffGroups, px + 1u);
         }
-        if (numHuffGroups > 4096u) return false;
     }
 
-    struct HuffGroup {
-        DetailBrotli::PrefixTree trees[5];
-    };
-    std::vector<HuffGroup> groups(numHuffGroups);
-    uint32_t greenAlphaSize = 256u + 24u + colorCacheSize;
-    for (uint32_t g = 0; g < numHuffGroups; ++g) {
-        if (!ReadVp8lPrefixCode(br, greenAlphaSize, groups[g].trees[0]) ||
-            !ReadVp8lPrefixCode(br, 256u,           groups[g].trees[1]) ||
-            !ReadVp8lPrefixCode(br, 256u,           groups[g].trees[2]) ||
-            !ReadVp8lPrefixCode(br, 256u,           groups[g].trees[3]) ||
-            !ReadVp8lPrefixCode(br, 40u,            groups[g].trees[4])) {
+    // The file has codes for every number below the highest; only those in use are kept
+    using HuffGroup = std::array<Vp8lCode, 5>;
+    std::vector<HuffGroup> groups;
+    std::vector<uint32_t> groupAt(numHuffGroups, huffImage.empty() ? 1u : 0u);
+    for (uint32_t px : huffImage) groupAt[px] = 1u;
+    size_t entries = 0;
+    for (uint32_t& at : groupAt) {
+        HuffGroup g;
+        if (!ReadVp8lPrefixCode(br, 256u + 24u + colorCacheSize, g[0]) || !ReadVp8lPrefixCode(br, 256u, g[1]) ||
+            !ReadVp8lPrefixCode(br, 256u, g[2]) || !ReadVp8lPrefixCode(br, 256u, g[3]) || !ReadVp8lPrefixCode(br, 40u, g[4])) {
             return false;
         }
+        if (at == 0u) continue;
+        at = static_cast<uint32_t>(groups.size());
+        for (const Vp8lCode& c : g) entries += c.table.size();
+        if (entries > 64u * 1024u * 1024u) return false;
+        groups.push_back(std::move(g));
     }
+    for (uint32_t& px : huffImage) px = groupAt[px];
 
     // RFC 9649 Table 1: 120 2D neighborhood distance codes (dx, dy)
     static constexpr int8_t kDistLut2D[120][2] = {
@@ -273,57 +338,57 @@ inline bool DecodeVp8lImageStream(
 
     const size_t totalPx = static_cast<size_t>(curW) * height;
     std::vector<uint32_t> codedPx(totalPx, 0u);
-    size_t pos = 0;
-    while (pos < totalPx) {
-        uint32_t grpIdx = 0u;
-        if (!huffImage.empty()) {
-            uint32_t x = static_cast<uint32_t>(pos % curW);
-            uint32_t y = static_cast<uint32_t>(pos / curW);
-            uint32_t metaPx = huffImage[static_cast<size_t>(y >> huffBits) * huffGridW + (x >> huffBits)];
-            grpIdx = (metaPx >> 8u) & 0xFFFFu;
-        }
-        const auto& grp = groups[grpIdx];
+    const HuffGroup* grp = &groups[0];
+    const uint32_t huffMask = huffImage.empty() ? ~0u : (1u << huffBits) - 1u;
+    uint32_t col = 0, row = 0;
+    for (size_t pos = 0; pos < totalPx;) {
+        if ((col & huffMask) == 0u && !huffImage.empty()) grp = &groups[huffImage[static_cast<size_t>(row >> huffBits) * huffGridW + (col >> huffBits)]];
 
-        uint32_t s = 0u;
-        if (!grp.trees[0].Decode(br, s)) return false;
-        if (s < 256u) {
-            uint32_t r = 0u, b = 0u, a = 0u;
-            if (!grp.trees[1].Decode(br, r) || !grp.trees[2].Decode(br, b) || !grp.trees[3].Decode(br, a)) {
-                return false;
-            }
-            uint32_t argb = (a << 24u) | (r << 16u) | (s << 8u) | b;
-            codedPx[pos++] = argb;
-            insertCache(argb);
-        } else if (s < 280u) {
-            uint32_t len = DecodeVp8lLzPrefix(br, s - 256u);
-            uint32_t distSym = 0u;
-            if (!grp.trees[4].Decode(br, distSym)) return false;
-            uint32_t distCode = DecodeVp8lLzPrefix(br, distSym);
-            if (br.eof) return false;
+        br.Fill();
+        const uint32_t s = (*grp)[0].Next(br);
+        if (s >= 256u && s < 280u) {
+            const uint32_t len = DecodeVp8lLzPrefix(br, s - 256u);
+            br.Fill();
+            const uint32_t distCode = DecodeVp8lLzPrefix(br, (*grp)[4].Next(br));
+            if (br.Eof()) return false;
 
-            int64_t dist = 1;
+            int64_t dist = static_cast<int64_t>(distCode) - 120;
             if (distCode <= 120u) {
-                int dx = kDistLut2D[distCode - 1u][0];
-                int dy = kDistLut2D[distCode - 1u][1];
-                dist = static_cast<int64_t>(dy) * static_cast<int64_t>(curW) + dx;
-                if (dist < 1) dist = 1;
-            } else {
-                dist = static_cast<int64_t>(distCode) - 120;
+                const int8_t* d = kDistLut2D[distCode - 1u];
+                dist = std::max<int64_t>(1, d[1] * static_cast<int64_t>(curW) + d[0]);
             }
-            if (static_cast<size_t>(dist) > pos || pos + len > totalPx) return false;
-            for (uint32_t k = 0; k < len; ++k) {
-                uint32_t v = codedPx[pos - static_cast<size_t>(dist)];
-                codedPx[pos++] = v;
-                insertCache(v);
+            if (static_cast<size_t>(dist) > pos || len > totalPx - pos) return false;
+            for (uint32_t k = 0; k < len; ++k, ++pos) {
+                codedPx[pos] = codedPx[pos - static_cast<size_t>(dist)];
+                insertCache(codedPx[pos]);
             }
+            col += len;
+            if (col >= curW) {
+                row += col / curW;
+                col %= curW;
+            }
+            if (!huffImage.empty() && pos < totalPx) grp = &groups[huffImage[static_cast<size_t>(row >> huffBits) * huffGridW + (col >> huffBits)]];
+            continue;
+        }
+        uint32_t argb = 0u;
+        if (s < 256u) {
+            argb = s << 8u;
+            argb |= (*grp)[1].Next(br) << 16u;
+            argb |= (*grp)[2].Next(br);
+            br.Fill();
+            argb |= (*grp)[3].Next(br) << 24u;
         } else {
-            uint32_t cIdx = s - 280u;
-            if (cIdx >= colorCacheSize) return false;
-            uint32_t argb = cache[cIdx];
-            codedPx[pos++] = argb;
-            insertCache(argb);
+            argb = cache[s - 280u];
+        }
+        codedPx[pos++] = argb;
+        insertCache(argb);
+        if (++col == curW) {
+            col = 0u;
+            ++row;
+            if (br.Eof()) return false;
         }
     }
+    if (br.Eof()) return false;
 
     // Undo transforms in reverse order!
     for (int ti = static_cast<int>(transforms.size()) - 1; ti >= 0; --ti) {
@@ -409,12 +474,12 @@ inline bool DecodeVp8lImageStream(
 
 inline bool DecodeVp8lChunk(const uint8_t* ptr, size_t len, uint32_t& outW, uint32_t& outH, bool& outHasAlpha, std::vector<uint32_t>& outArgb) {
     if (!ptr || len < 5 || ptr[0] != 0x2Fu) return false;
-    DetailBrotli::BitReader br(ptr + 1, len - 1);
+    Vp8lBits br(ptr + 1, len - 1);
     outW = br.ReadBits(14u) + 1u;
     outH = br.ReadBits(14u) + 1u;
     outHasAlpha = br.ReadBits(1u) != 0u;
     uint32_t ver = br.ReadBits(3u);
-    if (br.eof || ver != 0u) return false;
+    if (br.Eof() || ver != 0u) return false;
     return DecodeVp8lImageStream(br, outW, outH, true, 0, outArgb);
 }
 
@@ -433,7 +498,7 @@ inline bool DecodeWebpAlphaChunk(const uint8_t* ptr, size_t len, uint32_t w, uin
         std::memcpy(outAlpha.data(), ptr + 1, nPx);
     } else {
         // Synthesize 5-byte VP8L header + raw lossless stream (RFC 9649 Section 2.7.2: ALPH comp=1 is a headerless VP8L ImageStream!)
-        DetailBrotli::BitReader br(ptr + 1, len - 1);
+        Vp8lBits br(ptr + 1, len - 1);
         std::vector<uint32_t> argb;
         if (!DecodeVp8lImageStream(br, w, h, true, 0, argb) || argb.size() != nPx) return false;
         for (size_t i = 0; i < nPx; ++i) outAlpha[i] = static_cast<uint8_t>((argb[i] >> 8u) & 0xFFu); // green channel!
