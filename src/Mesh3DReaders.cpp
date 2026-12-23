@@ -7,6 +7,7 @@
 #include "PathUtils.h"
 #include "ZipDeflate.h"
 #include "StreamCodecs.h"
+#include "Blosc.h"
 #include "Base64.h"
 #include "Ole2Compound.h"
 #include "CharConvCompat.h"
@@ -23,6 +24,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <array>
+#include <bit>
 #include <functional>
 #include <numeric>
 #include <limits>

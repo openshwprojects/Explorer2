@@ -91,6 +91,9 @@ a drawing wider than 16,384 dots. The checksums in the tests come from libtiff's
 pictures and texts made for the test; the checksums are of the pages as its `ddjvu` shows them.
 `docs/djvu_fax_letters.djvu` holds fax Group 4 strips packed by libtiff; the checksums are of the drawn picture.
 
+`3d/smoke_plume.vdb` is a frame of a small smoke simulation, written by Blender 2.79 with OpenVDB 3.1.
+`3d/level_sets_stream.vdb` was written by a script that follows the OpenVDB sources.
+
 ## Adding a sample
 
 Add a file here only if you made it yourself or its licence clearly allows redistribution, and

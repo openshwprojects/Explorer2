@@ -1259,10 +1259,19 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
                   std::fabs(mSpz.bboxMax.y - 16.0f) < 0.05f,
                   L"Stage15.3D.SplatVdb.SampleNianticSPZ",
                   L"verts=" + std::to_wstring(mSpz.rawVertexCount) + L" maxY=" + std::to_wstring(mSpz.bboxMax.y));
-        tc.Record(okVdb && mVdb.loadedOk && mVdb.rawTriangleCount == 28 &&
-                  std::fabs(mVdb.bboxMax.x - 3.0f) < 0.05f && std::fabs(mVdb.bboxMax.y - 3.0f) < 0.05f,
+        // Written by Blender 2.79 (OpenVDB 3.1): six grids packed with Blosc, half precision
+        tc.Record(okVdb && mVdb.loadedOk && mVdb.rawTriangleCount == 516 && mVdb.formatName.find(L"density, 6 grids") != std::wstring::npos &&
+                  std::fabs(mVdb.bboxMax.z - 0.763f) < 0.001f && std::fabs(mVdb.bboxMax.y - 0.8001f) < 0.001f,
                   L"Stage15.3D.SplatVdb.SampleSparseVolumeVDB",
-                  L"verts=" + std::to_wstring(mVdb.rawVertexCount) + L" tris=" + std::to_wstring(mVdb.rawTriangleCount));
+                  L"verts=" + std::to_wstring(mVdb.rawVertexCount) + L" tris=" + std::to_wstring(mVdb.rawTriangleCount) + L" " + mVdb.formatName);
+
+        // Two balls of radius 6 as level sets, zlib, without grid offsets, and a grid of another kind between them
+        LoadedMesh3D mLevels;
+        const bool okLevels = Model3DViewer::InspectMeshFile(td3dDir + L"\\level_sets_stream.vdb", mLevels);
+        tc.Record(okLevels && mLevels.rawTriangleCount == 2616 && std::fabs(mLevels.bboxMin.x - 4.0f) < 0.1f &&
+                  std::fabs(mLevels.bboxMax.x - 34.0f) < 0.1f && std::fabs(mLevels.bboxMax.y - 16.0f) < 0.1f,
+                  L"Stage15.3D.SplatVdb.LevelSetsInAStream",
+                  L"tris=" + std::to_wstring(mLevels.rawTriangleCount) + L" maxX=" + std::to_wstring(mLevels.bboxMax.x));
 
         assertMeshRejected(L"Stage15.3D.SplatVdb.RejectAsciiTextSPLAT",
             writeText(L"fake32.splat", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"));
@@ -1270,6 +1279,12 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
             writeBytes(L"bad.spz", { 0x1F, 0x8B, 0x08, 0x00, 0xDE, 0xAD, 0xBE, 0xEF }));
         assertMeshRejected(L"Stage15.3D.SplatVdb.RejectTruncatedVDB",
             writeBytes(L"bad.vdb", { 0x20, 'B', 'D', 'V', 0, 0, 0, 0, 224, 0, 0, 0 }));
+        {
+            std::vector<uint8_t> cut;
+            PathUtils::ReadFileBytes(td3dDir + L"\\level_sets_stream.vdb", 1024 * 1024, cut);
+            cut.resize(std::min<size_t>(cut.size(), 9000));
+            assertMeshRejected(L"Stage15.3D.SplatVdb.RejectCutVDB", writeBytes(L"cut.vdb", cut));
+        }
     }
 
     // ========================================================================
