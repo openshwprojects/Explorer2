@@ -596,6 +596,36 @@ inline bool DecodeDICOM(const uint8_t* data, size_t size, ExtendedImageInfo& out
                 }
             }
 
+            // A grayscale JPEG 2000 frame: its raw samples go through the rescale, the VOI window and MONOCHROME1 below
+            // like those of the other codecs (DecodeJpeg2000 would stretch them to 8 bits on its own). A signed
+            // component comes out of the decoder offset by 2^(bits-1); it is stored as two's complement again.
+            if (!decodedPureCpp && wantJpeg2000 && samplesPerPixel == 1) {
+                const uint8_t* cs = frame0Frag.data();
+                size_t csLen = frame0Frag.size();
+                for (size_t k = 0; k + 4 <= csLen && k < 4096; ++k) { // a JP2 wrapper: skip to the codestream
+                    if (cs[k] == 0xFFu && cs[k + 1] == 0x4Fu && cs[k + 2] == 0xFFu && cs[k + 3] == 0x51u) {
+                        cs += k;
+                        csLen -= k;
+                        break;
+                    }
+                }
+                J2kDetail::DecodedJ2kCodestream j2;
+                if (csLen >= 4 && cs[0] == 0xFFu && cs[1] == 0x4Fu && J2kDetail::DecodeJ2kCodestream(cs, csLen, j2) &&
+                    !j2.comps.empty() && !j2.samples.empty() && j2.comps[0].bitDepth >= 1 && j2.comps[0].bitDepth <= 16 &&
+                    j2.comps[0].xr == 1 && j2.comps[0].yr == 1 &&
+                    j2.samples[0].size() == static_cast<size_t>(j2.width) * j2.height)
+                {
+                    const auto& cm = j2.comps[0];
+                    const int32_t bias = cm.isSigned ? (1 << (cm.bitDepth - 1)) : 0;
+                    const uint32_t mask = (cm.bitDepth >= 16) ? 0xFFFFu : ((1u << cm.bitDepth) - 1u);
+                    std::vector<uint16_t> samps(j2.samples[0].size());
+                    for (size_t i = 0; i < samps.size(); ++i)
+                        samps[i] = static_cast<uint16_t>(static_cast<uint32_t>(j2.samples[0][i] - bias) & mask);
+                    if (cm.isSigned) pixelRep = 1;
+                    decodedPureCpp = packSamplesToNativeLE(samps, j2.width, j2.height, 1, cm.bitDepth);
+                }
+            }
+
             if (!decodedPureCpp && wantJpeg2000) {
                 if (DecodeJpeg2000(frame0Frag.data(), frame0Frag.size(), L".j2k", outInfo) && outInfo.valid) {
                     outInfo.formatName = L"DICOM Medical Image (.dcm)";

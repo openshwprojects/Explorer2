@@ -5748,6 +5748,68 @@ void RunFormatTestsImages(TestCounter& tc) {
         tc.Record(jlsExact && dcmJlsOk, L"Stage15.Images.JpegLs_BitExactStuffingRunModeAndDicomEncapsulated");
     }
 
+    // Encapsulated JPEG 2000 DICOM (1.2.840.10008.1.2.4.90) of a 16-bit grayscale frame: its samples go through the
+    // VOI window and MONOCHROME1 like the other codecs' instead of being stretched to 8 bits by the JPEG 2000 decoder
+    {
+        std::vector<uint8_t> jpx;
+        const bool haveJpx = PathUtils::ReadFileBytes(TestDataDir() + L"\\images\\jpx_16bit_medical.jpx", 1u << 20, jpx) && jpx.size() > 16;
+        std::vector<uint8_t> j2c;
+        for (size_t k = 0; haveJpx && k + 4 <= jpx.size(); ++k) {
+            if (jpx[k] == 0xFF && jpx[k + 1] == 0x4F && jpx[k + 2] == 0xFF && jpx[k + 3] == 0x51) {
+                j2c.assign(jpx.begin() + static_cast<std::ptrdiff_t>(k), jpx.end());
+                break;
+            }
+        }
+        if (j2c.size() & 1u) j2c.push_back(0u);
+        auto buildDcm = [&](const char* photometric, const char* center, const char* width) {
+            std::vector<uint8_t> d(128, 0u);
+            d.insert(d.end(), { 'D', 'I', 'C', 'M' });
+            AppendDcmStr(d, 0x0002, 0x0010, "UI", "1.2.840.10008.1.2.4.90");
+            AppendDcmUS(d, 0x0028, 0x0002, 1);
+            AppendDcmStr(d, 0x0028, 0x0004, "CS", photometric);
+            AppendDcmUS(d, 0x0028, 0x0010, 4);
+            AppendDcmUS(d, 0x0028, 0x0011, 8);
+            AppendDcmUS(d, 0x0028, 0x0100, 16);
+            AppendDcmUS(d, 0x0028, 0x0101, 16);
+            AppendDcmUS(d, 0x0028, 0x0102, 15);
+            AppendDcmUS(d, 0x0028, 0x0103, 0);
+            AppendDcmStr(d, 0x0028, 0x1050, "DS", center);
+            AppendDcmStr(d, 0x0028, 0x1051, "DS", width);
+            AppendDcmLongTag(d, 0x7FE0, 0x0010, "OB", 0xFFFFFFFFu);
+            PushU16LE(d, 0xFFFEu); PushU16LE(d, 0xE000u); PushU32LE(d, 0u);
+            PushU16LE(d, 0xFFFEu); PushU16LE(d, 0xE000u); PushU32LE(d, static_cast<uint32_t>(j2c.size()));
+            d.insert(d.end(), j2c.begin(), j2c.end());
+            PushU16LE(d, 0xFFFEu); PushU16LE(d, 0xE0DDu); PushU32LE(d, 0u);
+            return d;
+        };
+        ExtendedImageInfo plain, mono2, mono1, narrow;
+        const bool okPlain = haveJpx && ImageFormatLoader::DecodeImageMemory(jpx.data(), jpx.size(), L".jpx", 0, plain) && plain.valid;
+        auto dM2 = buildDcm("MONOCHROME2", "32767.5", "65536");
+        auto dM1 = buildDcm("MONOCHROME1", "32767.5", "65536");
+        auto dNarrow = buildDcm("MONOCHROME2", "32767.5", "2");
+        const bool okM2 = !j2c.empty() && ImageFormatLoader::DecodeImageMemory(dM2.data(), dM2.size(), L".dcm", 0, mono2) && mono2.valid;
+        const bool okM1 = !j2c.empty() && ImageFormatLoader::DecodeImageMemory(dM1.data(), dM1.size(), L".dcm", 0, mono1) && mono1.valid;
+        const bool okN = !j2c.empty() && ImageFormatLoader::DecodeImageMemory(dNarrow.data(), dNarrow.size(), L".dcm", 0, narrow) && narrow.valid;
+        bool sameAsPlain = okPlain && okM2 && plain.width == 8 && plain.height == 4 && mono2.width == 8 && mono2.height == 4;
+        bool inverted = sameAsPlain && okM1 && mono1.width == 8 && mono1.height == 4;
+        bool windowed = sameAsPlain && okN && narrow.width == 8 && narrow.height == 4;
+        int dark = 0, bright = 0;
+        for (size_t i = 0; sameAsPlain && i < 32; ++i) {
+            const int pv = plain.bgraPixels[i * 4u];
+            const int m2 = mono2.bgraPixels[i * 4u];
+            if (std::abs(m2 - pv) > 1) sameAsPlain = false;
+            if (inverted && std::abs((m2 + mono1.bgraPixels[i * 4u]) - 255) > 0) inverted = false;
+            // width 2 around mid-range: clearly darker samples go black, clearly brighter ones white
+            const int nv = narrow.bgraPixels[i * 4u];
+            if (pv <= 126) { ++dark; if (nv != 0) windowed = false; }
+            if (pv >= 129) { ++bright; if (nv != 255) windowed = false; }
+        }
+        if (dark == 0 || bright == 0) windowed = false;
+        tc.Record(sameAsPlain && inverted && windowed, L"Stage15.Images.Dicom_Jpeg2000FrameWindowAndMonochrome1",
+                  L"plain=" + std::to_wstring(okPlain) + L" same=" + std::to_wstring(sameAsPlain) + L" inverted=" + std::to_wstring(inverted) +
+                  L" windowed=" + std::to_wstring(windowed) + L" dark=" + std::to_wstring(dark) + L" bright=" + std::to_wstring(bright));
+    }
+
     // 32. Sketch Vector Design Document (.sketch) & Compressed SVG (.svgz)
     {
         std::string docJson = R"({"_class":"document","pages":[{"_class":"MSJSONFileReference","_ref_class":"MSImmutablePage","_ref":"pages/main-page"}]})";
