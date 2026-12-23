@@ -1297,6 +1297,37 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         tc.Record(oraOk && kraOk && HashBgraBytes(oraInfo.bgraPixels) != HashBgraBytes(kraInfo.bgraPixels),
                   L"Stage15.Images.ArtFonts_SampleOraStackAndKritaLzfTiles");
 
+        // A camera raw's embedded preview is turned upright by the Orientation tag (6: 90 degrees clockwise), as the
+        // sensor path already was: IFD0 with Orientation 6 and a JPEGInterchangeFormat preview (a 2 x 1 BMP here, red
+        // then blue) must come out 1 x 2, red above blue
+        {
+            std::vector<uint8_t> bmp = { 'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+                                         40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 8, 0, 0, 0,
+                                         0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                         0, 0, 255, 255, 0, 0, 0, 0 };
+            const uint32_t bmpSize = static_cast<uint32_t>(bmp.size());
+            std::memcpy(bmp.data() + 2, &bmpSize, 4);
+            std::vector<uint8_t> tif = { 'I', 'I', 42, 0, 8, 0, 0, 0, 3, 0 };
+            auto entry = [&](uint16_t tag, uint16_t type, uint32_t value) {
+                tif.push_back(static_cast<uint8_t>(tag)); tif.push_back(static_cast<uint8_t>(tag >> 8));
+                tif.push_back(static_cast<uint8_t>(type)); tif.push_back(0);
+                tif.push_back(1); tif.push_back(0); tif.push_back(0); tif.push_back(0);
+                for (int k = 0; k < 4; ++k) tif.push_back(static_cast<uint8_t>(value >> (8 * k)));
+            };
+            entry(0x0112, 3, 6);
+            entry(0x0201, 4, 52);
+            entry(0x0202, 4, bmpSize);
+            tif.insert(tif.end(), { 0, 0, 0, 0, 0, 0 }); // next IFD 0, then 2 bytes to offset 52
+            tif.insert(tif.end(), bmp.begin(), bmp.end());
+            ExtendedImageInfo turned;
+            const bool okTurned = ImageFormatLoader::DecodeImageMemory(tif.data(), tif.size(), L".dng", 0, turned) && turned.valid;
+            const bool upright = okTurned && turned.width == 1 && turned.height == 2 && turned.bgraPixels.size() == 8u &&
+                                 turned.bgraPixels[2] > 200 && turned.bgraPixels[0] < 50 &&  // top: red
+                                 turned.bgraPixels[4] > 200 && turned.bgraPixels[6] < 50;    // bottom: blue
+            tc.Record(upright, L"Stage15.Images.CameraRAW_EmbeddedPreviewFollowsOrientation",
+                      L"ok=" + std::to_wstring(okTurned) + L" " + std::to_wstring(turned.width) + L"x" + std::to_wstring(turned.height));
+        }
+
         // Procreate NSKeyedArchiver bplist00 + LZFSE (bvx2/bvxn) SilicaTile artwork
         bool proOk = okPro && proInfo.valid && proInfo.width == 16 && proInfo.height == 16 &&
                      proInfo.layerNames.size() == 2 &&

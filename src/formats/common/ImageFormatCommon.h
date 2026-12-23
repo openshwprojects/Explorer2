@@ -3958,6 +3958,14 @@ inline bool ParseTiffRawIfds(
         return scoreCandidate(a) > scoreCandidate(b);
     });
 
+    // The camera's embedded JPEG previews are stored as the sensor sees the scene: turned upright here by the
+    // Orientation tag of their IFD (IFD0's when they have none), as the sensor path does for the raw data
+    auto orientPreview = [&](uint16_t orientation) {
+        if (orientation < 2 || orientation > 8 || !outInfo.valid ||
+            outInfo.bgraPixels.size() != static_cast<size_t>(outInfo.width) * outInfo.height * 4u) return;
+        ApplyExifOrientationBGRA(orientation, outInfo.width, outInfo.height, outInfo.bgraPixels);
+        if (orientation >= 5) std::swap(outInfo.origWidth, outInfo.origHeight);
+    };
     auto tryDecodeIfd = [&](const RawIfdDesc& ifd) -> bool {
         float camToSrgb[9] = {};
         const float* camToSrgbPtr = nullptr;
@@ -3990,6 +3998,7 @@ inline bool ParseTiffRawIfds(
         {
             if (DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data + ifd.rw2JpgOff, ifd.rw2JpgLen, fmtLabel, outInfo)) {
                 if (bestRawW > outInfo.origWidth) { outInfo.origWidth = bestRawW; outInfo.origHeight = bestRawH; }
+                orientPreview(ifd.orientation);
                 return true;
             }
         }
@@ -4012,6 +4021,7 @@ inline bool ParseTiffRawIfds(
             }
             if (DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(jp, ifd.jpegLength, fmtLabel, outInfo)) {
                 if (bestRawW > outInfo.origWidth) { outInfo.origWidth = bestRawW; outInfo.origHeight = bestRawH; }
+                orientPreview(ifd.orientation);
                 return true;
             }
         }
@@ -4034,6 +4044,7 @@ inline bool ParseTiffRawIfds(
                 if (!DecodeLosslessJpegSOF3(data + sOff, sLen, ljCheck)) {
                     if (DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data + sOff, sLen, fmtLabel, outInfo)) {
                         if (bestRawW > outInfo.origWidth) { outInfo.origWidth = bestRawW; outInfo.origHeight = bestRawH; }
+                        orientPreview(ifd.orientation);
                         return true;
                     }
                     return false;
@@ -4279,6 +4290,7 @@ inline bool ParseTiffRawIfds(
     // Fallback scan for any embedded validated JPEG/PNG stream (e.g. Olympus MakerNote 0x2020 preview)
     if (FindAndDecodeBestEmbeddedRaster(data, size, fmtLabel, outInfo, 8)) {
         if (bestRawW > outInfo.origWidth) { outInfo.origWidth = bestRawW; outInfo.origHeight = bestRawH; }
+        orientPreview(globalOrientation);
         return true;
     }
 
