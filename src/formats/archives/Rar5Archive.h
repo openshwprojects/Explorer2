@@ -466,9 +466,14 @@ inline bool DecompressRar5FileStream(
     bool lastBlock = false;
     size_t blockGuard = 0;
 
-    while (!lastBlock && fileBuf.size() < targetUnp && blockGuard++ < 262144u) {
+    // To the last block, also when all bytes are out: an empty file may bring the code tables that the next file of a
+    // solid archive goes on with
+    while (!lastBlock && blockGuard++ < 262144u) {
         br.AlignToByte();
-        if (br.inAddr + 2u > compLen) return false;
+        if (br.inAddr + 2u > compLen) {
+            if (fileBuf.size() == targetUnp) break;
+            return false;
+        }
 
         const uint8_t blockFlags = compData[br.inAddr++];
         const uint32_t byteCount = ((blockFlags >> 3u) & 3u) + 1u;
