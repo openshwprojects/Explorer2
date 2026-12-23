@@ -3982,6 +3982,44 @@ void RunFormatTestsDocs(TestCounter& tc) {
                       L" join=" + std::to_wstring(joinOk) + L" label=" + std::to_wstring(labelOk));
         }
 
+        // The .prj names the projection: Poland CS92 (Transverse Mercator) and Lambert 93 (Lambert Conformal Conic)
+        // coordinates come back as latitude / longitude (from Snyder's forward formulas: Warsaw 52.2297 N 21.0122 E,
+        // the Eiffel Tower 48.85837 N 2.294481 E) instead of being taken for Web Mercator metres; a projection the
+        // reader cannot invert (Albers) stays off the map
+        {
+            auto toBytes = [](const std::string& t) { return std::vector<uint8_t>(t.begin(), t.end()); };
+            const std::string gcsGrs80 = "GEOGCS[\"GCS_ETRS_1989\",DATUM[\"D_ETRS_1989\",SPHEROID[\"GRS_1980\",6378137.0,298.257222101]],"
+                                         "PRIMEM[\"Greenwich\",0.0],UNIT[\"Degree\",0.0174532925199433]]";
+            std::wstring shp92 = tmp.Write(L"puwg92.shp", BuildShpPoints({ { 637382.204436993, 486757.20996478014 } }));
+            tmp.Write(L"puwg92.prj", toBytes("PROJCS[\"ETRS_1989_Poland_CS92\"," + gcsGrs80 + ",PROJECTION[\"Transverse_Mercator\"],"
+                "PARAMETER[\"False_Easting\",500000.0],PARAMETER[\"False_Northing\",-5300000.0],PARAMETER[\"Central_Meridian\",19.0],"
+                "PARAMETER[\"Scale_Factor\",0.9993],PARAMETER[\"Latitude_Of_Origin\",0.0],UNIT[\"Meter\",1.0]]"));
+            std::wstring shpL93 = tmp.Write(L"lambert93.shp", BuildShpPoints({ { 648235.877746869, 6862268.358286302 } }));
+            tmp.Write(L"lambert93.prj", toBytes("PROJCS[\"RGF_1993_Lambert_93\"," + gcsGrs80 + ",PROJECTION[\"Lambert_Conformal_Conic\"],"
+                "PARAMETER[\"False_Easting\",700000.0],PARAMETER[\"False_Northing\",6600000.0],PARAMETER[\"Central_Meridian\",3.0],"
+                "PARAMETER[\"Standard_Parallel_1\",49.0],PARAMETER[\"Standard_Parallel_2\",44.0],PARAMETER[\"Latitude_Of_Origin\",46.5],"
+                "UNIT[\"Meter\",1.0]]"));
+            std::wstring shpAlb = tmp.Write(L"albers.shp", BuildShpPoints({ { 637382.2, 486757.2 } }));
+            tmp.Write(L"albers.prj", toBytes("PROJCS[\"Some_Albers\"," + gcsGrs80 + ",PROJECTION[\"Albers\"],"
+                "PARAMETER[\"False_Easting\",0.0],PARAMETER[\"False_Northing\",0.0],PARAMETER[\"Central_Meridian\",19.0],"
+                "PARAMETER[\"Standard_Parallel_1\",50.0],PARAMETER[\"Standard_Parallel_2\",54.0],PARAMETER[\"Latitude_Of_Origin\",0.0],"
+                "UNIT[\"Meter\",1.0]]"));
+            ParsedOfficeDocument d92, dL93, dAlb;
+            const bool ok92 = SpreadsheetDocViewer::InspectOfficeFile(shp92, d92) && d92.valid;
+            const bool okL93 = SpreadsheetDocViewer::InspectOfficeFile(shpL93, dL93) && dL93.valid;
+            const bool okAlb = SpreadsheetDocViewer::InspectOfficeFile(shpAlb, dAlb) && dAlb.valid;
+            auto near2 = [](const ParsedOfficeDocument& d, double lat, double lon) {
+                return d.geoPoints.size() == 1 && std::fabs(d.geoPoints[0].lat - lat) < 2e-6 && std::fabs(d.geoPoints[0].lon - lon) < 2e-6;
+            };
+            const bool tmOk = ok92 && near2(d92, 52.2297, 21.0122) && SheetContains(d92, L"Shapefile_Header", L"ETRS_1989_Poland_CS92 - Transverse_Mercator");
+            const bool lccOk = okL93 && near2(dL93, 48.85837, 2.294481);
+            const bool albOk = okAlb && dAlb.geoPoints.empty();
+            std::wstring det = L"tm=" + std::to_wstring(tmOk) + L" lcc=" + std::to_wstring(lccOk) + L" albers=" + std::to_wstring(albOk);
+            if (!d92.geoPoints.empty()) det += L" puwg=" + std::to_wstring(d92.geoPoints[0].lat) + L"," + std::to_wstring(d92.geoPoints[0].lon);
+            if (!dL93.geoPoints.empty()) det += L" l93=" + std::to_wstring(dL93.geoPoints[0].lat) + L"," + std::to_wstring(dL93.geoPoints[0].lon);
+            tc.Record(tmOk && lccOk && albOk, L"DocsOffice.Shapefile.PrjTransverseMercatorAndLambertConic", det);
+        }
+
         std::wstring ftA = tmp.Write(L"run_a.fit", BuildGarminFitFile(50.1000, 14.4000, 148, 50.1050, 14.4100, 162));
         std::wstring ftB = tmp.Write(L"ride_b.fit", BuildGarminFitFile(45.9237, 6.8694, 172, 45.9300, 6.8800, 185));
         std::wstring ftBad = tmp.Write(L"bad.fit", kGarbage);

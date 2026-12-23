@@ -27,6 +27,184 @@ inline const wchar_t* ShpTypeName(int32_t st) {
     }
 }
 
+// The coordinate system a shapefile's <stem>.prj names (ESRI WKT 1). Projected coordinates are turned back into
+// latitude / longitude on the projection's own ellipsoid (no datum shift: within ~200 m of WGS84 for the usual
+// datums) for Transverse Mercator (UTM, Gauss-Krueger and most national grids), Lambert Conformal Conic, Mercator and
+// Web Mercator; any other projection is left off the map rather than drawn in the wrong place.
+struct ShpProjection {
+    enum class Kind { None, Geographic, TransverseMercator, WebMercator, Mercator, LambertConic, Unsupported };
+    Kind kind = Kind::None;
+    std::wstring name, method;
+    double a = 6378137.0, invf = 298.257223563;
+    double lat0 = 0.0, lon0 = 0.0, k0 = 1.0, fe = 0.0, fn = 0.0, sp1 = 0.0, sp2 = 0.0;
+    bool hasSp1 = false, hasSp2 = false, hasK0 = false;
+    double unit = 1.0; // metres per linear unit
+
+    bool Inverse(double X, double Y, double& lat, double& lon) const {
+        constexpr double kPi = 3.14159265358979323846, kDeg = 180.0 / kPi, kRad = kPi / 180.0;
+        const double f = (invf > 0.0) ? 1.0 / invf : 0.0;
+        const double e2 = 2.0 * f - f * f, e = std::sqrt(e2);
+        const double x = (X - fe) * unit, y = (Y - fn) * unit;
+        auto tFunc = [&](double phi) {
+            const double es = e * std::sin(phi);
+            return std::tan(kPi / 4.0 - phi / 2.0) / std::pow((1.0 - es) / (1.0 + es), e / 2.0);
+        };
+        auto mFunc = [&](double phi) { return std::cos(phi) / std::sqrt(1.0 - e2 * std::sin(phi) * std::sin(phi)); };
+        auto phiFromT = [&](double t) { // Snyder (7-9), iterated
+            double phi = kPi / 2.0 - 2.0 * std::atan(t);
+            for (int it = 0; it < 15; ++it) {
+                const double es = e * std::sin(phi);
+                const double nphi = kPi / 2.0 - 2.0 * std::atan(t * std::pow((1.0 - es) / (1.0 + es), e / 2.0));
+                if (std::fabs(nphi - phi) < 1e-12) { phi = nphi; break; }
+                phi = nphi;
+            }
+            return phi;
+        };
+        switch (kind) {
+        case Kind::Geographic:
+            lat = Y; lon = X;
+            return true;
+        case Kind::WebMercator: // spherical, radius a
+            lon = lon0 + x / a * kDeg;
+            lat = (2.0 * std::atan(std::exp(y / a)) - kPi / 2.0) * kDeg;
+            return true;
+        case Kind::Mercator: {
+            const double k = hasSp1 ? mFunc(sp1 * kRad) : k0;
+            if (k <= 0.0) return false;
+            lon = lon0 + x / (a * k) * kDeg;
+            lat = phiFromT(std::exp(-y / (a * k))) * kDeg;
+            return true;
+        }
+        case Kind::TransverseMercator: { // Snyder (8-12) .. (8-25)
+            const double ep2 = e2 / (1.0 - e2);
+            auto M = [&](double phi) {
+                return a * ((1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * e2 * e2 * e2 / 256.0) * phi
+                            - (3.0 * e2 / 8.0 + 3.0 * e2 * e2 / 32.0 + 45.0 * e2 * e2 * e2 / 1024.0) * std::sin(2.0 * phi)
+                            + (15.0 * e2 * e2 / 256.0 + 45.0 * e2 * e2 * e2 / 1024.0) * std::sin(4.0 * phi)
+                            - (35.0 * e2 * e2 * e2 / 3072.0) * std::sin(6.0 * phi));
+            };
+            const double k = (k0 > 0.0) ? k0 : 1.0;
+            const double mu = (M(lat0 * kRad) + y / k) / (a * (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * e2 * e2 * e2 / 256.0));
+            const double sq = std::sqrt(1.0 - e2), e1 = (1.0 - sq) / (1.0 + sq);
+            const double phi1 = mu + (3.0 * e1 / 2.0 - 27.0 * e1 * e1 * e1 / 32.0) * std::sin(2.0 * mu)
+                                   + (21.0 * e1 * e1 / 16.0 - 55.0 * e1 * e1 * e1 * e1 / 32.0) * std::sin(4.0 * mu)
+                                   + (151.0 * e1 * e1 * e1 / 96.0) * std::sin(6.0 * mu)
+                                   + (1097.0 * e1 * e1 * e1 * e1 / 512.0) * std::sin(8.0 * mu);
+            const double s1 = std::sin(phi1), c1 = std::cos(phi1), t1 = std::tan(phi1);
+            const double C1 = ep2 * c1 * c1, T1 = t1 * t1;
+            const double N1 = a / std::sqrt(1.0 - e2 * s1 * s1);
+            const double R1 = a * (1.0 - e2) / std::pow(1.0 - e2 * s1 * s1, 1.5);
+            const double D = x / (N1 * k);
+            const double D2 = D * D;
+            lat = (phi1 - (N1 * t1 / R1) * (D2 / 2.0 - (5.0 + 3.0 * T1 + 10.0 * C1 - 4.0 * C1 * C1 - 9.0 * ep2) * D2 * D2 / 24.0
+                   + (61.0 + 90.0 * T1 + 298.0 * C1 + 45.0 * T1 * T1 - 252.0 * ep2 - 3.0 * C1 * C1) * D2 * D2 * D2 / 720.0)) * kDeg;
+            if (std::fabs(c1) < 1e-12) return false;
+            lon = lon0 + ((D - (1.0 + 2.0 * T1 + C1) * D2 * D / 6.0
+                   + (5.0 - 2.0 * C1 + 28.0 * T1 - 3.0 * C1 * C1 + 8.0 * ep2 + 24.0 * T1 * T1) * D2 * D2 * D / 120.0) / c1) * kDeg;
+            return true;
+        }
+        case Kind::LambertConic: { // Snyder (15-7) .. (15-11); one standard parallel when both are the same
+            const double p1 = (hasSp1 ? sp1 : lat0) * kRad, p2 = (hasSp2 ? sp2 : (hasSp1 ? sp1 : lat0)) * kRad, p0 = lat0 * kRad;
+            double n = 0.0;
+            if (std::fabs(p1 - p2) > 1e-10) n = (std::log(mFunc(p1)) - std::log(mFunc(p2))) / (std::log(tFunc(p1)) - std::log(tFunc(p2)));
+            else n = std::sin(p1);
+            if (std::fabs(n) < 1e-12) return false;
+            const double k = (k0 > 0.0) ? k0 : 1.0;
+            const double F = mFunc(p1) / (n * std::pow(tFunc(p1), n));
+            const double rho0 = a * F * std::pow(tFunc(p0), n) * k;
+            const double sgn = (n < 0.0) ? -1.0 : 1.0;
+            const double rho = sgn * std::sqrt(x * x + (rho0 - y) * (rho0 - y));
+            const double theta = std::atan2(sgn * x, sgn * (rho0 - y));
+            if (rho == 0.0) { lat = sgn * 90.0; lon = lon0; return true; }
+            const double t = std::pow(rho / (a * F * k), 1.0 / n);
+            lat = phiFromT(t) * kDeg;
+            lon = lon0 + theta / n * kDeg;
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+};
+
+inline ShpProjection ParseShpPrjWkt(std::string_view wkt) {
+    ShpProjection pj;
+    std::string up(wkt);
+    for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    auto quotedAfter = [&](size_t at) -> std::string { // the "..." right after position at
+        const size_t q1 = up.find('"', at);
+        if (q1 == std::string::npos) return {};
+        const size_t q2 = up.find('"', q1 + 1);
+        if (q2 == std::string::npos) return {};
+        return std::string(wkt.substr(q1 + 1, q2 - q1 - 1));
+    };
+    auto numbersAfterName = [&](size_t at, double* vals, int want) -> int { // KEY["name",v1,v2]
+        size_t q1 = up.find('"', at);
+        if (q1 == std::string::npos) return 0;
+        size_t q2 = up.find('"', q1 + 1);
+        if (q2 == std::string::npos) return 0;
+        size_t p = q2 + 1;
+        int got = 0;
+        while (got < want) {
+            while (p < up.size() && (up[p] == ',' || up[p] == ' ' || up[p] == '\t' || up[p] == '\r' || up[p] == '\n')) ++p;
+            if (p >= up.size()) break;
+            char* endp = nullptr;
+            const double v = std::strtod(up.c_str() + p, &endp);
+            if (endp == up.c_str() + p) break;
+            vals[got++] = v;
+            p = static_cast<size_t>(endp - up.c_str());
+        }
+        return got;
+    };
+    const size_t projcs = up.find("PROJCS[");
+    const size_t geogcs = up.find("GEOGCS[");
+    if (projcs == std::string::npos) {
+        if (geogcs == std::string::npos) return pj;
+        pj.kind = ShpProjection::Kind::Geographic;
+        pj.name = PathUtils::Utf8ToWide(quotedAfter(geogcs));
+        return pj;
+    }
+    pj.name = PathUtils::Utf8ToWide(quotedAfter(projcs));
+    const size_t sph = up.find("SPHEROID[");
+    if (sph != std::string::npos) {
+        double v[2] = {};
+        if (numbersAfterName(sph, v, 2) == 2 && v[0] > 1e6 && v[0] < 1e7 && v[1] >= 0.0) { pj.a = v[0]; pj.invf = v[1]; }
+    }
+    for (size_t at = up.find("PARAMETER["); at != std::string::npos; at = up.find("PARAMETER[", at + 10)) {
+        std::string nm = quotedAfter(at);
+        for (char& c : nm) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        double v = 0.0;
+        if (numbersAfterName(at, &v, 1) != 1) continue;
+        if (nm == "central_meridian" || nm == "longitude_of_origin" || nm == "longitude_of_center") pj.lon0 = v;
+        else if (nm == "latitude_of_origin" || nm == "latitude_of_center") pj.lat0 = v;
+        else if (nm == "scale_factor") { pj.k0 = v; pj.hasK0 = true; }
+        else if (nm == "false_easting") pj.fe = v;
+        else if (nm == "false_northing") pj.fn = v;
+        else if (nm == "standard_parallel_1") { pj.sp1 = v; pj.hasSp1 = true; }
+        else if (nm == "standard_parallel_2") { pj.sp2 = v; pj.hasSp2 = true; }
+    }
+    // the projected system's own linear unit is its last UNIT (the GEOGCS one, in degrees, comes before it)
+    const size_t unitAt = up.rfind("UNIT[");
+    if (unitAt != std::string::npos && unitAt > projcs) {
+        double v = 0.0;
+        if (numbersAfterName(unitAt, &v, 1) == 1 && v > 0.0 && v < 1e6) pj.unit = v;
+    }
+    const size_t projAt = up.find("PROJECTION[");
+    std::string method = (projAt != std::string::npos) ? quotedAfter(projAt) : std::string();
+    pj.method = PathUtils::Utf8ToWide(method);
+    std::string key;
+    for (char c : method) if (std::isalnum(static_cast<unsigned char>(c))) key.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (key == "transversemercator" || key == "gausskruger" || key == "gausskrueger") pj.kind = ShpProjection::Kind::TransverseMercator;
+    else if (key == "mercatorauxiliarysphere" || key == "popularvisualisationpseudomercator") pj.kind = ShpProjection::Kind::WebMercator;
+    else if (key == "mercator" || key == "mercator1sp" || key == "mercator2sp") pj.kind = ShpProjection::Kind::Mercator;
+    else if (key == "lambertconformalconic" || key == "lambertconformalconic1sp" || key == "lambertconformalconic2sp") pj.kind = ShpProjection::Kind::LambertConic;
+    else pj.kind = ShpProjection::Kind::Unsupported;
+    if (!pj.hasK0) pj.k0 = 1.0;
+    // a spherical "Mercator" on the WGS84 radius is the Web Mercator of tile maps
+    if (pj.kind == ShpProjection::Kind::Mercator && pj.invf == 0.0) pj.kind = ShpProjection::Kind::WebMercator;
+    return pj;
+}
+
 inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& extLower, ParsedOfficeDocument& out) {
     if (raw.size() < 100 || RdU32BE(raw.data()) != 9994u) return false;
 
@@ -90,6 +268,7 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
     ParsedOfficeDocument dbfDoc;
     std::vector<int> dbfRecordRows;
     bool hasDbf = false;
+    ShpProjection prj;
     if (out.filePath.size() > 4) {
         const std::wstring stem = out.filePath.substr(0, out.filePath.size() - 4);
         unsigned cpgCodePage = 0;
@@ -101,6 +280,16 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
         if (PathUtils::ReadFileBytes(stem + L".dbf", 16 * 1024 * 1024, dbfBytes) && !dbfBytes.empty()) {
             hasDbf = ParseDbfDatabase(dbfBytes, dbfDoc, cpgCodePage, &dbfRecordRows) && !dbfDoc.sheets.empty() && !dbfDoc.sheets[0].rows.empty();
         }
+        std::vector<uint8_t> prjBytes;
+        if (PathUtils::ReadFileBytes(stem + L".prj", 64 * 1024, prjBytes) && !prjBytes.empty()) {
+            prj = ParseShpPrjWkt(std::string_view(reinterpret_cast<const char*>(prjBytes.data()), prjBytes.size()));
+        }
+    }
+    if (prj.kind != ShpProjection::Kind::None) {
+        std::wstring cs = prj.name.empty() ? L"(unnamed)" : prj.name;
+        if (!prj.method.empty()) cs += L" - " + prj.method;
+        if (prj.kind == ShpProjection::Kind::Unsupported) cs += L" (not drawn on the map: projection not supported)";
+        hdrSh.rows.push_back({ L"Coordinate System (.prj)", cs, L"", L"" });
     }
     // The attribute row of the shape record with this 1-based ordinal, or nullptr (no DBF, deleted record, past the end)
     auto dbfRowFor = [&](size_t ordinal) -> const std::vector<std::wstring>* {
@@ -119,8 +308,12 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
 
     auto pushShpGeoPoint = [&](double x, double y, double z, int rowIdx, const std::wstring& lbl) -> std::pair<double, double> {
         double lat = y, lon = x;
-        // Convert Web Mercator EPSG:3857 meters to WGS84 degrees if within Mercator world bounds
-        if ((std::fabs(lat) > 90.0 || std::fabs(lon) > 180.0) &&
+        if (prj.kind != ShpProjection::Kind::None) {
+            // the .prj says what the numbers are; a projection this reader cannot invert leaves the point off the map
+            if (!prj.Inverse(x, y, lat, lon)) {
+                lat = lon = std::numeric_limits<double>::quiet_NaN();
+            }
+        } else if ((std::fabs(lat) > 90.0 || std::fabs(lon) > 180.0) && // no .prj: guess Web Mercator (EPSG:3857) metres
             std::fabs(x) <= 20037508.35 && std::fabs(y) <= 20037508.35 &&
             (std::fabs(x) > 180.0 || std::fabs(y) > 90.0))
         {
@@ -141,6 +334,8 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
         }
         return { lat, lon };
     };
+
+    auto fmtLatLon = [](double v) { return std::isfinite(v) ? FmtCoord(v) : std::wstring(); };
 
     size_t pos = 100;
     size_t recIdx = 0;
@@ -171,7 +366,7 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
             auto [lat, lon] = pushShpGeoPoint(x, y, z, sheetRowIdx, recLabel);
             frow = {
                 std::to_wstring(recNum), ShpTypeName(rType), L"1", L"1",
-                FmtCoord(lat), FmtCoord(lon),
+                fmtLatLon(lat), fmtLatLon(lon),
                 (rType == 11) ? (FmtNum(z) + L" m") : L""
             };
         } else if ((rType == 8 || rType == 18 || rType == 28) && recBytes >= 40) { // MultiPoint
@@ -186,7 +381,7 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
                 }
                 frow = {
                     std::to_wstring(recNum), ShpTypeName(rType), L"1", std::to_wstring(numPts),
-                    FmtCoord(sumLat / numPts), FmtCoord(sumLon / numPts), L""
+                    fmtLatLon(sumLat / numPts), fmtLatLon(sumLon / numPts), L""
                 };
             }
         } else if ((rType == 3 || rType == 5 || rType == 13 || rType == 15 || rType == 23 || rType == 25) && recBytes >= 44) {
@@ -209,7 +404,7 @@ inline bool ParseShapefile(const std::vector<uint8_t>& raw, const std::wstring& 
                     std::wstring bStr = L"[" + FmtNum(bxMin) + L"," + FmtNum(byMin) + L" .. " + FmtNum(bxMax) + L"," + FmtNum(byMax) + L"]";
                     frow = {
                         std::to_wstring(recNum), ShpTypeName(rType), std::to_wstring(numParts), std::to_wstring(numPts),
-                        FmtCoord(sumLat / numPts), FmtCoord(sumLon / numPts), bStr
+                        fmtLatLon(sumLat / numPts), fmtLatLon(sumLon / numPts), bStr
                     };
                 }
             }
