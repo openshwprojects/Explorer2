@@ -1647,6 +1647,41 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
         tc.Record(ok, L"DocsSystem.Email.NestedMultipartCharsetsAndRfc2231Names", dump.substr(0, 300));
     }
 
+    // .mbox: all 70 messages counted and listed (the last one past the 32 MB the reader is handed: message 69 carries
+    // 33 MB), the first 64 in full, and a body line "From the desk..." (no header line after it) is no new message
+    {
+        std::string mbox;
+        mbox.reserve(35u << 20);
+        for (int i = 1; i <= 70; ++i) {
+            const std::string n = std::to_string(i);
+            mbox += "From sender" + n + "@example.com Mon Jan  1 00:00:00 2024\n";
+            mbox += "From: Sender " + n + " <sender" + n + "@example.com>\n";
+            mbox += (i == 70) ? std::string("Subject: Last message seventy\n") : "Subject: Message " + n + "\n";
+            mbox += "Date: Mon, 1 Jan 2024 00:00:00 +0000\n\nBody text number " + n + "\n";
+            if (i == 3) mbox += "From the desk of the CEO\nnot a header line\n";
+            if (i == 69) {
+                const std::string row(999, 'x');
+                for (int r = 0; r < 33 * 1024 + 100; ++r) { mbox += row; mbox += '\n'; }
+            }
+            mbox += "\n";
+        }
+        std::wstring mboxPath = dir + L"\\archive.mbox";
+        PathUtils::WriteFileBytes(mboxPath, mbox.data(), mbox.size());
+        mbox.clear();
+        mbox.shrink_to_fit();
+        ParsedOfficeDocument dMb;
+        const bool parsed = SpreadsheetDocViewer::InspectOfficeFile(mboxPath, dMb) && dMb.valid;
+        DeleteFileW(mboxPath.c_str());
+        const bool counted = DocContainsToken(dMb, L"Mailbox: 70 messages");
+        const bool lastListed = DocContainsToken(dMb, L"Last message seventy") && DocContainsToken(dMb, L"#70 ");
+        const bool fullFirst = DocContainsToken(dMb, L"Body text number 64") && !DocContainsToken(dMb, L"Body text number 65") &&
+                               DocContainsToken(dMb, L"From the desk of the CEO");
+        tc.Record(parsed && counted && lastListed && fullFirst, L"DocsSystem.Mbox.AllMessagesListedPast32MbFirst64InFull",
+                  L"parsed=" + std::to_wstring(parsed) + L" counted=" + std::to_wstring(counted) +
+                  L" last=" + std::to_wstring(lastListed) + L" full=" + std::to_wstring(fullFirst) +
+                  L" title=" + dMb.formatTitle);
+    }
+
     // .msg whose body exists only as compressed RTF (MS-OXRTFCP "LZFu": literal runs, a back reference into the
     // preset dictionary preamble, the end marker)
     {
