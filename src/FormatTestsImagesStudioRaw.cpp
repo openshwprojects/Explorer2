@@ -1237,6 +1237,18 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             tc.Record(ok, L"Stage15.Images.TiffFax_CropOfAReducedDrawing", std::to_wstring(res.newW) + L"x" + std::to_wstring(res.newH) + L" " + res.errorMsg);
         }
 
+        // A picture made smaller keeps its thin lines: one black column in eight, reduced eight times, is light grey
+        {
+            std::string pgm = "P5\n2048 64\n255\n";
+            for (int i = 0; i < 2048 * 64; ++i) pgm.push_back(i % 8 == 3 ? '\0' : '\xFF');
+            ExtendedImageInfo info;
+            const bool ok = ImageFormatLoader::DecodeImageMemory(reinterpret_cast<const uint8_t*>(pgm.data()), pgm.size(), L".pgm", 256, info) &&
+                            info.width == 256 && info.height == 8 && info.origWidth == 2048 && info.origHeight == 64;
+            size_t right = 0;
+            for (size_t i = 0; ok && i < info.bgraPixels.size(); ++i) right += info.bgraPixels[i] == (i % 4 == 3 ? 255 : 223) ? 1u : 0u;
+            tc.Record(ok && right == 256u * 8u * 4u, L"Stage15.Images.ReducedPictureKeepsThinLines", std::to_wstring(right) + L" values right");
+        }
+
         // Encoded by libwebp; the checksums are of the pixels libwebp decodes them to (as premultiplied BGRA)
         struct WebpWant { const wchar_t* file; uint32_t width, height, crc; const wchar_t* format; };
         static constexpr WebpWant kWebp[] = {

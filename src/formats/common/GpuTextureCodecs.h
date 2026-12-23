@@ -31,6 +31,8 @@ inline void WritePremulBGRA(uint8_t* dst, uint8_t r, uint8_t g, uint8_t b, uint8
     }
 }
 
+// Makes the picture fit into a square of `maxDimension` pixels. Each new pixel is the mean of those it stands for, so
+// thin lines grow pale but do not vanish.
 inline void DownscaleIfRequested(uint32_t maxDimension, ExtendedImageInfo& info) {
     if (info.origWidth == 0) info.origWidth = info.width;
     if (info.origHeight == 0) info.origHeight = info.height;
@@ -41,8 +43,10 @@ inline void DownscaleIfRequested(uint32_t maxDimension, ExtendedImageInfo& info)
         return;
     }
 
+    maxDimension = std::max(maxDimension, 16u);         // keeps the sums below within 31 bits
     uint32_t dstW = info.width;
     uint32_t dstH = info.height;
+    if (info.width <= maxDimension && info.height <= maxDimension) return;
     if (info.width >= info.height) {
         dstW = maxDimension;
         dstH = std::max(1u, static_cast<uint32_t>((static_cast<uint64_t>(info.height) * maxDimension) / info.width));
@@ -52,18 +56,40 @@ inline void DownscaleIfRequested(uint32_t maxDimension, ExtendedImageInfo& info)
     }
 
     std::vector<uint8_t> scaled(static_cast<size_t>(dstW) * dstH * 4);
+    std::vector<uint32_t> firstX(static_cast<size_t>(dstW) + 1);
+    for (uint32_t x = 0; x <= dstW; ++x) firstX[x] = static_cast<uint32_t>((static_cast<uint64_t>(x) * info.width) / dstW);
+    std::vector<int32_t> sums(static_cast<size_t>(dstW) * 4);
     for (uint32_t y = 0; y < dstH; ++y) {
-        uint32_t srcY = std::min(info.height - 1, static_cast<uint32_t>((static_cast<uint64_t>(y) * info.height) / dstH));
-        const uint8_t* srcRow = info.bgraPixels.data() + static_cast<size_t>(srcY) * info.width * 4;
-        uint8_t* dstRow = scaled.data() + static_cast<size_t>(y) * dstW * 4;
-        for (uint32_t x = 0; x < dstW; ++x) {
-            uint32_t srcX = std::min(info.width - 1, static_cast<uint32_t>((static_cast<uint64_t>(x) * info.width) / dstW));
-            const uint8_t* sp = srcRow + srcX * 4;
-            uint8_t* dp = dstRow + x * 4;
-            dp[0] = sp[0];
-            dp[1] = sp[1];
-            dp[2] = sp[2];
-            dp[3] = sp[3];
+        const uint32_t y0 = static_cast<uint32_t>((static_cast<uint64_t>(y) * info.height) / dstH);
+        const uint32_t y1 = static_cast<uint32_t>((static_cast<uint64_t>(y + 1) * info.height) / dstH);
+        std::fill(sums.begin(), sums.end(), 0);
+        for (uint32_t sy = y0; sy < y1; ++sy) {
+            const uint8_t* sp = info.bgraPixels.data() + static_cast<size_t>(sy) * info.width * 4;
+            int32_t* sum = sums.data();
+            for (uint32_t x = 0; x < dstW; ++x, sum += 4) {
+                int32_t b = 0, g = 0, r = 0, a = 0;
+                for (uint32_t n = firstX[x + 1] - firstX[x]; n > 0; --n, sp += 4) {
+                    b += sp[0];
+                    g += sp[1];
+                    r += sp[2];
+                    a += sp[3];
+                }
+                sum[0] += b;
+                sum[1] += g;
+                sum[2] += r;
+                sum[3] += a;
+            }
+        }
+        uint8_t* dp = scaled.data() + static_cast<size_t>(y) * dstW * 4;
+        const int32_t* sum = sums.data();
+        uint32_t across = 0;
+        float share = 0.0f;
+        for (uint32_t x = 0; x < dstW; ++x, dp += 4, sum += 4) {
+            if (firstX[x + 1] - firstX[x] != across) {
+                across = firstX[x + 1] - firstX[x];
+                share = 1.0f / (static_cast<float>(y1 - y0) * static_cast<float>(across));
+            }
+            for (int c = 0; c < 4; ++c) dp[c] = static_cast<uint8_t>(static_cast<int>(static_cast<float>(sum[c]) * share + 0.5f));
         }
     }
     info.width = dstW;
