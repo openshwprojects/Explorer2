@@ -193,30 +193,44 @@ void RunFormatTestsDocsAndroidAudioSys(TestCounter& tc) {
 
     // 33. Apple System Log (.asl)
     {
-        std::vector<uint8_t> asl(80u + 86u, 0u);
+        // Header (80 bytes), then one message record laid out as asl_file.c writes it: 122 fixed bytes plus one
+        // key / value pair (2 x 8 bytes), then a string record holding the message
+        std::vector<uint8_t> asl(80u + 138u, 0u);
         std::memcpy(asl.data(), "ASL DB\0\0\0\0\0\0", 12);
         PutU32BE(asl.data() + 12, 2u);     // version = 2
         PutU64BE(asl.data() + 16, 80ULL);  // firstOff = 80
         PutU64BE(asl.data() + 24, 1700000000ULL);
-        // Log record @ +80: [recType=0:2][recLen=80:4][nextOff=0:8][msgId=42:8][ts:8]...
         uint8_t* rec = asl.data() + 80u;
         PutU16BE(rec + 0, 0u);
-        PutU32BE(rec + 2, 80u);
+        PutU32BE(rec + 2, 138u - 6u);  // length of what follows the length field
         PutU64BE(rec + 14, 42ULL);
         PutU64BE(rec + 22, 1700000100ULL);
         PutU16BE(rec + 34, 4u);   // WARNING
         PutU32BE(rec + 38, 501u); // PID 501
-        // Inline short string ref: bit63=1, len=4 ("sshd") at bits 55..24 -> (1ULL<<63)|(4ULL<<56)|('s'<<48)|('s'<<40)|('h'<<32)|('d'<<24)
-        const uint64_t inlineSshd = (1ULL << 63) | (4ULL << 56) |
-                                    (uint64_t('s') << 48) | (uint64_t('s') << 40) |
-                                    (uint64_t('h') << 32) | (uint64_t('d') << 24);
-        PutU64BE(rec + 62, inlineSshd);
-        PutU64BE(rec + 78, inlineSshd);
+        PutU32BE(rec + 42, 77u);  // UID 77
+        PutU32BE(rec + 62, 2u);   // two key / value strings
+        // Inline string: top byte 0x80 | length, then the characters
+        auto inl = [](const char* sz) {
+            uint64_t v = (1ULL << 63) | (static_cast<uint64_t>(std::strlen(sz)) << 56);
+            for (size_t i = 0; sz[i] && i < 7; ++i) v |= static_cast<uint64_t>(static_cast<uint8_t>(sz[i])) << (8u * (6u - i));
+            return v;
+        };
+        PutU64BE(rec + 66, inl("mbp"));     // host
+        PutU64BE(rec + 74, inl("sshd"));    // sender
+        PutU64BE(rec + 82, inl("auth"));    // facility
+        PutU64BE(rec + 90, 80ULL + 138ULL); // message: the string record after this record
+        PutU64BE(rec + 114, inl("Sess"));
+        PutU64BE(rec + 122, inl("x42"));
+        const char* msgText = "Accepted publickey for admin";
+        AppendU16BE(asl, 1u);
+        AppendU32BE(asl, static_cast<uint32_t>(std::strlen(msgText) + 1));
+        AppendBytes(asl, msgText, std::strlen(msgText) + 1);
 
         ParsedOfficeDocument doc;
         tc.Record(SpreadsheetDocViewer::IsSpreadsheetOrDocExtension(L".asl") &&
                   SpreadsheetDocViewer::InspectOfficeFile(writeBytes(L"system.asl", asl), doc) &&
-                  doc.valid && DocContains(doc, L"sshd") && DocContains(doc, L"WARNING"),
+                  doc.valid && DocContains(doc, L"sshd [501]") && DocContains(doc, L"WARNING") && DocContains(doc, L"mbp") &&
+                  DocContains(doc, L"auth") && DocContains(doc, L"Accepted publickey for admin") && DocContains(doc, L"Sess=x42"),
                   L"Stage15.Docs.AppleAsl_InlineStringAndEventRecord");
 
         auto bad = asl;

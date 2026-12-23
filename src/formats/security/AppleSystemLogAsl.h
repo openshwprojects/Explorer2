@@ -7,9 +7,10 @@ namespace DetailAppleAsl {
 
 inline std::wstring ResolveAslStringRef(const std::vector<uint8_t>& raw, uint64_t ref) {
     if (ref == 0ULL) return {};
-    // Bit 63 == 1: inline short ASCII string! Bits 56..62 = byte length (0..7), bytes stored big-endian at +1..+7
+    // Top bit set: a string of up to 7 bytes stored in the reference itself (first byte 0x80 | length, then the
+    // characters); asl_file.c reads the length from the low 4 bits
     if ((ref & (1ULL << 63)) != 0ULL) {
-        const size_t len = static_cast<size_t>((ref >> 56) & 0x7FULL);
+        const size_t len = static_cast<size_t>((ref >> 56) & 0x0FULL);
         if (len == 0u || len > 7u) return {};
         char buf[8]{};
         for (size_t i = 0; i < len; ++i) {
@@ -18,7 +19,7 @@ inline std::wstring ResolveAslStringRef(const std::vector<uint8_t>& raw, uint64_
         }
         return PathUtils::Utf8ToWide(std::string_view(buf, len));
     }
-    // Otherwise `ref` is file offset of a string record: [type=0x0001:u16be][len:u32be][bytes...]
+    // Otherwise `ref` is the file offset of a string record: [type=0x0001:u16be][len incl. NUL:u32be][bytes...]
     if (ref < 80ULL || ref > raw.size() - 6u) return {};
     const size_t off = static_cast<size_t>(ref);
     const uint16_t recType = ByteIO::RdU16BE(raw.data() + off);
@@ -57,26 +58,46 @@ inline bool ParseAppleSystemLogAsl(const std::vector<uint8_t>& raw, ParsedOffice
 
     SpreadsheetSheet logSh;
     logSh.name = L"ASL_Events";
-    logSh.rows.push_back({ L"Msg ID", L"Timestamp (UTC)", L"Level", L"Host", L"Sender [PID]", L"Facility", L"Message" });
+    logSh.rows.push_back({ L"Msg ID", L"Timestamp (UTC)", L"Level", L"Host", L"Sender [PID]", L"Facility", L"Message", L"UID", L"Other Keys" });
 
+    // A message record as asl_file.c writes it (big-endian): type u16 (0), length u32 (of what follows it),
+    // next u64, message id u64, time u64, nanoseconds u32, level u16, flags u16, pid / uid / gid / ruid / rgid /
+    // refpid u32, key-value string count u32, then string references: host @66, sender @74, facility @82,
+    // message @90, refproc @98, session @106, the key / value references @114, the previous record's offset last
+    constexpr size_t kFixedRecord = 122u;
     uint64_t curOff = firstOff;
     size_t guardSteps = 0u;
-    while (curOff >= 80ULL && curOff <= raw.size() - 86u && guardSteps < 5000u) {
+    while (raw.size() >= kFixedRecord && curOff >= 80ULL && curOff <= raw.size() - kFixedRecord && guardSteps < 100000u) {
         ++guardSteps;
         const size_t o = static_cast<size_t>(curOff);
         const uint16_t recType = ByteIO::RdU16BE(raw.data() + o + 0u);
         const uint32_t recLen  = ByteIO::RdU32BE(raw.data() + o + 2u);
-        if (recType != 0u || recLen < 72u || recLen > raw.size() - o - 6u) break;
+        if (recType != 0u || recLen < kFixedRecord - 6u || recLen > raw.size() - o - 6u) break;
 
         const uint64_t nextOff = ByteIO::RdU64BE(raw.data() + o + 6u);
         const uint64_t msgId   = ByteIO::RdU64BE(raw.data() + o + 14u);
         const uint64_t tsSec   = ByteIO::RdU64BE(raw.data() + o + 22u);
         const uint16_t level   = ByteIO::RdU16BE(raw.data() + o + 34u);
         const uint32_t pid     = ByteIO::RdU32BE(raw.data() + o + 38u);
-        const uint64_t hostRef = ByteIO::RdU64BE(raw.data() + o + 54u);
-        const uint64_t sndRef  = ByteIO::RdU64BE(raw.data() + o + 62u);
-        const uint64_t facRef  = ByteIO::RdU64BE(raw.data() + o + 70u);
-        const uint64_t msgRef  = ByteIO::RdU64BE(raw.data() + o + 78u);
+        const uint32_t uid     = ByteIO::RdU32BE(raw.data() + o + 42u);
+        const uint32_t kvCount = ByteIO::RdU32BE(raw.data() + o + 62u);
+        const uint64_t hostRef = ByteIO::RdU64BE(raw.data() + o + 66u);
+        const uint64_t sndRef  = ByteIO::RdU64BE(raw.data() + o + 74u);
+        const uint64_t facRef  = ByteIO::RdU64BE(raw.data() + o + 82u);
+        const uint64_t msgRef  = ByteIO::RdU64BE(raw.data() + o + 90u);
+
+        // Key / value pairs (kvCount counts strings: key, value, key, value...) as far as the record holds them
+        std::wstring others;
+        const size_t recEnd = o + 6u + recLen;
+        const size_t kvFit = (recEnd - (o + 114u) >= 8u) ? (recEnd - (o + 114u) - 8u) / 8u : 0u;
+        const size_t kvStrings = std::min<size_t>(std::min<size_t>(kvCount, kvFit), 64u) & ~size_t(1);
+        for (size_t k = 0; k < kvStrings; k += 2) {
+            const std::wstring key = DetailAppleAsl::ResolveAslStringRef(raw, ByteIO::RdU64BE(raw.data() + o + 114u + k * 8u));
+            const std::wstring val = DetailAppleAsl::ResolveAslStringRef(raw, ByteIO::RdU64BE(raw.data() + o + 122u + k * 8u));
+            if (key.empty()) continue;
+            if (!others.empty()) others += L"; ";
+            others += key + L"=" + val;
+        }
 
         std::wstring sender = DetailAppleAsl::ResolveAslStringRef(raw, sndRef);
         sender += L" [" + std::to_wstring(pid) + L"]";
@@ -87,7 +108,9 @@ inline bool ParseAppleSystemLogAsl(const std::vector<uint8_t>& raw, ParsedOffice
             DetailAppleAsl::ResolveAslStringRef(raw, hostRef),
             std::move(sender),
             DetailAppleAsl::ResolveAslStringRef(raw, facRef),
-            DetailAppleAsl::ResolveAslStringRef(raw, msgRef)
+            DetailAppleAsl::ResolveAslStringRef(raw, msgRef),
+            std::to_wstring(uid),
+            std::move(others)
         });
 
         if (nextOff <= curOff) break; // strictly monotonic forward chain guard
