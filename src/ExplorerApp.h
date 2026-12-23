@@ -640,6 +640,11 @@ private:
     D2D1_RECT_F m_viewerImageRect = {};             // where the picture was drawn last (window DIPs); empty = none
     uint32_t m_viewerImageW = 0;                    // its size in pixels
     uint32_t m_viewerImageH = 0;
+    uint32_t m_viewerPage = 0;                      // the page shown of a picture file with several (TIFF), from 0
+    uint32_t m_viewerPages = 1;
+    std::wstring m_viewerPagePath;                  // the file it belongs to
+    bool StepViewerPage(int delta);                 // false: there is no such page
+    uint32_t ShownPicturePage(const std::wstring& path) const;      // in the viewer or the preview pane
     bool IsViewerCropping() const;                  // the crop rectangle is on, for the picture that is shown
     bool ViewerPictureIsEditable(std::wstring* outPath = nullptr);   // a picture file on a disk, not busy
     void RotateViewerPicture(bool clockwise);

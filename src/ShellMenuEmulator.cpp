@@ -1322,7 +1322,8 @@ bool ShellMenuEmulator::TransformImageFile(const std::wstring& imagePath, const 
             return false;
         }
         ExtendedImageInfo extInfo;
-        if (!ImageFormatLoader::DecodeImageMemory(srcBytes.data(), readBytes, extCheck, 0, extInfo) || !extInfo.valid) {
+        uint32_t pages = 1;
+        if (!ImageFormatLoader::DecodeImagePage(srcBytes.data(), readBytes, extCheck, params.page, 0, extInfo, pages) || !extInfo.valid) {
             outRes.errorMsg = L"Unsupported image format";
             return false;
         }

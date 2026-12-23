@@ -1376,15 +1376,24 @@ void FileContentPane::ActivateResolvedViewer() {
         break;
     case ResolvedContentKind::ImagePreview:
         StopWaitingForPreview();
-        if (m_imgMetaPath != loadPath) {
-            m_imgMetaPath = loadPath;
-            m_imgMeta = InspectImageMetadata(loadPath);
-        }
+        ShowPictureFacts(loadPath);
         break;
     default:
         StopWaitingForPreview();
         break;
     }
+}
+
+void FileContentPane::ShowPictureFacts(const std::wstring& path) {
+    if (m_imgMetaPath == path) return;
+    m_imgMetaPath = path;
+    m_imgMeta = InspectImageMetadata(path);
+    m_imgPage = 0;
+    m_imgPages = 1;
+}
+
+uint32_t FileContentPane::ShownPicturePage(const std::wstring& path) const {
+    return m_imgMetaPath == path ? m_imgPage : 0u;
 }
 
 // (A parent's listing learns a subfolder's new write time only once a handle on that subfolder closes, so the
@@ -1979,17 +1988,18 @@ void FileContentPane::Draw(
     }
 
     case ResolvedContentKind::ImagePreview: {
-        if (m_imgMetaPath != m_currentEntry.fullPath) {
-            m_imgMetaPath = m_currentEntry.fullPath;
-            m_imgMeta = InspectImageMetadata(m_currentEntry.fullPath);
-        }
+        ShowPictureFacts(m_currentEntry.fullPath);
         bool hasRichMeta = (m_imgMeta.hasAiMeta || m_imgMeta.hasExif);
         float botPanelH = m_imgMeta.hasAiMeta ? 132.0f : (m_imgMeta.hasExif ? 68.0f : 42.0f);
         if (m_bodyRect.bottom - m_bodyRect.top < 240.0f) botPanelH = 42.0f;
 
         D2D1_RECT_F imgArea = D2D1::RectF(m_bodyRect.left + 12.0f, m_bodyRect.top + 12.0f, m_bodyRect.right - 12.0f, std::max(m_bodyRect.top + 40.0f, m_bodyRect.bottom - botPanelH - 8.0f));
-        FullImageMeta meta = imageCache.GetOrQueueFullImage(rt, m_currentEntry.fullPath, L"", L"");
-        ID2D1Bitmap* bmp = meta.bitmap ? meta.bitmap : imageCache.GetOrQueueThumbnail(rt, m_currentEntry.fullPath);
+        const auto pagePath = [&](uint32_t page) { return ImageCache::PagePath(m_currentEntry.fullPath, page); };
+        FullImageMeta meta = imageCache.GetOrQueueFullImage(rt, pagePath(m_imgPage),
+            m_imgPage > 0 ? pagePath(m_imgPage - 1) : L"", m_imgPage + 1 < m_imgPages ? pagePath(m_imgPage + 1) : L"");
+        if (meta.pages > 0) m_imgPages = meta.pages;
+        ID2D1Bitmap* bmp = meta.bitmap;
+        if (!bmp && m_imgPage == 0) bmp = imageCache.GetOrQueueThumbnail(rt, m_currentEntry.fullPath);
         if (bmp) {
             D2D1_SIZE_F sz = bmp->GetSize();
             D2D1_RECT_F dr = PathUtils::FitRectCentered(imgArea, sz.width, sz.height);
@@ -2016,6 +2026,25 @@ void FileContentPane::Draw(
         fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 
         float nextBtnX = toolBtn.right + 6.0f;
+        if (m_imgPages > 1) {
+            const auto drawPageBtn = [&](int id, float w, const std::wstring& label, bool usable) {
+                if (nextBtnX + w > botBar.right - 8.0f) return;
+                const D2D1_RECT_F br = D2D1::RectF(nextBtnX, toolBtn.top, nextBtnX + w, toolBtn.bottom);
+                nextBtnX += w + 4.0f;
+                if (usable) m_headerHits.push_back({ id, br });
+                const bool hov = usable && m_hoverHeaderBtn == id;
+                brush->SetColor(hov ? FcpColor(0xDBEAFE) : FcpColor(0xFFFFFF));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(br, 3.5f, 3.5f), brush);
+                brush->SetColor(hov ? FcpColor(0x0067B8) : FcpColor(0xCBD5E1));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(br, 3.5f, 3.5f), brush, 1.0f);
+                brush->SetColor(usable ? FcpColor(0x1E293B) : FcpColor(0x94A3B8));
+                fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                rt->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), fmtSmall, br, brush);
+                fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            };
+            drawPageBtn(HBTN_PAGE_PREV, 84.0f, L"\x25C0  " + std::to_wstring(m_imgPage + 1) + L" / " + std::to_wstring(m_imgPages), m_imgPage > 0);
+            drawPageBtn(HBTN_PAGE_NEXT, 30.0f, L"\x25B6", m_imgPage + 1 < m_imgPages);
+        }
         if (m_imgMeta.hasAiMeta) {
             auto drawAiCopyBtn = [&](int id, float w, const wchar_t* lbl) {
                 if (nextBtnX + w > botBar.right - 8.0f) return;
@@ -2252,6 +2281,12 @@ bool FileContentPane::OnMouseDown(
                     if (outStatusToast) *outStatusToast = (lang == Lang::PL ? L"\x2713 Skopiowano metadane modelu AI do schowka" : L"\x2713 Copied AI model metadata to clipboard");
                     return true;
                 }
+                case HBTN_PAGE_PREV:
+                    if (m_imgPage > 0) --m_imgPage;
+                    return true;
+                case HBTN_PAGE_NEXT:
+                    if (m_imgPage + 1 < m_imgPages) ++m_imgPage;
+                    return true;
                 case HBTN_IMG_TOOLS:
                     if (outTriggerCmdId) *outTriggerCmdId = CMD_IMG_TOOL_MENU;
                     return true;

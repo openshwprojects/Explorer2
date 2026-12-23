@@ -448,7 +448,30 @@ inline std::vector<uint8_t> PaintTiffBilevel(const std::vector<uint8_t>& bits, s
     return bgra;
 }
 
-inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo) {
+// What the reader found on its way to the page it was asked for
+struct TiffChoice {
+    uint32_t pages = 1;                  // full pages; 1 when the file is no document of several
+    uint32_t frame = 0;                  // the page's place among all pictures of the file
+    uint16_t compression = 1;
+    bool found = false;
+};
+
+// The pages of a document: pictures of about the same size, no smaller copies and no masks. Empty when there are not two.
+inline std::vector<size_t> TiffPages(const std::vector<TiffIfdInfo>& ifds) {
+    std::vector<size_t> pages;
+    uint64_t least = UINT64_MAX, most = 0;
+    for (size_t i = 0; i < ifds.size(); ++i) {
+        const uint64_t dots = static_cast<uint64_t>(ifds[i].width) * ifds[i].height;
+        if ((ifds[i].subfileType & 5u) != 0u || dots == 0) continue;
+        pages.push_back(i);
+        least = std::min(least, dots);
+        most = std::max(most, dots);
+    }
+    if (pages.size() < 2 || most > least * 3u) pages.clear();
+    return pages;
+}
+
+inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstring& extLower, uint32_t wantedPage, ExtendedImageInfo& outInfo, TiffChoice& choice) {
     if (!data || size < 16) return false;
     bool be = false;
     if (data[0] == 'I' && data[1] == 'I') be = false;
@@ -473,7 +496,7 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
 
     std::vector<TiffIfdInfo> ifds;
     uint64_t curIfd = firstIfdOff;
-    for (int page = 0; page < 64 && curIfd != 0 && curIfd < size; ++page) {
+    for (int page = 0; page < 10000 && curIfd != 0 && curIfd < size; ++page) {
         TiffIfdInfo info;
         uint64_t nxt = 0;
         if (!ParseTiffIfd(data, size, be, isBigTiff, curIfd, info, nxt)) break;
@@ -491,6 +514,16 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
         const bool preview = (ifds[bestIdx].subfileType & 1u) != 0u;
         if (isFull && (preview || pixelsOf(ifds[i]) > pixelsOf(ifds[bestIdx]) * 3u)) bestIdx = i;
     }
+    if (const std::vector<size_t> pages = TiffPages(ifds); !pages.empty()) {
+        if (wantedPage >= pages.size()) return false;
+        choice.pages = static_cast<uint32_t>(pages.size());
+        bestIdx = pages[wantedPage];
+    } else if (wantedPage > 0) {
+        return false;
+    }
+    choice.frame = static_cast<uint32_t>(bestIdx);
+    choice.compression = ifds[bestIdx].compression;
+    choice.found = true;
     // Fax machines send half as many rows as dots across the page unless told otherwise (204 by 98 an inch), so each
     // row of such a page is shown twice
     const TiffIfdInfo& page = ifds[bestIdx];
@@ -802,21 +835,19 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
 
 } // namespace TiffDetail
 
-inline bool DecodeTiffOrBigTiff(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo) {
-    if (TiffDetail::DecodeTiffPureCpp(data, size, extLower, outInfo)) return true;
+inline bool DecodeTiffOrBigTiff(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo,
+                                uint32_t page = 0, uint32_t* outPages = nullptr) {
+    TiffDetail::TiffChoice choice;
+    const bool painted = TiffDetail::DecodeTiffPureCpp(data, size, extLower, page, outInfo, choice);
+    if (outPages) *outPages = choice.pages;
+    if (painted) return true;
     // Fallback to OS WIC ONLY when Classic TIFF 42 has a structurally valid IFD using a compression
     // method not already decoded by DecodeTiffPureCpp (e.g. JPEG-in-TIFF 6/7).
     if (data && size >= 26 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 42 && data[3] == 0) ||
                                (data[0] == 'M' && data[1] == 'M' && data[2] == 0  && data[3] == 42))) {
-        const bool be = (data[0] == 'M');
-        const uint64_t ifd0Off = TiffDetail::Rd32(data + 4, be);
-        TiffDetail::TiffIfdInfo ifd0;
-        uint64_t nxt = 0;
-        if (ifd0Off >= 8ull && ifd0Off < size && TiffDetail::ParseTiffIfd(data, size, be, false, ifd0Off, ifd0, nxt)) {
-            const uint16_t c = ifd0.compression;
-            if (c != 1u && c != 5u && c != 8u && c != 32946u && c != 32773u) {
-                return DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data, size, L"TIFF Raster (.tif)", outInfo);
-            }
+        const uint16_t c = choice.compression;
+        if (choice.found && c != 1u && c != 5u && c != 8u && c != 32946u && c != 32773u) {
+            return DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data, size, L"TIFF Raster (.tif)", outInfo, 16384u, choice.frame);
         }
     }
     return false;

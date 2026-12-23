@@ -1181,6 +1181,24 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                       (std::wstring(L"Stage15.Images.TiffFax_SameAsLibtiff.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
         }
 
+        // A scanned document: every page of the file can be asked for
+        {
+            std::vector<uint8_t> bytes;
+            PathUtils::ReadFileBytes(imagesDir + L"\\three_pages_made_by_libtiff.tif", 1024 * 1024, bytes);
+            struct PageWant { uint32_t width, height, crc; };
+            static constexpr PageWant kPages[] = { { 240, 310, 0xAA84F551u }, { 250, 300, 0x9FDD36BBu }, { 310, 240, 0x196988A6u } };
+            bool same = !bytes.empty();
+            uint32_t pages = 0;
+            ExtendedImageInfo info;
+            for (uint32_t i = 0; i < 3 && same; ++i) {
+                same = ImageFormatLoader::DecodeImagePage(bytes.data(), bytes.size(), L".tif", i, 0, info, pages) && pages == 3u &&
+                       info.width == kPages[i].width && info.height == kPages[i].height &&
+                       Checksum::Crc32(info.bgraPixels.data(), info.bgraPixels.size()) == kPages[i].crc;
+            }
+            const bool noFourth = !ImageFormatLoader::DecodeImagePage(bytes.data(), bytes.size(), L".tif", 3, 0, info, pages);
+            tc.Record(same && noFourth, L"Stage15.Images.TiffPages_EachPageSameAsLibtiff", L"3 pages: fax, LZW colour, Deflate grey");
+        }
+
         // A CALS scan whose rows run from the bottom to the top
         {
             ExtendedImageInfo info;

@@ -429,6 +429,8 @@ enum CommandId : int {
     CMD_VIEWER_CROP_SAVE         = 1123,     // the file itself is replaced by the cropped picture
     CMD_VIEWER_CROP_SAVE_COPY    = 1124,     // the cropped picture goes into a new file next to it
     CMD_VIEWER_CROP_CANCEL       = 1125,
+    CMD_VIEWER_PAGE_PREV         = 1126,     // the pages of a file that holds several pictures (TIFF)
+    CMD_VIEWER_PAGE_NEXT         = 1127,
 
     // The "Schowek" (Clipboard) tab. The entry commands act on the entry whose id a card button carries
     // (m_hwActionArg), else on the selected one.

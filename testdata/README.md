@@ -85,8 +85,8 @@ test; the checksums in the tests come from libwebp's own decoder.
 
 `images/*_made_by_libtiff.tif` were packed by libtiff 4.7.1 (through Pillow) from pictures drawn for the test: fax
 Group 4 with the bits of each byte reversed, Group 3 with two-dimensional rows at 204 x 98 dots an inch, plain runs, and
-a drawing wider than 16,384 dots. The checksums in the tests come from libtiff's own decoder.
-`images/cals_drawing_turned.cal` holds a fax Group 4 picture packed by libtiff under a CALS header written by a script.
+a drawing wider than 16,384 dots, and three pages packed in three ways. The checksums in the tests come from libtiff's own
+decoder. `images/cals_drawing_turned.cal` holds a fax Group 4 picture packed by libtiff under a CALS header written by a script.
 
 `docs/djvu_*_made_by_djvulibre.djvu` were put together with the tools of DjVuLibre 3.5.27 from
 pictures and texts made for the test; the checksums are of the pages as its `ddjvu` shows them.

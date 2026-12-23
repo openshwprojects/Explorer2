@@ -42,6 +42,17 @@ public:
         uint32_t maxDimension,
         ExtendedImageInfo& outInfo);
 
+    // One page of a file that may hold several (scanned documents and faxes as TIFF); `page` counts from 0. outPages gets
+    // how many there are, 1 for every other kind of file.
+    static bool DecodeImagePage(
+        const uint8_t* data,
+        size_t size,
+        const std::wstring& extLower,
+        uint32_t page,
+        uint32_t maxDimension,
+        ExtendedImageInfo& outInfo,
+        uint32_t& outPages);
+
     // Convenience helper that reads a file with full sharing (non-locking) and decodes it.
     static bool DecodeImageFile(
         const std::wstring& fullPath,

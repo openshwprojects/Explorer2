@@ -72,6 +72,7 @@ struct ImageTransformParams {
     uint32_t cropY = 0;
     uint32_t cropW = 0;
     uint32_t cropH = 0;
+    uint32_t page = 0;      // which page of a file that has several (TIFF), from 0
     // Fail rather than write another format when this one cannot be written (an in-place rotate must not turn a
     // .webp into a .jpg)
     bool sameFormatOnly = false;

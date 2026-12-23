@@ -167,6 +167,12 @@ inline bool FinalizeDecodedImage(bool ok, uint32_t maxDimension, ExtendedImageIn
     return false;
 }
 
+// By name, or a BigTIFF under any name (many camera raw files begin like an ordinary TIFF)
+inline bool IsTiffFile(const uint8_t* data, size_t size, const std::wstring& extLower) {
+    return extLower == L".tif" || extLower == L".tiff" || extLower == L".btf" || extLower == L".tf8" ||
+           (size >= 16 && (std::memcmp(data, "II\x2B\0", 4) == 0 || std::memcmp(data, "MM\0\x2B", 4) == 0));
+}
+
 } // namespace
 
 bool ImageFormatLoader::IsExtendedImageExtension(const std::wstring& extLower) {
@@ -202,9 +208,7 @@ try {
     } else if (extLower == L".webp" ||
                (size >= 16 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0)) {
         ok = Formats::DecodeWebP(data, size, outInfo);
-    } else if (extLower == L".tif" || extLower == L".tiff" || extLower == L".btf" || extLower == L".tf8" ||
-               (size >= 16 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 43 && data[3] == 0) ||
-                               (data[0] == 'M' && data[1] == 'M' && data[2] == 0  && data[3] == 43)))) {
+    } else if (IsTiffFile(data, size, extLower)) {
         ok = Formats::DecodeTiffOrBigTiff(data, size, extLower, outInfo);
     } else if (extLower == L".cal" || extLower == L".cals" || Formats::IsCalsRaster(data, size)) {
         ok = Formats::DecodeCalsRaster(data, size, outInfo);
@@ -458,6 +462,24 @@ try {
 
     return FinalizeDecodedImage(ok, maxDimension, outInfo);
 } E2_READER_CATCH(L"Image reader", extLower, { outInfo = ExtendedImageInfo(); return false; })
+
+bool ImageFormatLoader::DecodeImagePage(
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& extLower,
+    uint32_t page,
+    uint32_t maxDimension,
+    ExtendedImageInfo& outInfo,
+    uint32_t& outPages)
+try {
+    outInfo = {};
+    outPages = 1;
+    if (!data || size < 8) return false;
+    if (IsTiffFile(data, size, extLower)) {
+        return FinalizeDecodedImage(Formats::DecodeTiffOrBigTiff(data, size, extLower, outInfo, page, &outPages), maxDimension, outInfo);
+    }
+    return page == 0 && DecodeImageMemory(data, size, extLower, maxDimension, outInfo);
+} E2_READER_CATCH(L"Image reader", extLower, { outInfo = ExtendedImageInfo(); outPages = 1; return false; })
 
 bool ImageFormatLoader::DecodeImageFile(
     const std::wstring& fullPath,

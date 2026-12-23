@@ -4252,12 +4252,21 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
             DrawMediaVolumeControl(D2D1::RectF(barR.right - volAreaW, barR.top, barR.right - 4.0f, barR.bottom), true);
         }
     } else if (!curPath.empty() && !isMediaItem) {
-        FullImageMeta fullMeta = m_imageCache.GetOrQueueFullImage(m_rt, curPath, prevPath, nextPath);
+        if (m_viewerPagePath != curPath) {
+            m_viewerPagePath = curPath;
+            m_viewerPage = 0;
+            m_viewerPages = 1;
+        }
+        // Of a file with several pages the neighbouring pages are made ready, else the neighbouring files
+        FullImageMeta fullMeta = m_imageCache.GetOrQueueFullImage(m_rt, ImageCache::PagePath(curPath, m_viewerPage),
+            m_viewerPage > 0 ? ImageCache::PagePath(curPath, m_viewerPage - 1) : prevPath,
+            m_viewerPage + 1 < m_viewerPages ? ImageCache::PagePath(curPath, m_viewerPage + 1) : nextPath);
+        if (fullMeta.pages > 0) m_viewerPages = fullMeta.pages;
         ID2D1Bitmap* bmpToDraw = fullMeta.bitmap;
         imgOrigW = fullMeta.origWidth;
         imgOrigH = fullMeta.origHeight;
 
-        if (!bmpToDraw) {
+        if (!bmpToDraw && m_viewerPage == 0) {
             bmpToDraw = m_imageCache.GetOrQueueThumbnail(m_rt, curPath);
         }
 
@@ -4519,7 +4528,13 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
         D2D1_RECT_F hintR = D2D1::RectF(canvasR.left + 12.0f, canvasR.bottom - 24.0f, canvasR.right - 12.0f, canvasR.bottom - 4.0f);
         m_solidBrush->SetColor(HexColor(0x8A94A6));
         m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        DrawTextCached(s.viewerHelpHint, static_cast<UINT32>(wcslen(s.viewerHelpHint)), m_fmtSmall, hintR, m_solidBrush);
+        std::wstring hint = s.viewerHelpHint;
+        if (m_viewerPages > 1 && m_viewerPagePath == curPath) {
+            const std::wstring page = std::to_wstring(m_viewerPage + 1), pages = std::to_wstring(m_viewerPages);
+            hint = (m_lang == Lang::PL) ? L"Strona " + page + L" z " + pages + L"  \x2022  PgUp / PgDn: poprzednia / następna strona"
+                                        : L"Page " + page + L" of " + pages + L"  \x2022  PgUp / PgDn: previous / next page";
+        }
+        DrawTextCached(hint.c_str(), static_cast<UINT32>(hint.size()), m_fmtSmall, hintR, m_solidBrush);
         m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
@@ -4590,6 +4605,11 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
         drawHudBtn(CMD_VIEWER_DELETE,      78.0f, hudPl ? L"Usuń (Del)" : L"Del (Bin)", 0x6E2B2B);
         drawHudBtn(CMD_VIEWER_NEXT,        34.0f, L"\x2192");
         drawHudBtn(CMD_VIEWER_PREV,        34.0f, L"\x2190");
+        if (hudOnImage && m_viewerPages > 1 && m_viewerPagePath == m_items[activeIdx].fullPath) {
+            const std::wstring pageLabel = L"\x25C0  " + std::to_wstring(m_viewerPage + 1) + L" / " + std::to_wstring(m_viewerPages);
+            drawHudBtn(CMD_VIEWER_PAGE_NEXT, 30.0f, L"\x25B6", 0x0F766E);
+            drawHudBtn(CMD_VIEWER_PAGE_PREV, 84.0f, pageLabel.c_str(), 0x0F766E);
+        }
         if (hudOnImage) {
             drawHudBtn(CMD_IMG_TOOL_MENU,       108.0f, hudPl ? L"\xD83D\xDCD0 Rozmiar / KB \x25BE" : L"\xD83D\xDCD0 Resize / KB \x25BE", 0x1E3A5F);
             // Turning and cropping are saved into the file (ShellMenuEmulator::TransformImageFile)

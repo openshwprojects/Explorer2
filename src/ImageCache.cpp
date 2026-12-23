@@ -116,17 +116,27 @@ void ImageCache::BumpViewportGeneration() {
     }
 }
 
+// A control character no file name holds stands between the path and the page's number
+static constexpr wchar_t kPageMark = L'\x1';
+
+std::wstring ImageCache::PagePath(const std::wstring& path, uint32_t page) {
+    return page == 0 ? path : path + kPageMark + std::to_wstring(page);
+}
+
 bool ImageCache::DecodeImageFromDiskZeroLock(
     IWICImagingFactory* wicFactory,
-    const std::wstring& path,
+    const std::wstring& pagePath,
     uint32_t maxDimension,
     RawImageBuffer& outBuf)
 {
     outBuf = {};
-    if (!wicFactory || path.empty()) {
+    if (!wicFactory || pagePath.empty()) {
         outBuf.failed = true;
         return false;
     }
+    const size_t mark = pagePath.rfind(kPageMark);
+    const std::wstring path = pagePath.substr(0, mark);
+    const uint32_t page = mark == std::wstring::npos ? 0u : static_cast<uint32_t>(std::wcstoul(pagePath.c_str() + mark + 1, nullptr, 10));
 
     std::vector<uint8_t> fileBytes;
     DWORD bytesRead = 0;
@@ -195,7 +205,7 @@ bool ImageCache::DecodeImageFromDiskZeroLock(
     std::wstring extLower = PathUtils::GetExtension(path);
     if (ImageFormatLoader::IsExtendedImageExtension(extLower)) {
         ExtendedImageInfo extInfo;
-        if (ImageFormatLoader::DecodeImageMemory(fileBytes.data(), bytesRead, extLower, maxDimension, extInfo) && extInfo.valid) {
+        if (ImageFormatLoader::DecodeImagePage(fileBytes.data(), bytesRead, extLower, page, maxDimension, extInfo, outBuf.pages) && extInfo.valid) {
             outBuf.width = extInfo.width;
             outBuf.height = extInfo.height;
             outBuf.origWidth = extInfo.origWidth;
@@ -204,6 +214,10 @@ bool ImageCache::DecodeImageFromDiskZeroLock(
             outBuf.failed = false;
             return true;
         }
+    }
+    if (page > 0) {
+        outBuf.failed = true;
+        return false;
     }
 
     ComPtr<IWICStream> stream;
@@ -683,7 +697,7 @@ void ImageCache::FullImageWorkerLoop() {
             if (decoded.failed) {
                 m_fullImgFailed[path] = true;
             } else {
-                m_fullImgOrigDims[path] = { decoded.origWidth, decoded.origHeight };
+                m_fullImgFacts[path] = { decoded.origWidth, decoded.origHeight, decoded.pages };
                 m_fullImgCpu[path] = std::move(decoded);
             }
         }
@@ -759,10 +773,11 @@ FullImageMeta ImageCache::GetOrQueueFullImage(
     auto bmpIt = m_fullImgBitmaps.find(currentPath);
     if (bmpIt != m_fullImgBitmaps.end()) {
         meta.bitmap = bmpIt->second;
-        auto dimIt = m_fullImgOrigDims.find(currentPath);
-        if (dimIt != m_fullImgOrigDims.end()) {
-            meta.origWidth = dimIt->second.first;
-            meta.origHeight = dimIt->second.second;
+        auto factIt = m_fullImgFacts.find(currentPath);
+        if (factIt != m_fullImgFacts.end()) {
+            meta.origWidth = factIt->second.width;
+            meta.origHeight = factIt->second.height;
+            meta.pages = factIt->second.pages;
         }
         return meta;
     }
@@ -790,15 +805,18 @@ void ImageCache::EvictPath(const std::wstring& path) {
     }
     {
         std::lock_guard<std::mutex> lock(m_fullImgMutex);
-        auto it = m_fullImgBitmaps.find(path);
-        if (it != m_fullImgBitmaps.end()) {
-            if (it->second) it->second->Release();
-            m_fullImgBitmaps.erase(it);
+        // the file's own picture and its further pages
+        const std::wstring pages = path + kPageMark;
+        const auto ofFile = [&](const std::wstring& key) { return key == path || key.compare(0, pages.size(), pages) == 0; };
+        for (auto& kv : m_fullImgBitmaps) {
+            if (kv.second && ofFile(kv.first)) kv.second->Release();
         }
-        m_fullImgCpu.erase(path);
-        m_fullImgFailed.erase(path);
-        m_fullImgOrigDims.erase(path);
-        m_fullImgLru.remove(path);
+        const auto drop = [&](auto& map) { std::erase_if(map, [&](const auto& kv) { return ofFile(kv.first); }); };
+        drop(m_fullImgBitmaps);
+        drop(m_fullImgCpu);
+        drop(m_fullImgFailed);
+        drop(m_fullImgFacts);
+        m_fullImgLru.remove_if(ofFile);
     }
     {
         std::lock_guard<std::mutex> lock(m_iconMutex);

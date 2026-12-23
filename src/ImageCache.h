@@ -22,6 +22,7 @@ struct RawImageBuffer {
     uint32_t height = 0;
     uint32_t origWidth = 0;
     uint32_t origHeight = 0;
+    uint32_t pages = 1;
     std::vector<uint8_t> bgraPixels;
     bool failed = false;
 };
@@ -30,6 +31,7 @@ struct FullImageMeta {
     ID2D1Bitmap* bitmap = nullptr;
     uint32_t origWidth = 0;
     uint32_t origHeight = 0;
+    uint32_t pages = 0;         // how many pages the file has (scanned documents as TIFF); 0 = not known yet
     bool loading = false;
     bool failed = false;
 };
@@ -66,6 +68,9 @@ public:
 
     // Returns cached 2x2 folder content preview items if ready, or queues fast async peek
     bool GetOrQueueFolderPreview(const std::wstring& folderPath, const std::wstring& normKey, FolderPreviewData& outPreview);
+
+    // The name a further page of a picture file goes by in GetOrQueueFullImage; page 0 is the file's own path
+    static std::wstring PagePath(const std::wstring& path, uint32_t page);
 
     // Full-resolution viewer pipeline with automatic N-1 / N+1 prefetching
     FullImageMeta GetOrQueueFullImage(
@@ -181,7 +186,8 @@ private:
     std::unordered_map<std::wstring, RawImageBuffer> m_fullImgCpu;
     std::unordered_map<std::wstring, bool> m_fullImgInFlight;
     std::unordered_map<std::wstring, ID2D1Bitmap*> m_fullImgBitmaps;
-    std::unordered_map<std::wstring, std::pair<uint32_t, uint32_t>> m_fullImgOrigDims;
+    struct FullImageFacts { uint32_t width = 0, height = 0, pages = 1; };
+    std::unordered_map<std::wstring, FullImageFacts> m_fullImgFacts;
     std::unordered_map<std::wstring, bool> m_fullImgFailed;
     std::list<std::wstring> m_fullImgLru;
 

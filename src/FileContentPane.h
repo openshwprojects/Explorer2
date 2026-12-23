@@ -196,6 +196,7 @@ public:
 
     bool OnMouseMove(float x, float y, WPARAM keyFlags);
     bool OnMouseUp();
+    uint32_t ShownPicturePage(const std::wstring& path) const;      // of a file with several pictures (TIFF), from 0
     bool OnMouseWheel(short delta, float x, float y);
     bool OnMouseHWheel(short delta, float x, float y);
     bool WantsHorizontalResizeCursor(float x, float y) const;
@@ -252,7 +253,9 @@ private:
         HBTN_COPY_NEG_PROMPT = 17,
         HBTN_COPY_SEED = 18,
         HBTN_COPY_MODEL_META = 19,
-        HBTN_COPY_TRIGGERS = 20
+        HBTN_COPY_TRIGGERS = 20,
+        HBTN_PAGE_PREV = 21,
+        HBTN_PAGE_NEXT = 22
     };
 
     struct HeaderHit {
@@ -319,6 +322,9 @@ private:
     // Image AI / EXIF metadata, AI Model (.safetensors/.gguf) inspector, and File Hash state
     ImageMetadataSummary m_imgMeta = {};
     std::wstring m_imgMetaPath;
+    uint32_t m_imgPage = 0;             // the page shown of a picture file with several (TIFF), from 0
+    uint32_t m_imgPages = 1;
+    void ShowPictureFacts(const std::wstring& path);    // reads m_imgMeta and starts at the first page, once per file
     AiModelInfoSummary m_aiModelInfo = {};
     std::wstring m_aiModelPath;
     float m_aiModelScrollY = 0.0f;

@@ -5318,6 +5318,9 @@ void ExplorerApp::OnKeyDown(WPARAM vk) {
         if (vk == 'M' && m_mediaPlayer.HasMedia()) { ExecuteRibbonCommand(CMD_MEDIA_MUTE); return; }
         if (vk == '0' || vk == VK_NUMPAD0) { ResetViewerZoom(); return; }
         if (vk == '1' || vk == VK_NUMPAD1) { SetViewerZoom100(); return; }
+        // Page Up and Page Down turn the pages of a picture file that has several, then go on to the next file
+        if (vk == VK_PRIOR && StepViewerPage(-1)) return;
+        if (vk == VK_NEXT && StepViewerPage(1)) return;
         if (vk == VK_LEFT || vk == VK_UP || vk == VK_PRIOR) { StepViewerImage(-1); return; }
         if (vk == VK_RIGHT || vk == VK_DOWN || vk == VK_NEXT) { StepViewerImage(1); return; }
         if (vk == VK_HOME && !m_items.empty()) { SelectSingle(0, true); ResetViewerZoom(); EnsureItemVisible(0); InvalidateRect(m_hwnd, nullptr, FALSE); return; }
@@ -5916,6 +5919,8 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
 
     case CMD_VIEWER_PREV:        StepViewerImage(-1); break;
     case CMD_VIEWER_NEXT:        StepViewerImage(1); break;
+    case CMD_VIEWER_PAGE_PREV:   StepViewerPage(-1); break;
+    case CMD_VIEWER_PAGE_NEXT:   StepViewerPage(1); break;
     case CMD_VIEWER_DELETE:      DeleteSelectedItems(false); break;
     case CMD_VIEWER_PERM_DELETE: DeleteSelectedItems(true); break;
     case CMD_VIEWER_ZOOM_FIT:    ResetViewerZoom(); break;
@@ -10504,6 +10509,19 @@ int ExplorerApp::ViewerSideForClick(float x, float y) const {
     return 0;
 }
 
+bool ExplorerApp::StepViewerPage(int delta) {
+    if (m_viewMode != ViewMode::FullViewer || (delta < 0 ? m_viewerPage == 0 : m_viewerPage + 1 >= m_viewerPages)) return false;
+    m_viewerPage += static_cast<uint32_t>(delta);
+    m_viewerCropMode = false;
+    ResetViewerZoom();
+    return true;
+}
+
+uint32_t ExplorerApp::ShownPicturePage(const std::wstring& path) const {
+    if (m_viewMode == ViewMode::FullViewer && m_viewerPagePath == path) return m_viewerPage;
+    return m_contentPane.ShownPicturePage(path);
+}
+
 void ExplorerApp::StepViewerImage(int delta) {
     if (m_items.empty()) return;
     int cur = (m_focusedIndex >= 0) ? m_focusedIndex : 0;
@@ -10603,7 +10621,7 @@ void ExplorerApp::BeginViewerCrop() {
     // The picture's size as it is shown: read from the file (the side-by-side comparison draws no single picture
     // to take it from), or from what was drawn last for the formats only our own readers know
     uint32_t picW = 0, picH = 0;
-    if (!ShellMenuEmulator::ProbeImageDimensions(path, picW, picH) || picW == 0 || picH == 0) {
+    if (m_viewerPage > 0 || !ShellMenuEmulator::ProbeImageDimensions(path, picW, picH) || picW == 0 || picH == 0) {
         picW = m_viewerImageW;
         picH = m_viewerImageH;
     }
@@ -10654,6 +10672,7 @@ void ExplorerApp::EndViewerCrop(bool save, bool asCopy) {
             // a PNG or a JPEG (the copy may be one)
             params.sameFormatOnly = !asCopy;
             params.suffix = L"_crop";
+            params.page = ShownPicturePage(m_viewerCropPath);
             m_imageCache.QueueTransformImages({ m_viewerCropPath }, params);
         }
     }
@@ -12070,6 +12089,7 @@ bool ExplorerApp::HandleImageToolCommand(int cmdId, int fallbackHitIndex) {
     }
 
     ImageTransformParams params;
+    if (imgPaths.size() == 1) params.page = ShownPicturePage(imgPaths[0]);
     params.overwriteOriginal = m_imgToolsOverwrite;
     params.jpegQuality = 0.92f;
 

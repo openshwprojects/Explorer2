@@ -219,7 +219,8 @@ inline bool DecodeEmbeddedWicBuffer(
     size_t len,
     const std::wstring& fmtLabel,
     ExtendedImageInfo& outInfo,
-    uint32_t maxDim = 16384u)
+    uint32_t maxDim = 16384u,
+    uint32_t frameIndex = 0)
 {
     if (!bytes || len < 8 || len > 0x7FFFFFFFu || maxDim == 0u) return false;
     if (len >= 33 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') {
@@ -237,6 +238,7 @@ inline bool DecodeEmbeddedWicBuffer(
         }
     }
 #if !defined(_WIN32) && !defined(E2_WIN32_HAL)
+    (void)frameIndex;
     return false;   // the Linux build of the readers has no Windows Imaging Component (WIC)
 #else
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -256,7 +258,7 @@ inline bool DecodeEmbeddedWicBuffer(
             IWICBitmapDecoder* decoder = nullptr;
             if (SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
                 IWICBitmapFrameDecode* frame = nullptr;
-                if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                if (SUCCEEDED(decoder->GetFrame(frameIndex, &frame)) && frame) {
                     UINT w = 0, h = 0;
                     frame->GetSize(&w, &h);
                     uint64_t totalBytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4ull;
