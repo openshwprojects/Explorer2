@@ -2,6 +2,7 @@
 #include "SelfTestCommon.h"
 #include "TestBytes.h"
 #include "ArchiveReaders.h"
+#include "Base64.h"
 #include "Crc32.h"
 #include "ReaderGuard.h"
 #include "PathUtils.h"
@@ -1847,6 +1848,191 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         badNtfs[510] = 0x55u; badNtfs[511] = 0xAAu;
         AssertArcRejected(tc, L"Stage15.Archives.NtfsLargeMft.RejectEmptyZeroedMft",
                           writeArcBytes(L"bad_mft.ntfs", badNtfs));
+    }
+
+    // 2.5b NTFS: LZNT1-compressed file (packed, stored and empty units), a file and the $MFT itself continued in further
+    //      records, a part never written, "compact /exe" (XPRESS chunks) and an encrypted file
+    {
+        // Both packed by Windows (RtlCompressBuffer) from the squares of 0..139, repeated to 4,096 bytes, then 700 x 'A'
+        std::vector<uint8_t> lznt, xpress;
+        Base64::Decode(
+            "NbQAMCwxLDQsOSwAMTYsMjUsMzYALDQ5LDY0LDhQMSwxMADYMgA4NDY0AHQAhDkAiACMMjWBABw4OSwzMjQAvBMA9ABONDQADjg0LAA1Mjks"
+            "NTc2LKo2AE42AA43AB43AC7KOAA+OQBOOTYBrgBwJDEwAIIxMQCUMTKJACsxMgBcMTM2AGUqNAFuNQF3NgAwMTYlAYk3AJExOACZMTlJAKEy"
+            "MAAxMjEBsTIAMDksMjMwNCwwMjQwMQDAADEyNlUBCTcBEzgBHTkAJzNdATEzAF8BtAC5MwBPM0o0AFkzAWMzN4A2M5I4gDszOYBANDCARZI0"
+            "gUo0M4BPNDSAVKQ0NoBZNDeAXjQBYxQ1MIBnNYBILDUzk4F4gAwsNYF5NTcAemQ1OYAJNjAAe4AaMZOApoBKNjWAHTY3gCKkNjiAJzcwgCw3"
+            "gTEiN4A5LDc1gDs3NymAQDc5gEU4Ab04MkmATzg0gFQ4NoB8OBo4gHw5gWOAEDYsOZGAUiw5NoByOTiAd6MAGAAyMTAyggU0AAuIMTA2gH4x"
+            "MDgAf4IxAAw1LDExMgAhSDExNIGjMTYALDHkMTiAMTEygRsAB0AeiDEyNQAhMTI3wCPHwGQCZUEpMTM0ACwAUBHALjEzOYAxMTQxX0A0ABPB"
+            "HUApwYk4gDwxwjXADSwxNTMAQoB3qcF2NTjBAjbCBTbAWSVAkzbATzE2gVIxN0nCETc0wRQ3NsEXNxo5wRo4wh0AfTYsMcsAEMGfMMEmOTPA"
+            "KX+tfjTALX+tAkjBSn+tQG4y13+twFt/rTKgMzYBJL9Wuiy/Viy/Vr9Wv1Ysv1Yv4Ji/VmBXIXkxv1YsMXG/ViwxOb9WYaJ/rTP/4G2/VkC3"
+            "oDcha3+tgCpAIrN/rX+tLDJ/rX+tLH+t/Cw1f62/Vr9WIKx/reE2p3+tANV/rTI5f600oT/uMX+t4Kt/rTF/rbArv1b/IGTwYwANkWOxX1Fj"
+            "cVlRUHcwDFFbH4IwoB0fgh+CMO8wbVEVwWAfgiwAaB+CH4KuLB+CH4K/ViwfgjEQjv9ADh+CcJKRDr9WUA7BNx+CTjYfgh+CH4I1LB+CMf/g"
+            "mVAJH4JfKx+Cv1Yfgh+C/+AGH4JQJl8rH4KxA18rH4L/H4Ifgl8rH4IfglAcf63QT/+QMnGFf62/Vn+tf61fKxAS3+CLf62AB/Ezf60sv1Z/"
+            "rb+/Vn+tQBdfK18rf60sf61ONTC9IJx/rTAsv1Y28ix/rTQsf62Aan+tf61+MNEjf61/reAcsBx/rTJzMUx/rTEz8Tt/rX+tMf40f60fgn+t"
+            "f61/rXK2H4L/4CHf2B+CEQy/Vr9W0Qq/Vv+/VmG3UhHf2BAJgRi/Vr9W/8DH39jwV18rXyswBl8rXyv/XytfK5Cw39jf2N/Y39hQCf+/Vr9W"
+            "v1a/Vr9Wv1bgBr9Wf79W39ggMLEDv1a/VrZWA7ACQbgC", lznt);
+        Base64::Decode(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQARUREQ0QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB2CQAAAAAAAIYJ"
+            "AAAAAAAAdAAAAAAAAABkCAAAAAAAAGUAAAAAAAAAdpAAAAAAAACQCQAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            "AAAAAAAAAAAAAAAAABnRUTEkGFByRE2kGPXIJ86bAaKesToR2RP4qEQL16H1gZtOLE+UhQBwoJAjw4kV7KFoF9PWk2cEmoUNW9Mxk1FlM9fv"
+            "sAOxI7JRO0d1NEm0w66CGdVELhKRmGS0co/pQdJH10+hVY50kEvaFtLtCuJk0uSil7HnLEILtYmMsSaXBFc8zUaggSbdvH3Hg26R7Pc6mssI"
+            "J/Hkr76gXLHUjF1kg++BMIIzYRpFo8YjqSg04nyYIbaifjLKPQRt8LA19MoUrYKWZBMu5W55DTt3ceGV10/abtz0XEcs36k/8zN4DEyazcOL"
+            "it85Z6chqfc6frcj6Y/IAkCVU40C5fqzb4NpDYws/mPrHKaNJ/XNfMz8dSODi3yP9XnyB80CBvAKuMj3IvulG+4jrgiUrMn3wm4/YAbk+Zqo"
+            "XVv8gH7/Rw0AAA==", xpress);
+        std::string squares, text;
+        for (int k = 0; k < 140; ++k) squares += std::to_string(k * k) + ",";
+        while (text.size() < 4096u) text += squares;
+        text.resize(4096u);
+        text.append(700u, 'A');
+
+        constexpr size_t kCl = 512u, kRec = 1024u;
+        std::vector<uint8_t> vol(400u * kCl, 0u);
+        std::memcpy(vol.data() + 3u, "NTFS    ", 8);
+        PutU16LE(vol.data() + 11u, kCl);
+        vol[13] = 1u;
+        PutU64LE(vol.data() + 48u, 10u); // records 0..25 at cluster 10, the others at cluster 100
+        vol[64] = static_cast<uint8_t>(-10);
+        vol[510] = 0x55u; vol[511] = 0xAAu;
+
+        using Runs = std::vector<std::pair<uint8_t, int>>; // clusters, first cluster (-1: a hole)
+        auto attr = [](uint32_t type, const std::vector<uint8_t>& value) {
+            std::vector<uint8_t> a((24u + value.size() + 7u) & ~size_t(7), 0u);
+            PutU32LE(a.data(), type);
+            PutU32LE(a.data() + 4, static_cast<uint32_t>(a.size()));
+            PutU32LE(a.data() + 16, static_cast<uint32_t>(value.size()));
+            PutU16LE(a.data() + 20, 24u);
+            if (!value.empty()) std::memcpy(a.data() + 24, value.data(), value.size());
+            return a;
+        };
+        auto stream = [](const Runs& runs, uint64_t size, uint64_t written, uint64_t firstVcn, uint16_t flags, std::string_view name = {}) {
+            const size_t head = 72u, runOff = (head + name.size() * 2u + 7u) & ~size_t(7);
+            std::vector<uint8_t> a(runOff, 0u);
+            uint64_t clusters = 0;
+            int prev = 0;
+            for (const auto& [n, lcn] : runs) {
+                clusters += n;
+                a.push_back(static_cast<uint8_t>(lcn < 0 ? 0x01u : 0x21u));
+                a.push_back(n);
+                if (lcn < 0) continue;
+                const uint16_t delta = static_cast<uint16_t>(lcn - prev);
+                prev = lcn;
+                a.push_back(static_cast<uint8_t>(delta & 0xFFu));
+                a.push_back(static_cast<uint8_t>(delta >> 8));
+            }
+            a.push_back(0u);
+            a.resize((a.size() + 7u) & ~size_t(7), 0u);
+            PutU32LE(a.data(), 0x80u);
+            PutU32LE(a.data() + 4, static_cast<uint32_t>(a.size()));
+            a[8] = 1u;
+            a[9] = static_cast<uint8_t>(name.size());
+            PutU16LE(a.data() + 10, static_cast<uint16_t>(head));
+            PutU16LE(a.data() + 12, flags);
+            PutU64LE(a.data() + 16, firstVcn);
+            PutU64LE(a.data() + 24, firstVcn + clusters - 1u);
+            PutU16LE(a.data() + 32, static_cast<uint16_t>(runOff));
+            PutU16LE(a.data() + 34, (flags & 1u) ? 4u : 0u);
+            if (firstVcn == 0u) {
+                PutU64LE(a.data() + 40, clusters * 512u);
+                PutU64LE(a.data() + 48, size);
+                PutU64LE(a.data() + 56, written);
+                PutU64LE(a.data() + 64, 5u * 512u);
+            }
+            for (size_t c = 0; c < name.size(); ++c) a[head + c * 2u] = static_cast<uint8_t>(name[c]);
+            return a;
+        };
+        auto fileName = [&](std::string_view name) {
+            std::vector<uint8_t> v(66u + name.size() * 2u, 0u);
+            PutU64LE(v.data(), 5u);
+            v[64] = static_cast<uint8_t>(name.size());
+            v[65] = 1u;
+            for (size_t c = 0; c < name.size(); ++c) v[66u + c * 2u] = static_cast<uint8_t>(name[c]);
+            return attr(0x30u, v);
+        };
+        auto record = [&](size_t idx, uint64_t baseIdx, uint16_t flags, const std::vector<std::vector<uint8_t>>& attrs) {
+            uint8_t* const r = vol.data() + (idx < 26u ? 10u * kCl + idx * kRec : 100u * kCl + (idx - 26u) * kRec);
+            std::memcpy(r, "FILE", 4);
+            PutU16LE(r + 4, 48u);
+            PutU16LE(r + 6, 3u);
+            PutU16LE(r + 20, 56u);
+            PutU16LE(r + 22, flags);
+            if (baseIdx != 0u) PutU64LE(r + 32, baseIdx | (1ULL << 48));
+            size_t at = 56u;
+            for (const auto& a : attrs) { std::memcpy(r + at, a.data(), a.size()); at += a.size(); }
+            PutU32LE(r + at, 0xFFFFFFFFu);
+            PutU16LE(r + 48, 0x4141u); // the ends of both sectors move to the update sequence array
+            for (size_t k = 1; k <= 2u; ++k) {
+                std::memcpy(r + 48u + k * 2u, r + k * 512u - 2u, 2);
+                PutU16LE(r + k * 512u - 2u, 0x4141u);
+            }
+        };
+        auto put = [&](size_t cluster, const void* p, size_t n) { std::memcpy(vol.data() + cluster * kCl, p, n); };
+
+        const uint8_t lzClusters = static_cast<uint8_t>((lznt.size() + 2u + kCl - 1u) / kCl);
+        const uint8_t lzHole = static_cast<uint8_t>(16u - lzClusters);
+        std::string noise;
+        for (uint32_t k = 0, v = 1; k < 8192u; ++k) { v = v * 1103515245u + 12345u; noise.push_back(static_cast<char>(v >> 16)); }
+        put(200, lznt.data(), lznt.size());
+        put(210, noise.data(), noise.size());
+        put(240, lznt.data(), lznt.size());
+        // units: packed, stored, empty, packed up to the end of the file
+        const std::string wantPacked = text + std::string(8192u - text.size(), '\0') + noise + std::string(8192u, '\0') + text;
+        put(300, noise.data(), noise.size());
+        const std::string wantSplit = noise.substr(0, 5000u) + std::string(1000u, '\0');
+        std::vector<uint8_t> chunks(4u, 0u); // one chunk packed, the last one stored; the table holds where that one starts
+        PutU32LE(chunks.data(), static_cast<uint32_t>(xpress.size()));
+        chunks.insert(chunks.end(), xpress.begin(), xpress.end());
+        chunks.insert(chunks.end(), text.begin() + 4096, text.end());
+        put(330, chunks.data(), chunks.size());
+        std::vector<uint8_t> wof(24u, 0u);
+        PutU32LE(wof.data(), 0x80000017u);
+        PutU16LE(wof.data() + 4, 16u);
+        PutU32LE(wof.data() + 8, 1u);
+        PutU32LE(wof.data() + 12, 2u);
+        PutU32LE(wof.data() + 16, 1u);
+
+        record(0, 0u, 1u, { stream({ { uint8_t(52), 10 } }, 32u * kRec, 32u * kRec, 0u, 0u) });
+        record(5, 0u, 3u, { fileName(".") });
+        record(9, 0x0ULL, 1u, { fileName("$Secure") });
+        record(24, 0u, 1u, { fileName("packed.txt"),
+            stream({ { lzClusters, 200 }, { lzHole, -1 }, { uint8_t(16), 210 }, { uint8_t(16), -1 }, { lzClusters, 240 }, { lzHole, -1 } },
+                   wantPacked.size(), wantPacked.size(), 0u, 0x0001u) });
+        record(25, 0u, 1u, { fileName("split.bin"), stream({ { uint8_t(5), 300 } }, 6000u, 5000u, 0u, 0u) });
+        record(23, 25u, 1u, { stream({ { uint8_t(7), 305 } }, 0u, 0u, 5u, 0u) });
+        // The $MFT's other extent stands in record 22, as records 26 and up are only found through it
+        std::memset(vol.data() + 10u * kCl + 22u * kRec, 0, kRec);
+        record(22, 0u, 1u, { stream({ { uint8_t(12), 100 } }, 0u, 0u, 52u, 0u) });
+        PutU64LE(vol.data() + 10u * kCl + 22u * kRec + 32u, 1ULL << 48); // continues record 0
+        record(26, 0u, 1u, { fileName("compact.txt"), stream({ { uint8_t(16), -1 } }, text.size(), text.size(), 0u, 0x8000u),
+            stream({ { uint8_t(4), 330 } }, chunks.size(), chunks.size(), 0u, 0u, "WofCompressedData"), attr(0xC0u, wof) });
+        record(27, 0u, 1u, { fileName("secret.bin"), stream({ { uint8_t(4), 300 } }, 2000u, 2000u, 0u, 0x4000u) });
+
+        const std::wstring volPath = writeArcBytes(L"windows_kinds.ntfs", vol);
+        ArchiveSummaryInfo volInfo;
+        const bool listed = ArchiveReaders::InspectArchiveFile(volPath, volInfo);
+        auto reads = [&](const wchar_t* name, const std::string& want) {
+            const auto* e = FindEntryCaseInsensitive(volInfo, name);
+            std::vector<uint8_t> got;
+            return e && e->uncompressedSize == want.size() && ArchiveReaders::ExtractSingleEntryToMemory(volPath, name, got) &&
+                   BytesEqualStr(got, want);
+        };
+        const bool okPacked = reads(L"packed.txt", wantPacked), okSplit = reads(L"split.bin", wantSplit), okCompact = reads(L"compact.txt", text);
+        std::vector<uint8_t> secret;
+        const bool okSecret = FindEntryCaseInsensitive(volInfo, L"secret.bin") != nullptr &&
+                              !ArchiveReaders::ExtractSingleEntryToMemory(volPath, L"secret.bin", secret) && secret.empty();
+        const auto* packedEntry = FindEntryCaseInsensitive(volInfo, L"packed.txt");
+        const bool okSizes = packedEntry && packedEntry->compressedSize == 5u * 512u;
+        tc.Record(listed && okPacked && okSplit && okCompact && okSecret && okSizes && volInfo.entries.size() == 4u,
+                  L"Stage15.Archives.Ntfs.CompressedSplitCompactAndEncryptedFiles",
+                  L"packed=" + std::to_wstring(okPacked) + L" split=" + std::to_wstring(okSplit) + L" compact=" + std::to_wstring(okCompact) +
+                  L" secret=" + std::to_wstring(okSecret) + L" sizes=" + std::to_wstring(okSizes) + L" entries=" + std::to_wstring(volInfo.entries.size()));
+
+        // A match that points before the start of its chunk: turned down, no made-up contents
+        vol[200u * kCl + 3u] = 0x00u; // literal, then nothing but matches with the longest distance
+        std::fill(vol.begin() + 200 * 512 + 2, vol.begin() + 200 * 512 + 600, static_cast<uint8_t>(0xFEu));
+        const std::wstring badPath = writeArcBytes(L"bad_lznt1.ntfs", vol);
+        std::vector<uint8_t> badOut;
+        tc.Record(!ArchiveReaders::ExtractSingleEntryToMemory(badPath, L"packed.txt", badOut) && badOut.empty(),
+                  L"Stage15.Archives.Ntfs.RejectDamagedCompressedUnit");
     }
 
     // 2.6 Raw FAT Superfloppy (.img — Sample VFAT/FAT16 + Synthetic FAT12 12-Bit Cluster Chain)
