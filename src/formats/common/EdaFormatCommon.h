@@ -2237,8 +2237,9 @@ inline EdaLayerId MapKiCadLayer(std::string_view lyr) {
     if (lyr.find("F.Cu") != std::string_view::npos || lyr.find("*.Cu") != std::string_view::npos) return EdaLayerId::TopCopper;
     if (lyr.find("B.Cu") != std::string_view::npos) return EdaLayerId::BottomCopper;
     if (lyr.find("Edge.Cuts") != std::string_view::npos) return EdaLayerId::EdgeCuts;
-    if (lyr.find("B.Silk") != std::string_view::npos || lyr.find("B.Fab") != std::string_view::npos) return EdaLayerId::BottomSilk;
     if (lyr.find(".Cu") != std::string_view::npos) return EdaLayerId::InnerCopper;
+    // Back-side silk, fab, courtyard, mask, paste and adhesive layers belong to the bottom, not the top
+    if (lyr.find("B.") != std::string_view::npos) return EdaLayerId::BottomSilk;
     return EdaLayerId::TopSilk;
 }
 
@@ -2475,7 +2476,11 @@ inline void ParseKiCadFootprintSExprBlock(std::string_view kw, std::string_view 
                 pad.drill = dr;
                 pad.rotDeg = prot;
                 pad.pinName = PathUtils::Utf8ToWide(pinNm);
-                pad.shape = (padBlk.find(" circle ") != std::string_view::npos) ? 0 : 1;
+                // (pad <name> <type> <shape> ...): circle, oval (a stadium), roundrect (KiCad 6+ default) or rect
+                const std::string_view padHead = padBlk.substr(0, std::min(padBlk.size(), padBlk.find('(', 1)));
+                pad.shape = (padHead.find(" circle") != std::string_view::npos) ? 0
+                          : (padHead.find(" oval") != std::string_view::npos) ? 3
+                          : (padHead.find(" roundrect") != std::string_view::npos) ? 2 : 1;
                 if (padBlk.find("thru_hole") != std::string_view::npos || dr > 0.05f) {
                     pad.layer = EdaLayerId::PadsThrough;
                 } else {

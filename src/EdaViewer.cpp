@@ -227,12 +227,22 @@ void EdaViewer::Draw2DCanvas(
             else if (p.layer == EdaLayerId::BottomCopper) brush->SetColor(EdaColor(0x3B82F6));
             else brush->SetColor(EdaColor(0xF59E0B));
 
+            // The pad's own rotation (counter-clockwise in board coordinates, so clockwise-negative on screen)
+            D2D1_MATRIX_3X2_F prevXf;
+            const bool turned = std::fabs(p.rotDeg) > 0.01f && std::isfinite(p.rotDeg);
+            if (turned) {
+                rt->GetTransform(&prevXf);
+                rt->SetTransform(D2D1::Matrix3x2F::Rotation(-p.rotDeg, pc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&prevXf));
+            }
             if (p.shape == 0) {
                 rt->FillEllipse(D2D1::Ellipse(pc, hw, hh), brush);
             } else {
+                // 3: oval pad, a stadium (fully rounded ends); 2: rounded rectangle; 1: rectangle
+                const float rr = (p.shape == 3) ? std::min(hw, hh) : (p.shape == 2) ? std::min(hw, hh) * 0.5f : 1.5f;
                 D2D1_RECT_F pr = D2D1::RectF(pc.x - hw, pc.y - hh, pc.x + hw, pc.y + hh);
-                rt->FillRoundedRectangle(D2D1::RoundedRect(pr, 1.5f, 1.5f), brush);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(pr, rr, rr), brush);
             }
+            if (turned) rt->SetTransform(prevXf);
             if (p.drill > 0.05f) {
                 float dr = std::max(1.0f, p.drill * scale * 0.5f);
                 brush->SetColor(EdaColor(0x0B1320));

@@ -230,6 +230,50 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L"Stage15.EDA.AutoCadDxf2D_RejectPlainText");
     }
 
+    // 6. KiCad zones: a filled pour on B.Cu (hatched on the bottom copper), an unfilled one (outline only); roundrect
+    //    and oval pads keep their shapes; B.Mask graphics land on the bottom side; zone (net N) are not extra nets
+    {
+        const char* zonePcb =
+            "(kicad_pcb (version 20221018) (generator pcbnew)\n"
+            "  (net 0 \"\")\n"
+            "  (net 1 \"GND\")\n"
+            "  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1)) (layer \"Edge.Cuts\"))\n"
+            "  (zone (net 1) (net_name \"GND\") (layer \"B.Cu\") (uuid \"a1\") (hatch edge 0.5)\n"
+            "    (connect_pads (clearance 0.5)) (min_thickness 0.25)\n"
+            "    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))\n"
+            "    (polygon (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29)))\n"
+            "    (filled_polygon (layer \"B.Cu\") (pts (xy 1.5 1.5) (xy 38.5 1.5) (xy 38.5 28.5) (xy 1.5 28.5)))\n"
+            "  )\n"
+            "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (polygon (pts (xy 5 5) (xy 10 5) (xy 10 10))))\n"
+            "  (footprint \"R_0603\" (layer \"F.Cu\") (at 20 15)\n"
+            "    (property \"Reference\" \"R7\")\n"
+            "    (pad \"1\" smd roundrect (at -0.8 0) (size 0.9 1.0) (layers \"F.Cu\" \"F.Paste\" \"F.Mask\") (roundrect_rratio 0.25))\n"
+            "    (pad \"2\" thru_hole oval (at 0.8 0) (size 1.2 2.0) (drill 0.6) (layers \"*.Cu\" \"*.Mask\"))\n"
+            "  )\n"
+            "  (gr_line (start 2 2) (end 5 2) (stroke (width 0.1)) (layer \"B.Mask\"))\n"
+            ")\n";
+        ParsedEdaBoard zb;
+        const bool okZ = EdaViewer::InspectEdaFile(writeText(L"pour.kicad_pcb", zonePcb), zb) && zb.valid;
+        size_t bottomHatch = 0;
+        bool unfilledOutline = false, maskOnBottom = false;
+        for (const auto& t : zb.traces) {
+            if (t.layer == EdaLayerId::BottomCopper && std::fabs(t.y1 - t.y2) < 1e-4f && t.x2 - t.x1 > 30.0f) ++bottomHatch;
+            if (t.layer == EdaLayerId::TopCopper && std::fabs(t.x1 - 5.0f) < 1e-3f && std::fabs(t.y1 + 5.0f) < 1e-3f &&
+                std::fabs(t.x2 - 10.0f) < 1e-3f) unfilledOutline = true;
+            if (t.layer == EdaLayerId::BottomSilk && std::fabs(t.y1 + 2.0f) < 1e-3f) maskOnBottom = true;
+        }
+        bool roundRect = false, oval = false;
+        for (const auto& p : zb.pads) {
+            if (p.shape == 2) roundRect = true;
+            if (p.shape == 3) oval = true;
+        }
+        tc.Record(okZ && bottomHatch >= 10 && unfilledOutline && maskOnBottom && roundRect && oval && zb.netCount == 2,
+                  L"Stage15.EDA.KiCadPcb_ZonesPadShapesAndBackLayers",
+                  L"hatch=" + std::to_wstring(bottomHatch) + L" outline=" + std::to_wstring(unfilledOutline) +
+                  L" mask=" + std::to_wstring(maskOnBottom) + L" rr=" + std::to_wstring(roundRect) + L" oval=" + std::to_wstring(oval) +
+                  L" nets=" + std::to_wstring(zb.netCount));
+    }
+
     // 5. Excellon zero suppression: ",TZ" keeps trailing zeros (EAGLE: METRIC,TZ 3.3, X7620 = 7.620 mm), ",LZ"
     //    keeps leading zeros (INCH,LZ 2.4, X0125 = 01.2500 in = 31.75 mm)
     {
