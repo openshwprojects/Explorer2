@@ -95,7 +95,8 @@ bool SniffSit(const uint8_t* data, size_t size) {
     {
         return true;
     }
-    return false;
+    return size >= 244u && (Formats::DetailStuffItSit::IsStuffIt5Signature(data) ||
+                            (data[0] == 0u && Formats::DetailStuffItSit::IsStuffIt5Signature(data + 128u)));
 }
 
 bool SniffRawSarc(const uint8_t* data, size_t size) {

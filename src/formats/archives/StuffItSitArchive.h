@@ -1,8 +1,10 @@
 #pragma once
-// StuffItSitArchive.h — Aladdin StuffIt Classic ("SIT!"/"ST46"/"ST50"/"STin"/"STi2"/"STi3"/"STi4" + "rLau")
-// reader & Stored / RLE90 / 14-bit LZW / Huffman / LZAH / Deflate data-fork extractor (.sit).
+// StuffItSitArchive.h — Aladdin StuffIt Classic ("SIT!"/"ST46"/"ST50"/"STin"/"STi2"/"STi3"/"STi4" + "rLau") and StuffIt 5
+// ("StuffIt (c)1997-...") reader & data-fork extractor (.sit): Stored, RLE90, 14-bit LZW, Huffman, LZAH (5), LZ + Huffman
+// (13) and Arsenic (15). Not read: methods 6, 8 and 14, which hardly any archive uses, and encrypted files.
 
 #include "../common/ArchiveFormatCommon.h"
+#include "StuffItCodecs.h"
 
 namespace Explorer2::Formats {
 
@@ -127,9 +129,79 @@ struct SitEntryRecord {
     bool     isEncrypted = false;
 };
 
+inline bool IsStuffIt5Signature(const uint8_t* p) noexcept {
+    return std::memcmp(p, "StuffIt (c)1997-", 16) == 0;
+}
+
+// StuffIt 5: a text line, the archive header at 80, then a chain of entries that starts with a header of 48 bytes, the
+// name and a comment, and a second block with the Finder's information and the resource fork's sizes. The resource fork
+// comes before the data fork. Entries name the offset of the folder they are in.
+inline bool EnumerateStuffIt5Entries(const uint8_t* data, size_t size, std::vector<SitEntryRecord>& outEntries) {
+    using ByteIO::RdU16BE;
+    using ByteIO::RdU32BE;
+    if (size < 100u || data[82] != 5u) return false;
+    std::unordered_map<uint32_t, std::wstring> folders;
+    size_t pos = RdU32BE(data + 94);
+    while (pos <= size && size - pos >= 48u && outEntries.size() < 32768u && RdU32BE(data + pos) == 0xA5A5A5A5u) {
+        const uint8_t* h = data + pos;
+        const uint8_t version = h[4], flags = h[9];
+        const size_t headerSize = RdU16BE(h + 6), nameLen = RdU16BE(h + 30);
+        const uint32_t dataLen = RdU32BE(h + 34), dataPacked = RdU32BE(h + 38);
+        const bool isFolder = (flags & 0x40u) != 0;
+        if (headerSize < 48u || headerSize > size - pos) return false;
+        if (isFolder && dataLen == 0xFFFFFFFFu) { // end of a folder
+            pos += headerSize;
+            continue;
+        }
+        const size_t passwordLen = isFolder ? 0u : h[47];
+        if (48u + passwordLen + nameLen > headerSize) return false;
+        const size_t info = pos + headerSize, infoSize = version == 1u ? 36u : 32u;
+        if (info > size || size - info < infoSize) return false;
+        size_t after = info + infoSize;
+        uint32_t resourcePacked = 0;
+        if ((RdU16BE(data + info) & 1u) != 0) { // resource fork: size, packed size, CRC, 2 bytes, method, password
+            if (size - after < 14u) return false;
+            resourcePacked = RdU32BE(data + after + 4);
+            after += 14u + data[after + 13];
+            if (after > size) return false;
+        }
+
+        SitEntryRecord rec;
+        const uint32_t modified = RdU32BE(h + 14); // seconds since 1904
+        if (modified > 2082844800u) DetailDiskAndGameArc::UnixSecondsToDosDateTime(modified - 2082844800u, rec.dosDate, rec.dosTime);
+        std::wstring name = DecodeMacRomanName(h + 48 + passwordLen, nameLen);
+        if (name.empty()) name = isFolder ? L"Folder" : L"File";
+        const auto parent = folders.find(RdU32BE(h + 26));
+        rec.pathInArchive = ArchivePath::Normalize(parent == folders.end() ? name : parent->second + L"/" + name);
+        rec.isDirectory = isFolder;
+        if (isFolder) {
+            folders[static_cast<uint32_t>(pos)] = rec.pathInArchive;
+            pos = after;
+        } else {
+            if (resourcePacked > size - after || dataPacked > size - after - resourcePacked) return false;
+            rec.dataUncompLen = dataLen;
+            rec.dataCompLen = dataPacked;
+            rec.dataOffset = after + resourcePacked;
+            rec.dataCrc16 = RdU16BE(h + 42);
+            rec.dataMethod = static_cast<uint8_t>(h[46] & 0x0Fu);
+            rec.isEncrypted = (flags & 0x20u) != 0;
+            pos = rec.dataOffset + dataPacked;
+        }
+        if (!rec.pathInArchive.empty()) outEntries.push_back(std::move(rec));
+    }
+    return !outEntries.empty();
+}
+
+// offsets in an entry count from the start of the archive, which a MacBinary header may precede
 inline bool EnumerateSitEntries(const uint8_t* data, size_t size, std::vector<SitEntryRecord>& outEntries) {
     outEntries.clear();
     if (!data || size < 22u) return false;
+    for (const size_t base : { size_t{ 0 }, size_t{ 128 } }) {
+        if (size < base + 100u || !IsStuffIt5Signature(data + base) || (base != 0 && data[0] != 0u)) continue;
+        if (!EnumerateStuffIt5Entries(data + base, size - base, outEntries)) return false;
+        for (auto& e : outEntries) e.dataOffset += base;
+        return true;
+    }
 
     // Support raw .sit at offset 0 as well as 128-byte MacBinary-wrapped .sit
     size_t baseOff = SIZE_MAX;
@@ -180,8 +252,8 @@ inline bool EnumerateSitEntries(const uint8_t* data, size_t size, std::vector<Si
         }
 
         pos += 112u;
-        const uint8_t rLow = static_cast<uint8_t>(rMethodRaw & 0x7Fu);
-        const uint8_t dLow = static_cast<uint8_t>(dMethodRaw & 0x7Fu);
+        const uint8_t rLow = static_cast<uint8_t>(rMethodRaw & 0x6Fu);
+        const uint8_t dLow = static_cast<uint8_t>(dMethodRaw & 0x6Fu);
 
         // Folder End marker (33)
         if (rLow == 33u || dLow == 33u) {
@@ -230,7 +302,7 @@ inline bool EnumerateSitEntries(const uint8_t* data, size_t size, std::vector<Si
                 rec.dataCrc16     = dCrc16;
                 rec.dosDate       = dosDate;
                 rec.dosTime       = dosTime;
-                rec.dataMethod    = static_cast<uint8_t>(dMethodRaw & 0x1Fu);
+                rec.dataMethod    = static_cast<uint8_t>(dMethodRaw & 0x0Fu);
                 rec.isDirectory   = false;
                 rec.isEncrypted   = (dMethodRaw & 0x80u) != 0u;
                 outEntries.push_back(std::move(rec));
@@ -248,7 +320,9 @@ inline bool InspectStuffItSitArchive(const uint8_t* data, size_t size, ArchiveSu
     std::vector<DetailStuffItSit::SitEntryRecord> entries;
     if (!DetailStuffItSit::EnumerateSitEntries(data, size, entries)) return false;
 
-    outInfo.formatName = L"Aladdin StuffIt Classic Archive (.sit)";
+    outInfo.formatName = DetailStuffItSit::IsSitTopSignature(data) || size < 144u || DetailStuffItSit::IsSitTopSignature(data + 128)
+        ? L"Aladdin StuffIt Classic Archive (.sit)"
+        : L"Aladdin StuffIt 5 Archive (.sit)";
     outInfo.entries.reserve(entries.size());
     for (const auto& r : entries) {
         ArchiveItemEntry item;
@@ -302,13 +376,21 @@ inline bool ExtractStuffItSitEntry(
             ok = DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src, cLen, 14, true, outBytes, 128u * 1024u * 1024u, uLen);
         } else if (r.dataMethod == 3u) { // StuffIt MSB prefix-tree Huffman
             ok = DetailStuffItSit::DecodeStuffItHuffman3(src, cLen, uLen, outBytes);
-        } else if (r.dataMethod == 5u || r.dataMethod == 13u) { // LZAH / LZH block-adaptive Huffman+LZ77
-            ok = DetailUnixAndLegacyArc::DecodeLhaArjBlockHuff(src, cLen, uLen, 14u, 4u, outBytes, 0x20u) ||
-                 DetailUnixAndLegacyArc::DecodeLhaArjBlockHuff(src, cLen, uLen, 15u, 4u, outBytes, 0x20u) ||
-                 DetailUnixAndLegacyArc::DecodeLhaArjBlockHuff(src, cLen, uLen, 17u, 5u, outBytes, 0x20u);
-        } else if (r.dataMethod == 14u) { // Deflate
-            ok = (ZipDeflate::InflateRaw(src, cLen, outBytes, uLen + 64u) && outBytes.size() == uLen) ||
-                 (ZipDeflate::InflateZlib(src, cLen, outBytes, uLen + 64u) && outBytes.size() == uLen);
+        } else if (r.dataMethod == 5u) { // LZAH: LZHUF with this in front of the data
+            uint8_t before[4096] = {};
+            size_t at = 18;
+            for (int i = 0; i < 256; ++i) for (int k = 0; k < 13; ++k) before[at++] = static_cast<uint8_t>(i);
+            for (int i = 0; i < 256; ++i) before[at++] = static_cast<uint8_t>(i);
+            for (int i = 255; i >= 0; --i) before[at++] = static_cast<uint8_t>(i);
+            at += 128;
+            std::fill(before + at, before + sizeof(before), static_cast<uint8_t>(0x20u));
+            ok = DetailUnixAndLegacyArc::LhaLh1Decoder().Decode(src, cLen, uLen, outBytes, before);
+        } else if (r.dataMethod == 13u) {
+            ok = DetailStuffItSit::DecodeStuffIt13(src, cLen, uLen, outBytes);
+        } else if (r.dataMethod == 15u) { // has a CRC-32 of its own instead of the CRC-16
+            if (DetailStuffItSit::SitArsenicDecoder(src, cLen).Decode(uLen, outBytes)) return true;
+            outBytes.clear();
+            return false;
         } else {
             return false;
         }

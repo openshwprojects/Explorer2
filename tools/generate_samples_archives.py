@@ -8,7 +8,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
   4. estsoft_bundle.alz           - ESTsoft ALZip ("ALZ\\x01", Stored 0 + BZip2 1 + Deflate 2 + CRC32)
   5. vintage_backup.zoo           - Rahul Dhesi ZOO v2.10 (Type 2 long names/dirs, Store 0 + LZW-13 1 + LH5 2)
   6. bbs_distro.arc               - SEA ARC / PKPAK (0x1A chain: Store 2, RLE90 3, Squeeze 4, Crunch 8, Squash 9)
-  7. mac_classic_folder.sit       - Aladdin StuffIt Classic ("SIT!"+"rLau", folders 32/33, Store/RLE90/LZW14/Huff/Deflate)
+  7. mac_classic_folder.sit       - Aladdin StuffIt Classic ("SIT!"+"rLau", folders 32/33, Store/RLE90/LZW14/Huff/13/LZAH)
   8. wiiu_course_pack.szs         - Nintendo Yaz0-compressed Big-Endian SARC (.szs)
   9. switch_ui_pack.sarc          - Nintendo Little-Endian SARC (.sarc)
  10. nds_pokemon_data.narc        - Nintendo DS Nitro Archive ("NARC" + BTAF + hierarchical BTNF + GMIF)
@@ -23,6 +23,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
  19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files
  20. lharc_old_methods.lzh        - LHarc 1.x -lh1- entries, header levels 0 and 3, Shift-JIS name, symbolic link
  21. redalert_encrypted_index.mix - Red Alert MIX archive with a Blowfish-encrypted index and SHA-1 trailer
+ 22. stuffit5_folders.sit         - StuffIt 5 archive: nested folders, methods 0, 13 and 15, resource fork
 
 Usage:
     python tools/generate_samples_archives.py [output_dir]
@@ -33,6 +34,7 @@ from __future__ import annotations
 import base64
 import bz2
 import hashlib
+import heapq
 import lzma
 import struct
 import sys
@@ -887,7 +889,8 @@ def gen_07_stuffit_sit(out_dir: Path) -> str:
         ("Banner.txt", 1, b"*" * 32 + b"\rClassic Mac RLE90 StuffIt Fork!\r" + b"*" * 32),
         ("Manual.txt", 2, b"StuffIt Classic 14-bit LZW Data Fork Payload! " * 12),
         ("Huffman.txt", 3, b"StuffIt Prefix-Tree MSB Huffman Method 3 Verified! " * 8),
-        ("Deflate.txt", 14, b"StuffIt Deluxe Method 14 Raw Deflate Stream Verified! " * 10),
+        ("Lzah.txt", 5, bytes(range(200, 230)) + b" \n" + b"StuffIt method 5 is LZHUF. " * 10),
+        ("LzHuff.txt", 13, b"StuffIt method 13 with codes of its own! " * 10 + bytes(300)),
     ]
     for nm, dm, raw in folder_files:
         if dm == 1:
@@ -896,9 +899,12 @@ def gen_07_stuffit_sit(out_dir: Path) -> str:
             comp = encode_unix_compress_lzw(raw, 14, True)
         elif dm == 3:
             comp = encode_stuffit_huff3(raw)
-        elif dm == 14:
-            co = zlib.compressobj(6, zlib.DEFLATED, -15)
-            comp = co.compress(raw) + co.flush()
+        elif dm == 5:
+            before = bytes(18) + b"".join(bytes([k]) * 13 for k in range(256)) + bytes(range(256))
+            before += bytes(range(255, -1, -1)) + bytes(128) + b" " * 110
+            comp = encode_lh1(raw, before=before)
+        elif dm == 13:
+            comp = encode_stuffit13(raw, False)
         else:
             comp = raw
         items += make_sit_hdr(0, dm, nm, len(raw), len(comp), crc16_arc(raw))
@@ -3017,14 +3023,17 @@ class _Lh1Tree:
             n = self.parent[n]
 
 
-def encode_lh1(data: bytes, matches: bool = True) -> bytes:
+def encode_lh1(data: bytes, matches: bool = True, before: bytes = b"") -> bytes:
     lens = [3] + [4] * 3 + [5] * 8 + [6] * 12 + [7] * 24 + [8] * 16
     upper, code = [], 0
     for k, n in enumerate(lens):
         code <<= n - lens[max(k - 1, 0)]
         upper.append(format(code, "0%db" % n))
         code += 1
-    tree, bits, seen, i = _Lh1Tree(), [], {}, 0
+    tree, bits, seen, i = _Lh1Tree(), [], {}, len(before)
+    data = before + data
+    for p in range(len(before)):
+        seen.setdefault(data[p:p + 3], []).append(p)
     while i < len(data):
         best = at = 0
         for p in reversed(seen.get(data[i:i + 3], [])[-40:]) if matches else ():
@@ -3146,6 +3155,269 @@ def gen_21_encrypted_mix(out_dir: Path) -> str:
     return fname
 
 
+def _canonical_codes(lengths: list[int]) -> list[str]:
+    out, code = [""] * len(lengths), 0
+    for n in range(1, max(lengths) + 1):
+        for s, k in enumerate(lengths):
+            if k == n:
+                out[s] = format(code, "0%db" % n)
+                code += 1
+        code <<= 1
+    return out
+
+
+def _huffman_lengths(counts: list[int]) -> list[int]:
+    heap = [(c, s, (s,)) for s, c in enumerate(counts) if c]
+    lengths = [0] * len(counts)
+    if len(heap) == 1:
+        heap.append((0, len(counts), ((heap[0][1] + 1) % len(counts),)))
+    heapq.heapify(heap)
+    while len(heap) > 1:
+        a, b = heapq.heappop(heap), heapq.heappop(heap)
+        for s in a[2] + b[2]:
+            lengths[s] += 1
+        heapq.heappush(heap, (a[0] + b[0], min(a[1], b[1]), a[2] + b[2]))
+    return lengths
+
+
+# The fourth of the ready-made code sets of StuffIt's method 13, 'A' = 1 bit
+SIT13_FIRST_4 = (
+    "BFFGGHGHGHHIHIIIHHIIIJJIHJIJIJIIFIHIIJIIIJIIIIHHHHHIIIIIIIIIIJJIGGHHHHIIGHIJHHGHHJHHHIHIIJIKJKIIHGIHHFHH"
+    "HGJIGHGGHJGGGHIIIIJKIKJIGIJJJKKJJKJJJKKJIJJKJKJKJJJKJKJJIJJKJJJJIJJJJKJKJKJKKKJLJKJKJKKJHJJKJKKKJKJKJKKK"
+    "IJKKJKKKJKKKJJJJJKJJKKJJIKJJKKJJJKJJJJJJIKJJHJHFEFFGGHHHIJKJJKKLLJKLLLLMMMMMLMMONLNOPLLMONPOQROQPOOOOMMJ"
+    "NLMQQRJQD")
+SIT13_SECOND_4 = (
+    "DEFFFFGGFGGIFHHGGHHHFIHHGIHIHIHIFIHIHJIIHJHJHIHIHHGIIIIIHJIJIJIHGHIIHIIIGJIJIIHIHIHHHIIJIIHKIKJJHHJHHIII"
+    "JIJKIIIIHIHHHJJIIHJKJKKIHIJKIJKKILJJJLKKIKKLIKIJJJJLIKJKIKKKJKKLIJJLKKJKIKJKJKIKKIHKJKKJGLKKKKKLJLKMKJLK"
+    "JKJKJKKKJLKKJKJJJKJLKLJKIKJKJKJLIKKKIKJJIKJJIJIGDEEEFFGFHGHIIGHHJIJJLJKKKKJKLKKKKKMLKLMLLLMKILMGMKMKJKMO"
+    "OLNOOOFOE")
+SIT13_OFFSET_4 = "CFEDBCCCDDF"
+SIT13_META = [
+    (0x5D8, 11), (0x58, 8), (0x40, 8), (0xC0, 8), (0x0, 8), (0x78, 7), (0x2B, 6), (0x14, 5), (0xC, 5), (0x1C, 5), (0x1B,
+    5), (0xB, 6), (0x10, 5), (0x20, 6), (0x38, 7), (0x18, 7), (0xD8, 9), (0xBD8, 12), (0x180, 10), (0x680, 11), (0x380,
+    11), (0xF80, 12), (0x780, 12), (0x480, 11), (0x80, 11), (0x280, 11), (0x3D8, 12), (0xFD8, 12), (0x7D8, 12), (0x9D8,
+    12), (0x1D8, 12), (0x4, 5), (0x1, 2), (0x2, 2), (0x7, 3), (0x3, 4), (0x8, 5)]
+
+
+def encode_stuffit13(data: bytes, ready_made: bool) -> bytes:
+    """Literals and matches in two codes: the second one is in use after a match."""
+    tokens, seen, i = [], {}, 0
+    reach = 1024 if ready_made else 65536
+    while i < len(data):
+        best = at = 0
+        for p in reversed(seen.get(data[i:i + 3], [])[-30:]):
+            n = 0
+            while n < 32832 and i + n < len(data) and data[p + n] == data[i + n]:
+                n += 1
+            if n > best and i - p <= reach:
+                best, at = n, i - p
+        if best >= 3:
+            extra = "" if best <= 64 else format(best - 65, "010b" if best < 1089 else "015b")[::-1]
+            sym = best + 253 if best <= 64 else 318 if best < 1089 else 319
+            k = (at - 1).bit_length()
+            tokens.append((sym, extra, k, format(at - 1 - (1 << (k - 1)), "0%db" % (k - 1))[::-1] if k > 1 else ""))
+        else:
+            tokens.append((data[i], "", None, ""))
+        for p in range(i, i + max(best if best >= 3 else 1, 1)):
+            seen.setdefault(data[p:p + 3], []).append(p)
+        i += best if best >= 3 else 1
+    tokens.append((320, "", None, ""))
+
+    bits = []
+    if ready_made:
+        bits.append(format(4 << 4, "08b")[::-1])
+        lengths = [[ord(c) - 64 for c in s] for s in (SIT13_FIRST_4, SIT13_SECOND_4, SIT13_OFFSET_4)]
+    else:
+        counts, now = [[0] * 321, [0] * 321, [0] * 17], 0
+        for sym, _, k, _ in tokens:
+            counts[now][sym] += 1
+            now = 0 if k is None else 1
+            if k is not None:
+                counts[2][k] += 1
+        lengths = [_huffman_lengths(c) for c in counts]
+        bits.append(format(17 - 10, "08b")[::-1])
+
+        def meta(sym: int, extra: str = "") -> None:
+            value, size = SIT13_META[sym]
+            bits.append(format(value, "0%db" % size)[::-1] + extra)
+
+        for table in lengths:
+            now, p = 0, 0
+            while p < len(table):
+                want = table[p] or -1
+                run = 1
+                while p + run < len(table) and (table[p + run] or -1) == want:
+                    run += 1
+                if want != now:
+                    meta(31 if want == -1 else 32 if want == now + 1 else 33 if want == now - 1 else want - 1)
+                    now, step = want, 1
+                elif run >= 11:
+                    step = min(run, 74)
+                    meta(36, format(step - 11, "06b")[::-1])
+                elif run >= 3:
+                    step = run
+                    meta(35, format(step - 3, "03b")[::-1])
+                else:
+                    step = run
+                    meta(34, str(run - 1))
+                p += step
+    codes, now = [_canonical_codes(t) for t in lengths], 0
+    for sym, extra, k, low in tokens:
+        bits.append(codes[now][sym] + extra + (codes[2][k] + low if k is not None else ""))
+        now = 0 if k is None else 1
+    stream = "".join(bits)
+    stream += "0" * (-len(stream) % 8)
+    return bytes(int(stream[p:p + 8][::-1], 2) for p in range(0, len(stream), 8))
+
+
+ARSENIC_RANDOM = [
+    0xEE, 0x56, 0xF8, 0xC3, 0x9D, 0x9F, 0xAE, 0x2C, 0xAD, 0xCD, 0x24, 0x9D, 0xA6, 0x101, 0x18, 0xB9, 0xA1, 0x82, 0x75, 0xE9,
+    0x9F, 0x55, 0x66, 0x6A, 0x86, 0x71, 0xDC, 0x84, 0x56, 0x96, 0x56, 0xA1, 0x84, 0x78, 0xB7, 0x32, 0x6A, 0x03, 0xE3, 0x02,
+    0x11, 0x101, 0x08, 0x44, 0x83, 0x100, 0x43, 0xE3, 0x1C, 0xF0, 0x86, 0x6A, 0x6B, 0x0F, 0x03, 0x2D, 0x86, 0x17, 0x7B, 0x10,
+    0xF6, 0x80, 0x78, 0x7A, 0xA1, 0xE1, 0xEF, 0x8C, 0xF6, 0x87, 0x4B, 0xA7, 0xE2, 0x77, 0xFA, 0xB8, 0x81, 0xEE, 0x77, 0xC0,
+    0x9D, 0x29, 0x20, 0x27, 0x71, 0x12, 0xE0, 0x6B, 0xD1, 0x7C, 0x0A, 0x89, 0x7D, 0x87, 0xC4, 0x101, 0xC1, 0x31, 0xAF, 0x38,
+    0x03, 0x68, 0x1B, 0x76, 0x79, 0x3F, 0xDB, 0xC7, 0x1B, 0x36, 0x7B, 0xE2, 0x63, 0x81, 0xEE, 0x0C, 0x63, 0x8B, 0x78, 0x38,
+    0x97, 0x9B, 0xD7, 0x8F, 0xDD, 0xF2, 0xA3, 0x77, 0x8C, 0xC3, 0x39, 0x20, 0xB3, 0x12, 0x11, 0x0E, 0x17, 0x42, 0x80, 0x2C,
+    0xC4, 0x92, 0x59, 0xC8, 0xDB, 0x40, 0x76, 0x64, 0xB4, 0x55, 0x1A, 0x9E, 0xFE, 0x5F, 0x06, 0x3C, 0x41, 0xEF, 0xD4, 0xAA,
+    0x98, 0x29, 0xCD, 0x1F, 0x02, 0xA8, 0x87, 0xD2, 0xA0, 0x93, 0x98, 0xEF, 0x0C, 0x43, 0xED, 0x9D, 0xC2, 0xEB, 0x81, 0xE9,
+    0x64, 0x23, 0x68, 0x1E, 0x25, 0x57, 0xDE, 0x9A, 0xCF, 0x7F, 0xE5, 0xBA, 0x41, 0xEA, 0xEA, 0x36, 0x1A, 0x28, 0x79, 0x20,
+    0x5E, 0x18, 0x4E, 0x7C, 0x8E, 0x58, 0x7A, 0xEF, 0x91, 0x02, 0x93, 0xBB, 0x56, 0xA1, 0x49, 0x1B, 0x79, 0x92, 0xF3, 0x58,
+    0x4F, 0x52, 0x9C, 0x02, 0x77, 0xAF, 0x2A, 0x8F, 0x49, 0xD0, 0x99, 0x4D, 0x98, 0x101, 0x60, 0x93, 0x100, 0x75, 0x31, 0xCE,
+    0x49, 0x20, 0x56, 0x57, 0xE2, 0xF5, 0x26, 0x2B, 0x8A, 0xBF, 0xDE, 0xD0, 0x83, 0x34, 0xF4, 0x17]
+
+
+def encode_stuffit_arsenic(data: bytes, block_bits: int, randomise: bool) -> bytes:
+    """StuffIt method 15: run lengths, block sort, move to front, arithmetic coder."""
+
+    class Model:
+        def __init__(self, first: int, last: int, step: int, limit: int) -> None:
+            self.first, self.count, self.step, self.limit = first, last - first + 1, step, limit
+            self.reset()
+
+        def reset(self) -> None:
+            self.freq = [self.step] * self.count
+
+    low, width, shifts = 0, 1 << 25, 0
+
+    def put(m: Model, sym: int) -> None:
+        nonlocal low, width, shifts
+        n, total = sym - m.first, sum(m.freq)
+        unit, below = width // total, sum(m.freq[:n])
+        low += unit * below
+        width = width - unit * below if n == m.count - 1 else unit * m.freq[n]
+        while width <= 1 << 24:
+            width, low, shifts = width << 1, low << 1, shifts + 1
+        m.freq[n] += m.step
+        if total + m.step > m.limit:
+            m.freq = [(f + 1) >> 1 for f in m.freq]
+
+    flags, selector = Model(0, 1, 1, 256), Model(0, 10, 8, 1024)
+    ranks = [Model(2, 3, 8, 1024), Model(4, 7, 4, 1024), Model(8, 15, 4, 1024), Model(16, 31, 4, 1024),
+             Model(32, 63, 2, 1024), Model(64, 127, 2, 1024), Model(128, 255, 1, 1024)]
+
+    def put_bits(v: int, n: int) -> None:
+        for k in range(n):
+            put(flags, (v >> k) & 1)
+
+    packed, p = bytearray(), 0
+    while p < len(data):
+        run = 1
+        while p + run < len(data) and data[p + run] == data[p] and run < 259:
+            run += 1
+        packed += data[p:p + 1] * min(run, 4)
+        if run >= 4:
+            packed.append(run - 4)
+        p += run
+    put_bits(ord("A"), 8)
+    put_bits(ord("s"), 8)
+    put_bits(block_bits - 9, 4)
+    blocks = [bytearray(packed[k:k + (1 << block_bits)]) for k in range(0, len(packed), 1 << block_bits)]
+    put(flags, 0)
+    for number, block in enumerate(blocks):
+        if randomise:
+            at, k = ARSENIC_RANDOM[0], 0
+            while at < len(block):
+                block[at] ^= 1
+                k = (k + 1) & 255
+                at += ARSENIC_RANDOM[k]
+        twice = bytes(block + block)
+        order = sorted(range(len(block)), key=lambda k: twice[k:k + len(block)])
+        last = bytes(block[k - 1] for k in order)
+        put(flags, int(randomise))
+        put_bits(order.index(0), block_bits)
+        front, zeros = list(range(256)), 0
+
+        def flush_zeros() -> None:
+            nonlocal zeros
+            while zeros:
+                put(selector, 1 - (zeros & 1))
+                zeros = (zeros - 1) >> 1 if zeros & 1 else (zeros - 2) >> 1
+
+        for b in last:
+            r = front.index(b)
+            front.insert(0, front.pop(r))
+            if r == 0:
+                zeros += 1
+                continue
+            flush_zeros()
+            if r == 1:
+                put(selector, 2)
+            else:
+                put(selector, r.bit_length() + 1)
+                put(ranks[r.bit_length() - 2], r)
+        flush_zeros()
+        put(selector, 10)
+        for m in [selector, *ranks]:
+            m.reset()
+        put(flags, int(number == len(blocks) - 1))
+    put_bits(zlib.crc32(data), 32)
+    low += width // 2
+    size = 26 + shifts
+    return (low << (-size % 8)).to_bytes((size + 7) // 8, "big")
+
+
+def gen_22_stuffit5(out_dir: Path) -> str:
+    """StuffIt 5 archive: nested folders, methods 0, 13 (own and ready-made codes) and 15, a resource fork, an encrypted file."""
+    fname = "stuffit5_folders.sit"
+    mac_time = 2082844800 + 1000000000
+    out = bytearray(b"StuffIt (c)1997-1998 Aladdin Systems, Inc., http://www.aladdinsys.com/StuffIt/\r\n")
+    out = out.ljust(80, b" ")[:80] + bytes(34)
+
+    def entry(name: str, parent: int, flags: int, size: int, packed: bytes, crc: int, method: int, children: int,
+              resource: bytes = b"", password: bytes = b"") -> int:
+        at, raw = len(out), name.encode("mac_roman")
+        h = bytearray(struct.pack(">IBBHBBIIIIIHHIIHH", 0xA5A5A5A5, 1, 0, 48 + len(password) + len(raw), 0, flags, mac_time,
+                                  mac_time, 0, 0, parent, len(raw), 0, size, len(packed), crc, 0))
+        h += struct.pack(">H", children) if flags & 0x40 else bytes([method, len(password)])
+        h += password + raw
+        struct.pack_into(">H", h, 32, crc16_arc(bytes(h)))
+        h += struct.pack(">HH4s4sH", 1 if resource else 0, 0, b"TEXT", b"ttxt", 0) + bytes(22)
+        if resource:
+            h += struct.pack(">IIHHBB", len(resource), len(resource), crc16_arc(resource), 0, 0, 0)
+        out.extend(h + resource + packed)
+        return at
+
+    def end_folder(parent: int) -> None:
+        out.extend(struct.pack(">IBBHBBIIIIIHHIIHHH", 0xA5A5A5A5, 1, 0, 48, 0, 0x40, 0, 0, 0, 0, parent, 0, 0, 0xFFFFFFFF, 0, 0, 0, 0))
+
+    lines = b"".join(b"%4d  StuffIt 5 kept this line for number %d\r" % (k, k * k % 991) for k in range(400))
+    runs = b"".join(bytes([k & 255]) * (k % 300) for k in range(120)) + lines[:3000]
+    note = b"stored as it is\r"
+    disk = entry("Old Disk", 0, 0x40, 0, b"", 0, 0, 4)
+    entry("Own codes", disk, 0, len(lines), encode_stuffit13(lines, False), crc16_arc(lines), 13, 0, resource=b"RSRC" * 5)
+    docs = entry("Caf\u00e9", disk, 0x40, 0, b"", 0, 0, 2)
+    entry("Ready-made codes", docs, 0, len(lines), encode_stuffit13(lines, True), crc16_arc(lines), 13, 0)
+    entry("Arsenic", docs, 0, len(lines), encode_stuffit_arsenic(lines, 14, False), 0, 15, 0)
+    end_folder(docs)
+    entry("Arsenic, randomised", disk, 0, len(runs), encode_stuffit_arsenic(runs, 11, True), 0, 15, 0)
+    entry("Secret", disk, 0x20, len(note), note, crc16_arc(note), 0, 0, password=b"12345")
+    end_folder(disk)
+    entry("Read me", 0, 0, len(note), note, crc16_arc(note), 0, 0)
+    struct.pack_into(">BBIIHI", out, 82, 5, 0, len(out), 0, 2, 114)
+    (out_dir / fname).write_bytes(bytes(out))
+    return fname
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "testdata" / "archives")
@@ -3171,6 +3443,7 @@ def main() -> int:
     generated.append(gen_19_warcraft_map(out_dir))
     generated.append(gen_20_lharc(out_dir))
     generated.append(gen_21_encrypted_mix(out_dir))
+    generated.append(gen_22_stuffit5(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:

@@ -429,6 +429,112 @@ inline bool ReadLhaCLen(LhaMsbBitReader& br, const LhaMsbHuffTable& ptTbl, LhaMs
     return outCTbl.Build(cLen, kNC);
 }
 
+// LZHUF (Haruyasu Yoshizaki): an adaptive Huffman code over 256 literals and 58 match lengths, matches up to 4 KB back.
+// The method -lh1- of LHarc 1.x and method 5 of StuffIt, which differ in the 4 KB assumed in front of the data.
+class LhaLh1Decoder {
+    static constexpr int kChars = 314, kNodes = 2 * kChars - 1, kRoot = kNodes - 1;
+    // Nodes in the order of their frequency; the children of node n are son[n] and son[n] + 1, a leaf holds
+    // kNodes + symbol. The last frequency is a sentinel.
+    uint16_t freq[kNodes + 1] = {};
+    int16_t parent[kNodes + kChars] = {};
+    int16_t son[kNodes] = {};
+
+    void LinkParents() {
+        for (int i = 0; i < kNodes; ++i) {
+            const int k = son[i];
+            parent[k] = static_cast<int16_t>(i);
+            if (k < kNodes) parent[k + 1] = static_cast<int16_t>(i);
+        }
+        parent[kRoot] = 0;
+    }
+
+    // Halves all counts and builds the tree anew from its leaves
+    void Rebuild() {
+        int n = 0;
+        for (int i = 0; i < kNodes; ++i) {
+            if (son[i] < kNodes) continue;
+            freq[n] = static_cast<uint16_t>((freq[i] + 1) / 2);
+            son[n++] = son[i];
+        }
+        for (int i = 0; n < kNodes; i += 2, ++n) {
+            const uint16_t f = static_cast<uint16_t>(freq[i] + freq[i + 1]);
+            int k = n;
+            while (k > 0 && f < freq[k - 1]) { freq[k] = freq[k - 1]; son[k] = son[k - 1]; --k; }
+            freq[k] = f;
+            son[k] = static_cast<int16_t>(i);
+        }
+        LinkParents();
+    }
+
+    void Count(int symbol) {
+        if (freq[kRoot] == 0x8000u) Rebuild();
+        int c = parent[symbol + kNodes];
+        do {
+            const uint16_t k = ++freq[c];
+            if (k > freq[c + 1]) { // changes places with the last node that has the old count
+                int l = c + 1;
+                while (k > freq[l + 1]) ++l;
+                freq[c] = freq[l];
+                freq[l] = k;
+                const int16_t a = son[c], b = son[l];
+                parent[a] = static_cast<int16_t>(l);
+                if (a < kNodes) parent[a + 1] = static_cast<int16_t>(l);
+                parent[b] = static_cast<int16_t>(c);
+                if (b < kNodes) parent[b + 1] = static_cast<int16_t>(c);
+                son[l] = a;
+                son[c] = b;
+                c = l;
+            }
+            c = parent[c];
+        } while (c != 0);
+    }
+
+public:
+    LhaLh1Decoder() {
+        for (int i = 0; i < kChars; ++i) { freq[i] = 1; son[i] = static_cast<int16_t>(i + kNodes); }
+        for (int i = 0, n = kChars; n < kNodes; i += 2, ++n) {
+            freq[n] = static_cast<uint16_t>(freq[i] + freq[i + 1]);
+            son[n] = static_cast<int16_t>(i);
+        }
+        freq[kNodes] = 0xFFFFu;
+        LinkParents();
+    }
+
+    // before: 4096 bytes, or nullptr for spaces
+    bool Decode(const uint8_t* src, size_t compSize, uint64_t uncompSize, std::vector<uint8_t>& out,
+                const uint8_t* before = nullptr) {
+        out.clear();
+        if (uncompSize == 0) return true;
+        if (!src || compSize == 0 || uncompSize > 256ULL * 1024 * 1024) return false;
+        out.reserve(static_cast<size_t>(std::min<uint64_t>(uncompSize, static_cast<uint64_t>(compSize) * 16ULL + 4096ULL)));
+        LhaMsbBitReader br(src, compSize);
+        while (out.size() < uncompSize) {
+            int c = son[kRoot];
+            while (c < kNodes) c = son[c + static_cast<int>(br.ReadBits(1u))];
+            if (br.overread) { out.clear(); return false; }
+            c -= kNodes;
+            Count(c);
+            if (c < 256) { out.push_back(static_cast<uint8_t>(c)); continue; }
+            // Distance: the upper six bits in a fixed code of 1, 3, 8, 12, 24 and 16 values with 3 to 8 bits, six bits as they are
+            static constexpr uint8_t kCount[9] = { 0, 0, 0, 1, 3, 8, 12, 24, 16 };
+            uint32_t code = br.ReadBits(3u), first = 0, value = 0;
+            for (uint32_t len = 3; len <= 8; ++len) {
+                if (code - first < kCount[len]) { value += code - first; break; }
+                value += kCount[len];
+                first = (first + kCount[len]) << 1;
+                code = (code << 1) | br.ReadBits(1u);
+            }
+            const size_t dist = ((static_cast<size_t>(value) << 6) | br.ReadBits(6u)) + 1u;
+            if (br.overread) { out.clear(); return false; }
+            for (int k = c - 256 + 3; k > 0 && out.size() < uncompSize; --k) {
+                const uint8_t outside = before ? before[4096u + out.size() - std::min<size_t>(dist, 4096u + out.size())] : static_cast<uint8_t>(0x20u);
+                out.push_back(out.size() < dist ? outside : out[out.size() - dist]);
+            }
+        }
+        return true;
+    }
+};
+
 inline bool DecodeLhaArjBlockHuff(
     const uint8_t* src,
     size_t compSize,

@@ -2518,24 +2518,56 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         const bool okInspect = ArchiveReaders::InspectArchiveFile(sitPath, sitInfo);
 
         const std::string expBanner = std::string(32, '*') + "\rClassic Mac RLE90 StuffIt Fork!\r" + std::string(32, '*');
-        std::string expLzw, expHuff, expDef;
+        std::string expLzw, expHuff, expLzah, expLzHuff;
         for (int i = 0; i < 12; ++i) expLzw  += "StuffIt Classic 14-bit LZW Data Fork Payload! ";
         for (int i = 0; i < 8; ++i)  expHuff += "StuffIt Prefix-Tree MSB Huffman Method 3 Verified! ";
-        for (int i = 0; i < 10; ++i) expDef  += "StuffIt Deluxe Method 14 Raw Deflate Stream Verified! ";
+        for (int i = 200; i < 230; ++i) expLzah.push_back(static_cast<char>(i)); // lies in front of the data in method 5
+        expLzah += " \n";
+        for (int i = 0; i < 10; ++i) expLzah += "StuffIt method 5 is LZHUF. ";
+        for (int i = 0; i < 10; ++i) expLzHuff += "StuffIt method 13 with codes of its own! ";
+        expLzHuff.append(300, '\0');
         const std::string expAbout = "StuffIt Root Stored File OK!\n";
 
-        std::vector<uint8_t> oBan, oLzw, oHuf, oDef, oAbt;
+        std::vector<uint8_t> oBan, oLzw, oHuf, oLzah, oLzHuff, oAbt;
         const bool okSit = okInspect && sitInfo.valid &&
                            sitInfo.formatName == L"Aladdin StuffIt Classic Archive (.sit)" &&
                            FindEntryCaseInsensitive(sitInfo, L"MacApp") != nullptr &&
                            FindEntryCaseInsensitive(sitInfo, L"MacApp")->isDirectory &&
-                           sitInfo.totalFiles == 5 &&
+                           sitInfo.totalFiles == 6 &&
                            ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/Banner.txt", oBan) && BytesEqualStr(oBan, expBanner) &&
                            ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/Manual.txt", oLzw) && BytesEqualStr(oLzw, expLzw) &&
                            ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/Huffman.txt", oHuf) && BytesEqualStr(oHuf, expHuff) &&
-                           ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/Deflate.txt", oDef) && BytesEqualStr(oDef, expDef) &&
+                           ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/Lzah.txt", oLzah) && BytesEqualStr(oLzah, expLzah) &&
+                           ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"MacApp/LzHuff.txt", oLzHuff) && BytesEqualStr(oLzHuff, expLzHuff) &&
                            ArchiveReaders::ExtractSingleEntryToMemory(sitPath, L"About.txt", oAbt) && BytesEqualStr(oAbt, expAbout);
-        tc.Record(okSit, L"Stage15.Archives.StuffItSit.FolderRleLzw14HuffmanDeflateStoreExtract");
+        tc.Record(okSit, L"Stage15.Archives.StuffItSit.FolderRleLzw14HuffmanLzahLzHuffStoreExtract");
+
+        // StuffIt 5: another container, the methods 13 and 15, names in MacRoman, a resource fork in front of the data
+        const std::wstring sit5Path = JoinFsPath(sampleArcDir, L"stuffit5_folders.sit");
+        std::string lines, runs;
+        for (int k = 0; k < 400; ++k) {
+            char line[64];
+            std::snprintf(line, sizeof(line), "%4d  StuffIt 5 kept this line for number %d\r", k, k * k % 991);
+            lines += line;
+        }
+        for (int k = 0; k < 120; ++k) runs += std::string(static_cast<size_t>(k % 300), static_cast<char>(k));
+        runs += lines.substr(0, 3000);
+        ArchiveSummaryInfo sit5Info;
+        const bool listed5 = ArchiveReaders::InspectArchiveFile(sit5Path, sit5Info) && sit5Info.totalFolders == 2 && sit5Info.totalFiles == 6 &&
+                             sit5Info.formatName == L"Aladdin StuffIt 5 Archive (.sit)";
+        const std::pair<const wchar_t*, const std::string> want5[] = {
+            { L"Old Disk/Own codes", lines }, { L"Old Disk/Caf\u00E9/Ready-made codes", lines }, { L"Old Disk/Caf\u00E9/Arsenic", lines },
+            { L"Old Disk/Arsenic, randomised", runs }, { L"Read me", "stored as it is\r" } };
+        std::wstring failed5;
+        for (const auto& [name, plain] : want5) {
+            std::vector<uint8_t> got;
+            if (!ArchiveReaders::ExtractSingleEntryToMemory(sit5Path, name, got) || !BytesEqualStr(got, plain)) failed5 += std::wstring(L" ") + name;
+        }
+        std::vector<uint8_t> secret;
+        const bool secretRefused = FindEntryCaseInsensitive(sit5Info, L"Old Disk/Secret") != nullptr &&
+                                   !ArchiveReaders::ExtractSingleEntryToMemory(sit5Path, L"Old Disk/Secret", secret);
+        tc.Record(listed5 && failed5.empty() && secretRefused, L"Stage15.Archives.StuffItSit.StuffIt5Methods13And15",
+                  L"entries=" + std::to_wstring(sit5Info.entries.size()) + L" secretRefused=" + std::to_wstring(secretRefused) + L" failed:" + failed5);
 
         // Second variant: 128-byte MacBinary II wrapped "ST50" + "rLau" archive
         const std::string mbPayload = "MacBinary Wrapped ST50 StuffIt Data Fork!\r";
