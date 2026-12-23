@@ -747,26 +747,26 @@ inline bool ParseEagleBinaryV4V5(const uint8_t* data, size_t size, const std::ws
                 c.widthMm  = std::max(1.2f, pkg.maxX - pkg.minX);
                 c.lengthMm = std::max(1.0f, pkg.maxY - pkg.minY);
                 c.pinCount = std::max(2, static_cast<int>(pkg.localPads.size()));
-                float rad = c.rotDeg * 3.14159265f / 180.0f;
-                float cs = std::cos(rad), sn = std::sin(rad);
-                auto xform = [&](float lx, float ly, float& ox, float& oy) {
-                    if (c.bottomSide) lx = -lx;
-                    ox = ex + (lx * cs - ly * sn);
-                    oy = ey + (lx * sn + ly * cs);
-                };
+                const EagleElementXform xf(ex, ey, c.rotDeg, c.bottomSide);
                 for (const auto& lp : pkg.localPads) {
                     EdaPadPrim wp = lp;
-                    xform(lp.x, lp.y, wp.x, wp.y);
-                    wp.rotDeg += c.rotDeg;
-                    if (c.bottomSide && wp.layer == EdaLayerId::TopCopper) wp.layer = EdaLayerId::BottomCopper;
+                    xf.Apply(lp.x, lp.y, wp.x, wp.y);
+                    wp.rotDeg = xf.Angle(lp.rotDeg);
+                    if (c.bottomSide) wp.layer = EagleOtherSide(wp.layer);
                     out.pads.push_back(wp);
                 }
                 for (const auto& ls : pkg.localSilk) {
                     EdaTraceSeg ws = ls;
-                    xform(ls.x1, ls.y1, ws.x1, ws.y1);
-                    xform(ls.x2, ls.y2, ws.x2, ws.y2);
-                    if (c.bottomSide && ws.layer == EdaLayerId::TopSilk) ws.layer = EdaLayerId::BottomSilk;
+                    xf.Apply(ls.x1, ls.y1, ws.x1, ws.y1);
+                    xf.Apply(ls.x2, ls.y2, ws.x2, ws.y2);
+                    if (c.bottomSide) ws.layer = EagleOtherSide(ws.layer);
                     out.traces.push_back(ws);
+                }
+                for (const auto& lc : pkg.localCircles) {
+                    EdaCirclePrim wc = lc;
+                    xf.Apply(lc.cx, lc.cy, wc.cx, wc.cy);
+                    if (c.bottomSide) wc.layer = EagleOtherSide(wc.layer);
+                    out.circles.push_back(wc);
                 }
             }
 
@@ -914,15 +914,10 @@ inline bool ParseEagleBinaryV4V5(const uint8_t* data, size_t size, const std::ws
 
         const bool mirror = (rotFlags & 0x1000u) != 0u;
         const float rotDeg = decodeRotDeg(rotFlags);
-        const float rad = rotDeg * 3.14159265f / 180.0f;
-        const float cs = std::cos(rad), sn = std::sin(rad);
+        const EagleElementXform instXf(ix, iy, rotDeg, mirror);
 
         auto xform = [&](float lx, float ly, float& ox, float& oy) {
-            float rx = lx + gateOffX;
-            float ry = ly + gateOffY;
-            if (mirror) rx = -rx;
-            ox = ix + (rx * cs - ry * sn);
-            oy = iy + (rx * sn + ry * cs);
+            instXf.Apply(lx + gateOffX, ly + gateOffY, ox, oy);
         };
 
         EdaComponent3D c;

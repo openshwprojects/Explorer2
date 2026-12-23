@@ -1216,6 +1216,89 @@ void RunFormatTestsEda(TestCounter& tc) {
             L" schParts=" + std::to_wstring(sA.components.size()) + L"/" + std::to_wstring(sB.components.size()));
     }
 
+    // Eagle XML: a part is rotated first and mirrored after that ("MR90" on the bottom turns the other way than
+    // "R90"), pads keep their own rot, roundness and shape, package arcs, circles and polygons are drawn,
+    // restrict layers are not; a mirrored schematic instance follows the same order
+    {
+        const std::string brd =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            "<eagle version=\"9.6.2\"><drawing><board>\n"
+            "<plain><wire x1=\"0\" y1=\"0\" x2=\"40\" y2=\"0\" width=\"0\" layer=\"20\"/></plain>\n"
+            "<libraries><library name=\"lib\"><packages><package name=\"PKG\">\n"
+            "<smd name=\"1\" x=\"1\" y=\"0\" dx=\"1\" dy=\"0.5\" layer=\"1\" rot=\"R90\" roundness=\"100\"/>\n"
+            "<pad name=\"2\" x=\"-1\" y=\"0\" drill=\"0.8\" diameter=\"1.6\" shape=\"long\"/>\n"
+            "<wire x1=\"-1\" y1=\"1\" x2=\"1\" y2=\"1\" width=\"0.2\" layer=\"21\" curve=\"180\"/>\n"
+            "<circle x=\"0\" y=\"-1\" radius=\"0.5\" width=\"0.1\" layer=\"21\"/>\n"
+            "<polygon width=\"0.1\" layer=\"1\"><vertex x=\"2\" y=\"2\"/><vertex x=\"3\" y=\"2\"/><vertex x=\"3\" y=\"3\"/></polygon>\n"
+            "<rectangle x1=\"-0.5\" y1=\"-0.5\" x2=\"0.5\" y2=\"0.5\" layer=\"41\"/>\n"
+            "</package></packages></library></libraries>\n"
+            "<elements>\n"
+            "<element name=\"E1\" library=\"lib\" package=\"PKG\" value=\"X\" x=\"10\" y=\"10\" rot=\"R90\"/>\n"
+            "<element name=\"E2\" library=\"lib\" package=\"PKG\" value=\"X\" x=\"30\" y=\"10\" rot=\"MR90\"/>\n"
+            "</elements>\n"
+            "<signals></signals>\n"
+            "</board></drawing></eagle>\n";
+        ParsedEdaBoard eb;
+        const bool okB = WriteAndInspect(dir + L"\\placement.brd", brd.data(), brd.size(), eb);
+
+        auto angEq = [](float a, float b) { const float d = std::fmod(std::fabs(a - b), 360.0f); return d < 0.5f || d > 359.5f; };
+        auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.02f && std::fabs(ay - by) < 0.02f; };
+        auto findPad = [&](const wchar_t* name, float x, float y) -> const EdaPadPrim* {
+            for (const auto& pd : eb.pads) if (pd.pinName == name && at(pd.x, pd.y, x, y)) return &pd;
+            return nullptr;
+        };
+        const EdaPadPrim* e1smd = findPad(L"1", 10.0f, 11.0f);
+        const EdaPadPrim* e2smd = findPad(L"1", 30.0f, 11.0f);
+        const EdaPadPrim* e2smdOld = findPad(L"1", 30.0f, 9.0f);
+        const EdaPadPrim* e2pad = findPad(L"2", 30.0f, 9.0f);
+        const bool padsOk = e1smd && e2smd && !e2smdOld && e2pad &&
+                            angEq(e1smd->rotDeg, 180.0f) && e1smd->shape == 3 && e1smd->layer == EdaLayerId::TopCopper &&
+                            angEq(e2smd->rotDeg, 180.0f) && e2smd->layer == EdaLayerId::BottomCopper &&
+                            e2pad->shape == 3 && std::fabs(e2pad->w - 3.2f) < 0.01f && angEq(e2pad->rotDeg, -90.0f);
+        bool circTop = false, circBottom = false;
+        for (const auto& ci : eb.circles) {
+            if (at(ci.cx, ci.cy, 11.0f, 10.0f) && ci.layer == EdaLayerId::TopSilk) circTop = true;
+            if (at(ci.cx, ci.cy, 29.0f, 10.0f) && ci.layer == EdaLayerId::BottomSilk) circBottom = true;
+        }
+        bool polyTop = false, polyBottom = false, restrictDrawn = false;
+        int e1Silk = 0;
+        for (const auto& t : eb.traces) {
+            for (int k = 0; k < 2; ++k) {
+                const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                if (at(px, py, 8.0f, 12.0f) && t.layer == EdaLayerId::TopCopper) polyTop = true;
+                if (at(px, py, 32.0f, 12.0f) && t.layer == EdaLayerId::BottomCopper) polyBottom = true;
+                if (at(px, py, 10.5f, 10.5f) || at(px, py, 9.5f, 9.5f)) restrictDrawn = true;
+            }
+            if (t.layer == EdaLayerId::TopSilk && std::fabs(t.x1 - 10.0f) < 2.5f && std::fabs(t.y1 - 10.0f) < 2.5f) ++e1Silk;
+        }
+        const bool geomOk = circTop && circBottom && polyTop && polyBottom && !restrictDrawn && e1Silk >= 4;
+
+        const std::string sch =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            "<eagle version=\"9.6.2\"><drawing><schematic>\n"
+            "<libraries><library name=\"l\">\n"
+            "<symbols><symbol name=\"S\">\n"
+            "<wire x1=\"-2.54\" y1=\"2.54\" x2=\"2.54\" y2=\"2.54\" width=\"0.254\" layer=\"94\"/>\n"
+            "<pin name=\"P\" x=\"10.16\" y=\"0\" length=\"point\" rot=\"R180\"/>\n"
+            "</symbol></symbols>\n"
+            "<devicesets><deviceset name=\"D\" prefix=\"U\"><gates><gate name=\"G$1\" symbol=\"S\" x=\"0\" y=\"0\"/></gates></deviceset></devicesets>\n"
+            "</library></libraries>\n"
+            "<parts><part name=\"U1\" library=\"l\" deviceset=\"D\" device=\"\" value=\"V\"/></parts>\n"
+            "<sheets><sheet><instances><instance part=\"U1\" gate=\"G$1\" x=\"0\" y=\"0\" rot=\"MR90\"/></instances></sheet></sheets>\n"
+            "</schematic></drawing></eagle>\n";
+        ParsedEdaBoard es;
+        const bool okS = WriteAndInspect(dir + L"\\placement.sch", sch.data(), sch.size(), es);
+        bool schPinOk = false;
+        for (const auto& pd : es.pads) if (pd.pinName == L"P" && at(pd.x, pd.y, 0.0f, 10.16f)) schPinOk = true;
+
+        tc.Record(okB && padsOk && geomOk && okS && schPinOk, L"Stage15.Eda.EagleXml_MirrorAfterRotationPadShapesPackageGeometry",
+                  L"ok=" + std::to_wstring(okB) + L" pads=" + std::to_wstring(padsOk) +
+                  L" circles=" + std::to_wstring(circTop) + std::to_wstring(circBottom) +
+                  L" poly=" + std::to_wstring(polyTop) + std::to_wstring(polyBottom) +
+                  L" restrict=" + std::to_wstring(restrictDrawn) + L" e1silk=" + std::to_wstring(e1Silk) +
+                  L" sch=" + std::to_wstring(okS) + std::to_wstring(schPinOk));
+    }
+
     // ------------------------------------------------------------------------
     // 2. IPC-2581 (.ipc2581) & ODB++ (.odb ZIP + .odb Gzipped TAR) — zero fake QFN-32
     // ------------------------------------------------------------------------

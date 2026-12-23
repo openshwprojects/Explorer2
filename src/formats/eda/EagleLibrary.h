@@ -124,9 +124,10 @@ inline bool ParseEagleLibraryXml(std::string_view xml, ParsedEdaBoard& out) {
         for (const auto& kv : pkgMap) {
             if (kv.first.find(':') != std::string::npos) continue;
             const auto& pkg = kv.second;
-            if (pkg.localPads.empty() && pkg.localSilk.empty()) continue;
+            if (pkg.localPads.empty() && pkg.localSilk.empty() && pkg.localCircles.empty()) continue;
             for (auto p : pkg.localPads) { p.x += offX; out.pads.push_back(p); }
             for (auto s : pkg.localSilk) { s.x1 += offX; s.x2 += offX; out.traces.push_back(s); }
+            for (auto ci : pkg.localCircles) { ci.cx += offX; out.circles.push_back(ci); }
             out.labels.push_back({ offX, pkg.maxY + 1.5f, 1.0f, EdaLayerId::TopSilk, PathUtils::Utf8ToWide(kv.first) });
             offX += std::max(10.0f, (pkg.maxX - pkg.minX) + 6.0f);
         }

@@ -221,8 +221,46 @@ inline EdaLayerId MapEagleLayer(int eagleLayer, bool isSch) {
 struct EaglePkgDef {
     std::vector<EdaPadPrim> localPads;
     std::vector<EdaTraceSeg> localSilk;
+    std::vector<EdaCirclePrim> localCircles;
     float minX = -1.5f, minY = -1.0f, maxX = 1.5f, maxY = 1.0f;
+    // <polygon> being read: its <vertex> children arrive as separate tags
+    struct PolyPt { float x, y, curve; };
+    std::vector<PolyPt> polyPts;
+    int polyLayer = -1;
+    float polyWidth = 0.1f;
+    bool inPoly = false;
 };
+
+// EAGLE places a part by rotating its own geometry by the R angle first and mirroring it (x -> -x) after that,
+// so "MR90" turns the other way than "R90" when seen from the top (KiCad's importer does the same: angle + 180,
+// then a top-bottom flip). A pad's own angle adds to the part's angle and changes sign with the mirror.
+struct EagleElementXform {
+    float ox = 0.0f, oy = 0.0f, deg = 0.0f, cs = 1.0f, sn = 0.0f;
+    bool mirror = false;
+    EagleElementXform(float x, float y, float rotDeg, bool mirrored) : ox(x), oy(y), deg(rotDeg), mirror(mirrored) {
+        const float rad = rotDeg * 3.14159265f / 180.0f;
+        cs = std::cos(rad);
+        sn = std::sin(rad);
+    }
+    void Apply(float lx, float ly, float& outX, float& outY) const {
+        const float rx = lx * cs - ly * sn;
+        const float ry = lx * sn + ly * cs;
+        outX = ox + (mirror ? -rx : rx);
+        outY = oy + ry;
+    }
+    float Angle(float localDeg) const { return mirror ? -(deg + localDeg) : (deg + localDeg); }
+};
+
+// a part placed on the bottom side moves its top-side layers to the bottom and the other way round
+inline EdaLayerId EagleOtherSide(EdaLayerId l) {
+    switch (l) {
+    case EdaLayerId::TopCopper:    return EdaLayerId::BottomCopper;
+    case EdaLayerId::BottomCopper: return EdaLayerId::TopCopper;
+    case EdaLayerId::TopSilk:      return EdaLayerId::BottomSilk;
+    case EdaLayerId::BottomSilk:   return EdaLayerId::TopSilk;
+    default:                       return l;
+    }
+}
 
 
 inline void DrawEdaBoxRect(ParsedEdaBoard& out, float x0, float y0, float x1, float y1, float strokeW, EdaLayerId lid, int netId = 0) {
@@ -3272,7 +3310,38 @@ inline void ParseEagleSymbolContentTag(std::string_view tag, EagleSymDef& sym) {
     }
 }
 
+inline void EaglePkgExpand(EaglePkgDef& pkg, float x, float y) {
+    pkg.minX = std::min(pkg.minX, x);
+    pkg.maxX = std::max(pkg.maxX, x);
+    pkg.minY = std::min(pkg.minY, y);
+    pkg.maxY = std::max(pkg.maxY, y);
+}
+
+// keepout and restrict layers (39..43) hold nothing that is drawn
+inline bool EagleIsRestrictLayer(int lyr) { return lyr >= 39 && lyr <= 43; }
+
 inline void ParseEaglePackageContentTag(std::string_view tag, EaglePkgDef& pkg) {
+    auto readPadRot = [&](EdaPadPrim& p) {
+        std::string_view rotSv;
+        if (GetXmlAttr(tag, "rot", rotSv)) {
+            bool padMirror = false;
+            ParseEagleRot(rotSv, padMirror, p.rotDeg);
+        }
+    };
+    auto expandPad = [&](const EdaPadPrim& p) {
+        const float rad = p.rotDeg * 3.14159265f / 180.0f;
+        const float ac = std::fabs(std::cos(rad)), as = std::fabs(std::sin(rad));
+        const float hx = 0.5f * (p.w * ac + p.h * as), hy = 0.5f * (p.w * as + p.h * ac);
+        EaglePkgExpand(pkg, p.x - hx, p.y - hy);
+        EaglePkgExpand(pkg, p.x + hx, p.y + hy);
+    };
+    auto expandSegs = [&](size_t from) {
+        for (size_t i = from; i < pkg.localSilk.size(); ++i) {
+            EaglePkgExpand(pkg, pkg.localSilk[i].x1, pkg.localSilk[i].y1);
+            EaglePkgExpand(pkg, pkg.localSilk[i].x2, pkg.localSilk[i].y2);
+        }
+    };
+
     if (tag.rfind("smd ", 0) == 0) {
         EdaPadPrim p;
         p.x = GetXmlFloat(tag, "x");
@@ -3281,14 +3350,16 @@ inline void ParseEaglePackageContentTag(std::string_view tag, EaglePkgDef& pkg) 
         p.h = GetXmlFloat(tag, "dy", 1.0f);
         int lyr = GetXmlInt(tag, "layer", 1);
         p.layer = (lyr == 16) ? EdaLayerId::BottomCopper : EdaLayerId::TopCopper;
-        p.shape = 1;
+        // roundness 0..100 % of the shorter side: 100 makes a circle or a stadium
+        const int roundness = GetXmlInt(tag, "roundness", 0);
+        if (roundness >= 100) p.shape = (std::fabs(p.w - p.h) < 1e-4f) ? 0 : 3;
+        else if (roundness > 0) p.shape = 2;
+        else p.shape = 1;
+        readPadRot(p);
         std::string_view nm;
         if (GetXmlAttr(tag, "name", nm)) p.pinName = PathUtils::Utf8ToWide(nm);
         pkg.localPads.push_back(p);
-        pkg.minX = std::min(pkg.minX, p.x - p.w * 0.5f);
-        pkg.maxX = std::max(pkg.maxX, p.x + p.w * 0.5f);
-        pkg.minY = std::min(pkg.minY, p.y - p.h * 0.5f);
-        pkg.maxY = std::max(pkg.maxY, p.y + p.h * 0.5f);
+        expandPad(p);
     } else if (tag.rfind("pad ", 0) == 0) {
         EdaPadPrim p;
         p.x = GetXmlFloat(tag, "x");
@@ -3299,27 +3370,84 @@ inline void ParseEaglePackageContentTag(std::string_view tag, EaglePkgDef& pkg) 
         p.w = diam;
         p.h = diam;
         p.layer = EdaLayerId::PadsThrough;
-        p.shape = 0;
+        std::string_view shapeSv;
+        GetXmlAttr(tag, "shape", shapeSv);
+        if (shapeSv == "square") {
+            p.shape = 1;
+        } else if (shapeSv == "long" || shapeSv == "offset") {
+            p.shape = 3;
+            p.w = diam * 2.0f; // the default elongation of 100 % doubles the length along the pad's x
+        } else {
+            p.shape = 0;       // round; an octagon is drawn round too
+        }
+        readPadRot(p);
         std::string_view nm;
         if (GetXmlAttr(tag, "name", nm)) p.pinName = PathUtils::Utf8ToWide(nm);
         pkg.localPads.push_back(p);
-        pkg.minX = std::min(pkg.minX, p.x - diam * 0.5f);
-        pkg.maxX = std::max(pkg.maxX, p.x + diam * 0.5f);
-        pkg.minY = std::min(pkg.minY, p.y - diam * 0.5f);
-        pkg.maxY = std::max(pkg.maxY, p.y + diam * 0.5f);
+        expandPad(p);
     } else if (tag.rfind("wire ", 0) == 0) {
-        EdaTraceSeg seg;
-        seg.x1 = GetXmlFloat(tag, "x1");
-        seg.y1 = GetXmlFloat(tag, "y1");
-        seg.x2 = GetXmlFloat(tag, "x2");
-        seg.y2 = GetXmlFloat(tag, "y2");
-        seg.width = std::max(0.12f, GetXmlFloat(tag, "width", 0.15f));
-        seg.layer = EdaLayerId::TopSilk;
-        pkg.localSilk.push_back(seg);
-        pkg.minX = std::min({ pkg.minX, seg.x1, seg.x2 });
-        pkg.maxX = std::max({ pkg.maxX, seg.x1, seg.x2 });
-        pkg.minY = std::min({ pkg.minY, seg.y1, seg.y2 });
-        pkg.maxY = std::max({ pkg.maxY, seg.y1, seg.y2 });
+        const int lyr = GetXmlInt(tag, "layer", 21);
+        if (EagleIsRestrictLayer(lyr)) return;
+        const size_t before = pkg.localSilk.size();
+        AddCurvedOrStraightWire(pkg.localSilk, GetXmlFloat(tag, "x1"), GetXmlFloat(tag, "y1"),
+                                GetXmlFloat(tag, "x2"), GetXmlFloat(tag, "y2"), GetXmlFloat(tag, "curve", 0.0f),
+                                std::max(0.12f, GetXmlFloat(tag, "width", 0.15f)), MapEagleLayer(lyr, false));
+        expandSegs(before);
+    } else if (tag.rfind("circle ", 0) == 0) {
+        const int lyr = GetXmlInt(tag, "layer", 21);
+        if (EagleIsRestrictLayer(lyr)) return;
+        EdaCirclePrim ci;
+        ci.cx = GetXmlFloat(tag, "x");
+        ci.cy = GetXmlFloat(tag, "y");
+        ci.radius = std::max(0.05f, GetXmlFloat(tag, "radius", 1.0f));
+        const float w = GetXmlFloat(tag, "width", 0.15f);
+        ci.filled = (w <= 0.0f); // width 0 fills the circle
+        ci.width = std::max(0.12f, w);
+        ci.layer = MapEagleLayer(lyr, false);
+        pkg.localCircles.push_back(ci);
+        EaglePkgExpand(pkg, ci.cx - ci.radius, ci.cy - ci.radius);
+        EaglePkgExpand(pkg, ci.cx + ci.radius, ci.cy + ci.radius);
+    } else if (tag.rfind("rectangle ", 0) == 0) {
+        const int lyr = GetXmlInt(tag, "layer", 21);
+        if (EagleIsRestrictLayer(lyr)) return;
+        const float x1 = GetXmlFloat(tag, "x1"), y1 = GetXmlFloat(tag, "y1");
+        const float x2 = GetXmlFloat(tag, "x2"), y2 = GetXmlFloat(tag, "y2");
+        float rotDeg = 0.0f;
+        std::string_view rotSv;
+        if (GetXmlAttr(tag, "rot", rotSv)) { bool m = false; ParseEagleRot(rotSv, m, rotDeg); }
+        // a rotated rectangle turns about its centre
+        const EagleElementXform rxf((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, rotDeg, false);
+        const float hx = (x2 - x1) * 0.5f, hy = (y2 - y1) * 0.5f;
+        const float lx[4] = { -hx, hx, hx, -hx }, ly[4] = { -hy, -hy, hy, hy };
+        float wx[4], wy[4];
+        for (int k = 0; k < 4; ++k) rxf.Apply(lx[k], ly[k], wx[k], wy[k]);
+        const size_t before = pkg.localSilk.size();
+        for (int k = 0; k < 4; ++k)
+            pkg.localSilk.push_back({ wx[k], wy[k], wx[(k + 1) % 4], wy[(k + 1) % 4], 0.12f, MapEagleLayer(lyr, false), 0 });
+        expandSegs(before);
+    } else if (tag.rfind("polygon ", 0) == 0 && tag.back() != '/') {
+        const int lyr = GetXmlInt(tag, "layer", 1);
+        pkg.polyPts.clear();
+        pkg.polyLayer = EagleIsRestrictLayer(lyr) ? -1 : lyr;
+        pkg.polyWidth = std::max(0.1f, GetXmlFloat(tag, "width", 0.1f));
+        pkg.inPoly = true;
+    } else if (tag.rfind("vertex ", 0) == 0) {
+        if (pkg.inPoly && pkg.polyPts.size() < 4096)
+            pkg.polyPts.push_back({ GetXmlFloat(tag, "x"), GetXmlFloat(tag, "y"), GetXmlFloat(tag, "curve", 0.0f) });
+    } else if (tag.rfind("/polygon", 0) == 0) {
+        if (pkg.inPoly && pkg.polyLayer >= 0 && pkg.polyPts.size() >= 2) {
+            const size_t before = pkg.localSilk.size();
+            const size_t n = pkg.polyPts.size();
+            for (size_t i = 0; i < n; ++i) {
+                const auto& a = pkg.polyPts[i];
+                const auto& b = pkg.polyPts[(i + 1) % n];
+                // a vertex's curve bends the edge that starts at it
+                AddCurvedOrStraightWire(pkg.localSilk, a.x, a.y, b.x, b.y, a.curve, pkg.polyWidth, MapEagleLayer(pkg.polyLayer, false));
+            }
+            expandSegs(before);
+        }
+        pkg.inPoly = false;
+        pkg.polyPts.clear();
     }
 }
 

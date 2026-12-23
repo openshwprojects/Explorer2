@@ -146,10 +146,6 @@ inline bool ParseEagleSchematicXml(std::string_view xml, ParsedEdaBoard& out) {
                 bool mirror = false;
                 float rotDeg = 0.0f;
                 parseEagleRot(rotSv, mirror, rotDeg);
-                const float mirX = mirror ? -1.0f : 1.0f;
-                const float rad = rotDeg * 3.14159265f / 180.0f;
-                const float cs = std::cos(rad);
-                const float sn = std::sin(rad);
 
                 EdaComponent3D comp;
                 comp.refDes = PathUtils::Utf8ToWide(partSv);
@@ -206,11 +202,8 @@ inline bool ParseEagleSchematicXml(std::string_view xml, ParsedEdaBoard& out) {
                     if (sIt != symMap.end()) resolvedSym = &sIt->second;
                 }
 
-                auto xformPt = [&](float lx, float ly, float& ox, float& oy) {
-                    float mx = lx * mirX;
-                    ox = comp.x + (mx * cs - ly * sn);
-                    oy = comp.y + (mx * sn + ly * cs);
-                };
+                const EagleElementXform instXf(comp.x, comp.y, rotDeg, mirror);
+                auto xformPt = [&](float lx, float ly, float& ox, float& oy) { instXf.Apply(lx, ly, ox, oy); };
 
                 if (resolvedSym && (!resolvedSym->lines.empty() || !resolvedSym->circles.empty() || !resolvedSym->pins.empty())) {
                     if (resolvedSym->minX <= resolvedSym->maxX && resolvedSym->minY <= resolvedSym->maxY) {
@@ -235,7 +228,7 @@ inline bool ParseEagleSchematicXml(std::string_view xml, ParsedEdaBoard& out) {
                     for (const auto& lp : resolvedSym->pins) {
                         EdaPadPrim wp = lp;
                         xformPt(lp.x, lp.y, wp.x, wp.y);
-                        wp.rotDeg = rotDeg;
+                        wp.rotDeg = instXf.Angle(lp.rotDeg);
                         wp.layer = EdaLayerId::SchSymbol;
                         out.pads.push_back(wp);
                     }

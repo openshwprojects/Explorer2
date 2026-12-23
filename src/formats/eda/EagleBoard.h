@@ -96,10 +96,7 @@ inline bool ParseEagleBoardXml(std::string_view xml, ParsedEdaBoard& out) {
             comp.y = GetXmlFloat(tag, "y");
             parseEagleRot(rotSv, comp.bottomSide, comp.rotDeg);
 
-            float rad = comp.rotDeg * 3.14159265f / 180.0f;
-            float cs = std::cos(rad);
-            float sn = std::sin(rad);
-            float mirX = comp.bottomSide ? -1.0f : 1.0f;
+            const EagleElementXform xf(comp.x, comp.y, comp.rotDeg, comp.bottomSide);
 
             auto pkgIt = (!libSv.empty() && pkgMap.count(std::string(libSv) + ":" + std::string(pkgSv)))
                 ? pkgMap.find(std::string(libSv) + ":" + std::string(pkgSv))
@@ -112,26 +109,23 @@ inline bool ParseEagleBoardXml(std::string_view xml, ParsedEdaBoard& out) {
 
                 for (const auto& lp : pkg.localPads) {
                     EdaPadPrim bp = lp;
-                    float lx = lp.x * mirX;
-                    float ly = lp.y;
-                    bp.x = comp.x + (lx * cs - ly * sn);
-                    bp.y = comp.y + (lx * sn + ly * cs);
-                    bp.rotDeg = comp.rotDeg;
-                    if (comp.bottomSide && bp.layer == EdaLayerId::TopCopper) {
-                        bp.layer = EdaLayerId::BottomCopper;
-                    }
+                    xf.Apply(lp.x, lp.y, bp.x, bp.y);
+                    bp.rotDeg = xf.Angle(lp.rotDeg);
+                    if (comp.bottomSide) bp.layer = EagleOtherSide(bp.layer);
                     out.pads.push_back(bp);
                 }
                 for (const auto& ls : pkg.localSilk) {
                     EdaTraceSeg bs = ls;
-                    float x1 = ls.x1 * mirX, y1 = ls.y1;
-                    float x2 = ls.x2 * mirX, y2 = ls.y2;
-                    bs.x1 = comp.x + (x1 * cs - y1 * sn);
-                    bs.y1 = comp.y + (x1 * sn + y1 * cs);
-                    bs.x2 = comp.x + (x2 * cs - y2 * sn);
-                    bs.y2 = comp.y + (x2 * sn + y2 * cs);
-                    bs.layer = comp.bottomSide ? EdaLayerId::BottomSilk : EdaLayerId::TopSilk;
+                    xf.Apply(ls.x1, ls.y1, bs.x1, bs.y1);
+                    xf.Apply(ls.x2, ls.y2, bs.x2, bs.y2);
+                    if (comp.bottomSide) bs.layer = EagleOtherSide(bs.layer);
                     out.traces.push_back(bs);
+                }
+                for (const auto& lc : pkg.localCircles) {
+                    EdaCirclePrim bc = lc;
+                    xf.Apply(lc.cx, lc.cy, bc.cx, bc.cy);
+                    if (comp.bottomSide) bc.layer = EagleOtherSide(bc.layer);
+                    out.circles.push_back(bc);
                 }
             }
 
