@@ -137,6 +137,7 @@ namespace {
 #include "formats/images/HeifImage.h"
 #include "formats/images/Jpeg2000.h"
 #include "formats/images/TiffImage.h"
+#include "formats/images/CalsRaster.h"
 #include "formats/images/WebpImage.h"
 #include "formats/images/Quake2Wal.h"
 #include "formats/images/QuakeHlWadImage.h"
@@ -205,6 +206,8 @@ try {
                (size >= 16 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 43 && data[3] == 0) ||
                                (data[0] == 'M' && data[1] == 'M' && data[2] == 0  && data[3] == 43)))) {
         ok = Formats::DecodeTiffOrBigTiff(data, size, extLower, outInfo);
+    } else if (extLower == L".cal" || extLower == L".cals" || Formats::IsCalsRaster(data, size)) {
+        ok = Formats::DecodeCalsRaster(data, size, outInfo);
     } else if (size >= 4 && std::memcmp(data, "DDS ", 4) == 0) {
         ok = DecodeDDS(data, size, outInfo);
     } else if (size >= 9 && std::memcmp(data, "gimp xcf ", 9) == 0) {

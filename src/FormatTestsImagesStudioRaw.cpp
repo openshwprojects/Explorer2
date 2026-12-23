@@ -1181,6 +1181,15 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                       (std::wstring(L"Stage15.Images.TiffFax_SameAsLibtiff.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
         }
 
+        // A CALS scan whose rows run from the bottom to the top
+        {
+            ExtendedImageInfo info;
+            const bool ok = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\cals_drawing_turned.cal", 0, info) && info.valid;
+            tc.Record(ok && info.width == 300u && info.height == 190u && info.formatName == L"CALS Raster (.cal), fax Group 4, 200 dpi" &&
+                          Checksum::Crc32(info.bgraPixels.data(), info.bgraPixels.size()) == 0xE112B22Bu,
+                      L"Stage15.Images.SampleCalsRasterTurned", info.formatName);
+        }
+
         // Damage costs a Group 4 fax the rest of the strip, a Group 3 fax only a few rows
         auto rowsLeft = [&](const wchar_t* file, size_t hitAt, size_t hitSize, uint32_t from, uint32_t to) {
             std::vector<uint8_t> bytes;
