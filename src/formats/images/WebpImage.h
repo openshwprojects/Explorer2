@@ -1378,39 +1378,66 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
 inline bool DecodeWebpPureCpp(const uint8_t* data, size_t size, ExtendedImageInfo& outInfo) {
     if (!data || size < 20) return false;
     if (std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WEBP", 4) != 0) return false;
-    uint32_t riffLen = Rd32(data + 4, false);
-    if (riffLen < 12u || 8ull + riffLen > size + 4ull) {
-        if (size < 20) return false;
-    }
-    size_t limit = std::min<size_t>(size, 8ull + riffLen);
+    // Writers that cannot go back to the start of the file leave the length 0
+    const uint32_t riffLen = Rd32(data + 4, false);
+    const size_t limit = riffLen >= 12u ? static_cast<size_t>(std::min<uint64_t>(size, 8ull + riffLen)) : size;
 
     const uint8_t* vp8lPtr = nullptr; size_t vp8lLen = 0;
     const uint8_t* vp8Ptr  = nullptr; size_t vp8Len  = 0;
     const uint8_t* alphPtr = nullptr; size_t alphLen = 0;
+    auto rd24 = [](const uint8_t* p) { return static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16); };
+    uint32_t canvasW = 0, canvasH = 0, left = 0, top = 0, frames = 0; // of an animation; its first frame is shown
 
     auto scanChunks = [&](const uint8_t* base, size_t total, auto& self) -> bool {
         size_t pos = 0;
-        while (pos + 8u <= total) {
-            char tag[5] = {};
-            std::memcpy(tag, base + pos, 4);
-            uint32_t cLen = Rd32(base + pos + 4, false);
-            if (cLen > total - (pos + 8u)) return false;
-            const uint8_t* pay = base + pos + 8u;
-            if (std::strcmp(tag, "VP8L") == 0 && !vp8lPtr && !vp8Ptr) {
+        while (total - pos >= 8u) {
+            const uint8_t* tag = base + pos;
+            const uint8_t* pay = tag + 8u;
+            const uint32_t cLen = Rd32(tag + 4, false);
+            const bool found = vp8Ptr || vp8lPtr;
+            if (cLen > total - pos - 8u) return found; // damage behind the picture does it no harm
+            if (std::memcmp(tag, "VP8X", 4) == 0 && cLen >= 10u) {
+                canvasW = rd24(pay + 4) + 1u;
+                canvasH = rd24(pay + 7) + 1u;
+            } else if (std::memcmp(tag, "ANMF", 4) == 0 && cLen > 16u) {
+                if (++frames == 1u && !found) {
+                    left = rd24(pay) * 2u;
+                    top = rd24(pay + 3) * 2u;
+                    if (!self(pay + 16u, cLen - 16u, self)) return false;
+                }
+            } else if (found) {
+            } else if (std::memcmp(tag, "VP8L", 4) == 0) {
                 vp8lPtr = pay; vp8lLen = cLen;
-            } else if (std::strcmp(tag, "VP8 ") == 0 && !vp8Ptr && !vp8lPtr) {
+            } else if (std::memcmp(tag, "VP8 ", 4) == 0) {
                 vp8Ptr = pay; vp8Len = cLen;
-            } else if (std::strcmp(tag, "ALPH") == 0 && !alphPtr) {
+            } else if (std::memcmp(tag, "ALPH", 4) == 0 && !alphPtr) {
                 alphPtr = pay; alphLen = cLen;
-            } else if (std::strcmp(tag, "ANMF") == 0 && cLen > 16u && !vp8lPtr && !vp8Ptr) {
-                if (!self(pay + 16u, cLen - 16u, self)) return false;
             }
-            pos += 8u + static_cast<size_t>(cLen) + (cLen & 1u);
+            pos += std::min<size_t>(total - pos, 8u + static_cast<size_t>(cLen) + (cLen & 1u));
         }
         return true;
     };
 
     if (!scanChunks(data + 12, limit - 12u, scanChunks)) return false;
+
+    // A frame can be smaller than the animation; what it leaves free is transparent
+    auto placeFrame = [&]() -> bool {
+        if (frames == 0u) return true;
+        if (frames > 1u) outInfo.formatName = L"WebP Animation, " + std::to_wstring(frames) + L" frames (.webp)";
+        const uint32_t w = outInfo.width, h = outInfo.height;
+        if (w == canvasW && h == canvasH) return true;
+        if (static_cast<uint64_t>(left) + w > canvasW || static_cast<uint64_t>(top) + h > canvasH ||
+            static_cast<uint64_t>(canvasW) * canvasH > 256ull * 1024u * 1024u) return false;
+        std::vector<uint8_t> canvas(static_cast<size_t>(canvasW) * canvasH * 4u, 0u);
+        for (uint32_t y = 0; y < h; ++y) {
+            std::memcpy(&canvas[(static_cast<size_t>(top + y) * canvasW + left) * 4u], &outInfo.bgraPixels[static_cast<size_t>(y) * w * 4u], static_cast<size_t>(w) * 4u);
+        }
+        outInfo.bgraPixels = std::move(canvas);
+        outInfo.width = outInfo.origWidth = canvasW;
+        outInfo.height = outInfo.origHeight = canvasH;
+        outInfo.channels = 4u;
+        return true;
+    };
 
     if (vp8lPtr) {
         uint32_t w = 0, h = 0;
@@ -1433,8 +1460,8 @@ inline bool DecodeWebpPureCpp(const uint8_t* data, size_t size, ExtendedImageInf
             uint8_t b = static_cast<uint8_t>(px & 0xFFu);
             WritePremulBGRA(&outInfo.bgraPixels[i * 4u], r, g, b, a);
         }
-        outInfo.valid = true;
-        return true;
+        outInfo.valid = placeFrame();
+        return outInfo.valid;
     }
 
     if (vp8Ptr) {
@@ -1459,8 +1486,8 @@ inline bool DecodeWebpPureCpp(const uint8_t* data, size_t size, ExtendedImageInf
                 uint8_t a = hasAlpha ? alpha[i] : 255u;
                 WritePremulBGRA(&outInfo.bgraPixels[i * 4u], rgb[i * 3u], rgb[i * 3u + 1u], rgb[i * 3u + 2u], a);
             }
-            outInfo.valid = true;
-            return true;
+            outInfo.valid = placeFrame();
+            return outInfo.valid;
         }
         // Fallback to OS WIC WebP decoder for complex B_PRED / segmented VP8 streams
         return DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data, size, L"WebP Raster (.webp)", outInfo);

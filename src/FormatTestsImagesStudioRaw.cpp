@@ -1166,6 +1166,8 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             // simple loop filter, a filtered alpha plane
             { L"webp_lossy_simple_filter_alpha_made_by_libwebp.webp", 150, 110, 0x233ED65Du, L"WebP Lossy + ALPH (.webp)" },
             { L"webp_lossless_made_by_libwebp.webp", 130, 95, 0x1BED80D5u, L"WebP Lossless VP8L (.webp)" },
+            // the first frame covers a part of the canvas only
+            { L"webp_animation_made_by_libwebp.webp", 90, 70, 0x3F01DBD2u, L"WebP Animation, 2 frames (.webp)" },
         };
         for (const WebpWant& want : kWebp) {
             ExtendedImageInfo info;
@@ -1175,8 +1177,21 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                       (std::wstring(L"Stage15.Images.Webp_SameAsLibwebp.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
         }
 
+        // A missing or senseless length of the whole and a damaged chunk behind the picture do no harm, a cut picture does
         std::vector<uint8_t> whole;
         PathUtils::ReadFileBytes(imagesDir + L"\\webp_lossy_made_by_libwebp.webp", 1024 * 1024, whole);
+        bool containerOk = whole.size() > 1000u;
+        for (uint8_t length : { 0, 1, 5 }) {
+            std::vector<uint8_t> odd = whole;
+            if (!containerOk) break;
+            std::fill_n(odd.begin() + 4, 4, uint8_t{ 0 });
+            odd[4] = length;
+            odd.insert(odd.end(), { 'E', 'X', 'I', 'F', 0xFFu, 0xFFu, 0xFFu, 0x7Fu, 1u });
+            ExtendedImageInfo info;
+            containerOk = ImageFormatLoader::DecodeImageMemory(odd.data(), odd.size(), L".webp", 0, info) &&
+                          Checksum::Crc32(info.bgraPixels.data(), info.bgraPixels.size()) == kWebp[0].crc;
+        }
+        tc.Record(containerOk, L"Stage15.Images.Webp_OddContainerLengths");
         whole.resize(std::min<size_t>(whole.size(), 1000u));
         AssertImgRejected(tc, L"Stage15.Images.Webp_RejectCutPicture", whole, L".webp");
 
