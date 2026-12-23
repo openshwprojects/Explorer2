@@ -71,12 +71,13 @@ bool SniffZoo(const uint8_t* data, size_t size) {
 
 bool SniffSeaArc(const uint8_t* data, size_t size) {
     if (size < 27u || data[0] != 0x1Au) return false;
-    const uint8_t method = data[1u];
-    if (method < 1u || method > 10u) return false;
+    const uint8_t method = data[1u] & 0x7Fu;
+    if (method < 1u || (method > 11u && method != 0x1Eu && method != 0x7Fu)) return false;
     std::string dummyName;
     if (!Formats::DetailSeaArc::ValidateSeaArcNameField(data + 2u, dummyName)) return false;
-    const size_t hdrLen = (method == 1u) ? 25u : 29u;
+    const size_t hdrLen = ((method == 1u) ? 25u : 29u) + ((data[1u] & 0x80u) ? 12u : 0u);
     if (size < hdrLen) return false;
+    if (size > hdrLen && data[hdrLen] == 0x1Au) return true; // a folder: the first entry in it
     const uint32_t compSz = ByteIO::RdU32LE(data + 15u);
     if (compSz > size - hdrLen) return false;
     const size_t nextOff = hdrLen + compSz;

@@ -3376,6 +3376,216 @@ def encode_stuffit_arsenic(data: bytes, block_bits: int, randomise: bool) -> byt
     return (low << (-size % 8)).to_bytes((size + 7) // 8, "big")
 
 
+def encode_arc_crunch(data: bytes, fast_hash: bool) -> bytes:
+    """ARC methods 5 to 7: LZW whose 12-bit codes are places in a hash table."""
+    parent, last, nxt, used = [0] * 4096, [0] * 4096, [0] * 4096, [False] * 4096
+    codes: dict[tuple[int, int], int] = {}
+
+    def add(before: int, byte: int) -> None:
+        if len(codes) == 4096:
+            return
+        total = (before + byte) & 0xFFFF
+        mid = total | 0x800
+        at = (total * 15073) & 0xFFF if fast_hash else ((mid * mid) >> 6) & 0xFFF
+        if used[at]:
+            while nxt[at]:
+                at = nxt[at]
+            free = (at + 101) & 0xFFF
+            while used[free]:
+                free = (free + 1) & 0xFFF
+            nxt[at] = free
+            at = free
+        parent[at], last[at], nxt[at], used[at] = before, byte, 0, True
+        codes[(before, byte)] = at
+
+    for k in range(256):
+        add(0xFFFF, k)
+    out: list[int] = []
+    now = codes[(0xFFFF, data[0])]
+    for b in data[1:]:
+        if (now, b) in codes:
+            now = codes[(now, b)]
+            continue
+        out.append(now)
+        add(now, b)
+        now = codes[(0xFFFF, b)]
+    out.append(now)
+    bits = "".join(format(c, "012b") for c in out)
+    bits += "0" * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def encode_arc_crush(data: bytes) -> bytes:
+    """PAK's method 10: LZW with 8192 strings that gives up the string used least. Keeps the unpacker's own state."""
+    size, first = 8192, 257
+    parent, last, usage = [-1] * size, list(range(256)) + [0] * (size - 256), [0] * size
+    child: dict[tuple[int, int], int] = {}
+    recent, strings, ring, count, before, scan = [0] * 500, 0, 0, first, -1, first
+    width, wider_at, flagged, bits, p = 1, 2, True, [], 0
+
+    def spell(code: int) -> bytes:
+        s = bytearray()
+        while code >= 0:
+            s.append(last[code])
+            code = parent[code]
+        return bytes(s[::-1])
+
+    def put(code: int) -> None:
+        if flagged:
+            bits.append("1" + format(code - 256, "0%db" % width)[::-1] if code >= 256 else "0" + format(code, "08b")[::-1])
+        else:
+            bits.append(format(code if code >= 256 else code ^ 0xFF, "0%db" % width)[::-1])
+
+    text = b""
+    while p < len(data):
+        code, n = data[p], 1
+        limit = 256 + (1 << width) if flagged else 1 << width
+        while p + n < len(data) and (code, data[p + n]) in child and child[(code, data[p + n])] < limit:
+            code = child[(code, data[p + n])]
+            n += 1
+        if before >= 0 and count < size and count < limit and len(text) + 1 > n and data.startswith(text + text[:1], p):
+            code, n = count, len(text) + 1  # the string that this code adds
+        put(code)
+        usage[code] = 4
+        if code != count:
+            at = parent[code]
+            while at >= 0:
+                usage[at] = 4
+                at = parent[at]
+        strings += (code >= 256) - recent[ring]
+        recent[ring] = int(code >= 256)
+        ring = (ring + 1) % 500
+        if (strings < 375) != flagged:
+            flagged = not flagged
+            wider_at = (1 << width) - (0 if flagged else 256)
+        slot = -1
+        if count < size:
+            if before >= 0:
+                slot, count = count, count + 1
+        else:
+            least, at = 1 << 30, scan
+            while True:
+                at = first if at + 1 == size else at + 1
+                if usage[at] < least:
+                    least, slot = usage[at], at
+                usage[at] -= 1
+                if usage[at] == 0 or at == scan:
+                    break
+            scan = at
+        if slot >= 0:
+            if child.get((parent[slot], last[slot])) == slot:
+                del child[(parent[slot], last[slot])]
+            parent[slot], last[slot] = before, data[p]
+            child.setdefault((before, data[p]), slot)
+            usage[slot] = 2
+        text = spell(code)
+        assert text == data[p:p + n]
+        before, p = code, p + n
+        if count - first >= wider_at:
+            width += 1
+            wider_at = (1 << width) - (0 if flagged else 256)
+    put(256)
+    s = "".join(bits)
+    s += "0" * (-len(s) % 8)
+    return int(s[::-1], 2).to_bytes(len(s) // 8, "little")
+
+
+ARC_DISTILL_UPPER = bytes.fromhex(
+    "0002040c01060a0e11161a1e05090d15191d25292d35393d03070b13171b2327"
+    "2b33373b43474b53575b63676b73777b0f1f2f3f4f5f6f7f8f9fafbfcfdfefff")
+
+
+def encode_arc_distill(data: bytes) -> bytes:
+    """PAK's method 11: LZ77 in 8 KB with one Huffman tree and a fixed code for the upper bits of the distance."""
+    symbols, p = [], 0
+    seen: dict[bytes, list[int]] = {}
+    while p < len(data):
+        best, dist = 0, 0
+        for q in reversed(seen.get(data[p:p + 3], [])[-60:]):
+            if p - q > 64 << min(7, sum(p + 60 >= 64 << k for k in range(7))) or p - q > 8192:
+                break
+            n = 0
+            while n < 60 and p + n < len(data) and data[q + n] == data[p + n]:
+                n += 1
+            if n > best:
+                best, dist = n, p - q
+        step = best if best >= 3 else 1
+        symbols.append((data[p], 0, 0) if best < 3 else (best + 254, dist - 1, sum(p + 60 >= 64 << k for k in range(7))))
+        for k in range(p, p + step):
+            seen.setdefault(data[k:k + 3], []).append(k)
+        p += step
+    symbols.append((256, 0, 0))
+    weight: dict[int, int] = {}
+    for s, _, _ in symbols:
+        weight[s] = weight.get(s, 0) + 1
+    if len(weight) == 1:
+        weight[0] = 1
+    heap = [(w, s, s) for s, w in weight.items()]
+    heapq.heapify(heap)
+    serial, pairs = 1000, []
+    while len(heap) > 1:
+        a, b = heapq.heappop(heap), heapq.heappop(heap)
+        pairs.append((a[2], b[2]))
+        heapq.heappush(heap, (a[0] + b[0], serial, ("node", len(pairs) - 1)))
+        serial += 1
+    nodes = 2 * len(pairs)
+    values = [v[1] * 2 if isinstance(v, tuple) else v + nodes for pair in pairs for v in pair]
+    code: dict[int, str] = {}
+
+    def walk(node: int, prefix: str) -> None:
+        for bit, v in enumerate(pairs[node]):
+            if isinstance(v, tuple):
+                walk(v[1], prefix + str(bit))
+            else:
+                code[v] = prefix + str(bit)
+
+    walk(len(pairs) - 1, "")
+    node_bits = max(values).bit_length()
+    bits = [format(v, "0%db" % node_bits)[::-1] for v in values]
+    for s, d, lower in symbols:
+        bits.append(code[s])
+        if s > 256:
+            upper = d >> lower
+            length = 3 if upper < 1 else 4 if upper < 4 else 5 if upper < 12 else 6 if upper < 24 else 7 if upper < 48 else 8
+            bits.append(format(ARC_DISTILL_UPPER[upper], "0%db" % length)[::-1])
+            if lower:
+                bits.append(format(d & ((1 << lower) - 1), "0%db" % lower)[::-1])
+    s = "".join(bits)
+    s += "0" * (-len(s) % 8)
+    return struct.pack("<HB", nodes, node_bits) + int(s[::-1], 2).to_bytes(len(s) // 8, "little")
+
+
+def arc_header(name: bytes, method: int, raw: bytes, packed: bytes, spark: tuple[int, int, int] | None = None) -> bytes:
+    h = bytes([0x1A, method | (0x80 if spark else 0)]) + name.ljust(13, b"\0")
+    h += struct.pack("<IHHHI", len(packed), 0x20B1, 0x6DAA, crc16_arc(raw), len(raw))
+    return h + (struct.pack("<III", *spark) if spark else b"")
+
+
+def gen_23_arc_folders(out_dir: Path) -> str:
+    """ARC files crunched by the methods 5 to 7, crushed and distilled by PAK, folders of ARC 6 and of Spark.
+    unar unpacks all of them to the same bytes."""
+    fname = "arc_pak_spark_methods.arc"
+    lines = b"".join(b"%4d  ARC kept this line for number %d\r\n" % (k, k * k % 991) for k in range(300))
+    runs = b"".join(bytes([k & 255]) * (k % 40) for k in range(200))
+    out = bytearray()
+
+    def add(name: bytes, method: int, raw: bytes, packed: bytes, spark: tuple[int, int, int] | None = None) -> None:
+        out.extend(arc_header(name, method, raw, packed, spark) + packed)
+
+    add(b"CRUNCH5.TXT", 5, lines, encode_arc_crunch(lines, False))
+    out += arc_header(b"OLDER", 0x1E, b"", b"")
+    add(b"CRUNCH6.BIN", 6, runs, encode_arc_crunch(encode_rle90(runs), False))
+    add(b"CRUNCH7.BIN", 7, runs, encode_arc_crunch(encode_rle90(runs), True))
+    out += b"\x1a\x1f"
+    add(b"CRUSHED.\x8eRC", 10, lines, encode_arc_crush(encode_rle90(lines)))
+    add(b"DISTILL.TXT", 11, lines, encode_arc_distill(lines))
+    out += arc_header(b"Spark", 2, b"", b"", (0xFFFDDC00, 0, 3))
+    add(b"ReadMe/txt", 0x7F, lines, b"\x8c" + encode_unix_compress_lzw(lines, 12, True), (0xFFFFFF00, 0, 3))
+    out += b"\x1a\x80\x1a\x00"
+    (out_dir / fname).write_bytes(out)
+    return fname
+
+
 def gen_22_stuffit5(out_dir: Path) -> str:
     """StuffIt 5 archive: nested folders, methods 0, 13 (own and ready-made codes) and 15, a resource fork, an encrypted file.
     unar unpacks all but the encrypted one to the same bytes."""
@@ -3447,6 +3657,7 @@ def main() -> int:
     generated.append(gen_20_lharc(out_dir))
     generated.append(gen_21_encrypted_mix(out_dir))
     generated.append(gen_22_stuffit5(out_dir))
+    generated.append(gen_23_arc_folders(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:

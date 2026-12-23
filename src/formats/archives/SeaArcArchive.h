@@ -1,7 +1,9 @@
 #pragma once
-// SeaArcArchive.h — SEA ARC / PKPAK (0x1A + method 1..9) archive reader & Unpacked/RLE90/Squeeze/Crunch/Squash extractor (.arc).
+// SeaArcArchive.h — SEA ARC / PKPAK / PAK / Spark archive reader (.arc — 0x1A + method): stored, RLE90, squeezed,
+// crunched, squashed, crushed and distilled files, folders of ARC 6 and Spark.
 
 #include "../common/ArchiveFormatCommon.h"
+#include <climits>
 
 namespace Explorer2::Formats {
 
@@ -65,135 +67,201 @@ inline bool DecodeArcSqueeze4(
     return DetailUnixAndLegacyArc::DecodeRle90(huffOut.data(), huffOut.size(), outBytes, maxOut, origSize);
 }
 
-// Methods 5, 6, 7: SEA ARC 12-bit Fixed-Width Open-Hash LZW (arclzw.c) + optional RLE90
-inline bool DecodeArcCrunch12(
-    const uint8_t* src,
-    size_t srcLen,
-    uint8_t method,
-    uint32_t origSize,
-    std::vector<uint8_t>& outBytes,
-    size_t maxOut = 128u * 1024u * 1024u)
-{
-    outBytes.clear();
-    if (origSize == 0u) return true;
-    if (!src || srcLen < 2u || origSize > maxOut) return false;
-
-    struct HashEntry {
-        uint16_t pred = 0xFFFFu;
-        uint16_t next = 0u;
-        uint8_t  foll = 0u;
-        bool     used = false;
-    };
-
-    std::vector<HashEntry> tab(4096u);
-    uint32_t entryCount = 0;
-    size_t freeScan = 0;
-
-    auto hashFunc = [method](uint16_t pred, uint8_t foll) noexcept -> uint16_t {
-        if (method == 7u) {
-            // SEA ARC 4.6 new hash
-            const uint32_t sum = (static_cast<uint32_t>(pred) + foll + 1u) & 0xFFFFu;
-            return static_cast<uint16_t>(((sum * 15073u) >> 4u) & 0x0FFFu);
+// Methods 5, 6, 7: LZW with codes of 12 bits, highest bit first. A code is the place of its string in a hash
+// table, so the hash and the way out of a collision are part of the format. No clear code: a full table stays.
+inline bool DecodeArcCrunch12(const uint8_t* src, size_t srcLen, bool fastHash, size_t maxOut, std::vector<uint8_t>& out) {
+    constexpr uint16_t kNone = 0xFFFFu;
+    struct Slot { uint16_t parent = 0xFFFFu, next = 0; uint8_t last = 0; bool used = false; };
+    out.clear();
+    std::vector<Slot> table(4096u);
+    size_t filled = 0;
+    auto add = [&](uint16_t parent, uint8_t last) {
+        if (filled >= 4096u) return;
+        const uint32_t sum = (static_cast<uint32_t>(parent) + last) & 0xFFFFu;
+        const uint32_t mid = sum | 0x0800u;
+        size_t at = fastHash ? (sum * 15073u) & 0xFFFu : ((mid * mid) >> 6) & 0xFFFu;
+        if (table[at].used) {
+            for (int guard = 0; table[at].next != 0u && guard < 4096; ++guard) at = table[at].next;
+            size_t free = (at + 101u) & 0xFFFu;
+            while (table[free].used) free = (free + 1u) & 0xFFFu;
+            table[at].next = static_cast<uint16_t>(free); // 0 reads as "no next one", in ARC as well
+            at = free;
         }
-        // SEA ARC 4.0 old hash: (((pred + foll) | 0x0800) ^ ... ) or classic ((pred + foll) | 0x0800) & 0xFFF
-        const uint32_t local = (static_cast<uint32_t>(pred) + foll) | 0x0800u;
-        return static_cast<uint16_t>(((local * local) >> 6u) & 0x0FFFu);
+        table[at] = Slot{ parent, 0, last, true };
+        ++filled;
     };
+    for (int c = 0; c < 256; ++c) add(kNone, static_cast<uint8_t>(c));
 
-    auto updateTable = [&](uint16_t pred, uint8_t foll) {
-        if (entryCount >= 4096u) return;
-        const uint16_t h = hashFunc(pred, foll);
-        if (!tab[h].used) {
-            tab[h].used = true;
-            tab[h].pred = pred;
-            tab[h].foll = foll;
-            tab[h].next = 0u;
-            ++entryCount;
-            return;
+    std::vector<uint8_t> text;
+    uint16_t before = kNone;
+    uint8_t first = 0;
+    for (size_t bit = 0; bit + 12u <= srcLen * 8u && out.size() < maxOut; bit += 12u) {
+        const uint8_t* p = src + bit / 8u;
+        const uint16_t code = static_cast<uint16_t>((bit & 7u) ? ((p[0] & 0x0Fu) << 8) | p[1] : (p[0] << 4) | (p[1] >> 4));
+        text.clear();
+        uint16_t at = code;
+        if (!table[at].used) { // the string that this very code is about to add
+            if (before == kNone) return false;
+            text.push_back(first);
+            at = before;
         }
-        uint16_t cur = h;
-        int guard = 0;
-        while (tab[cur].next != 0u && guard++ < 4096) {
-            cur = tab[cur].next;
+        for (; at != kNone; at = table[at].parent) {
+            if (!table[at].used || text.size() > 4096u) return false;
+            text.push_back(table[at].last);
         }
-        while (freeScan < 4096u && tab[freeScan].used) ++freeScan;
-        if (freeScan >= 4096u) return;
-        tab[cur].next = static_cast<uint16_t>(freeScan);
-        tab[freeScan].used = true;
-        tab[freeScan].pred = pred;
-        tab[freeScan].foll = foll;
-        tab[freeScan].next = 0u;
-        ++freeScan;
-        ++entryCount;
-    };
-
-    for (uint32_t c = 0; c < 256u; ++c) {
-        updateTable(0xFFFFu, static_cast<uint8_t>(c));
+        first = text.back();
+        out.insert(out.end(), text.rbegin(), text.rend());
+        if (before != kNone) add(before, first);
+        before = code;
     }
+    if (out.size() > maxOut) out.resize(maxOut);
+    return true;
+}
 
-    size_t bytePos = 0;
-    bool oddNibble = false;
-    uint8_t savedByte = 0;
-    auto getCode12 = [&]() -> int32_t {
-        if (!oddNibble) {
-            if (srcLen - bytePos < 2u) return -1;
-            const uint8_t b0 = src[bytePos++];
-            savedByte = src[bytePos++];
-            oddNibble = true;
-            return static_cast<int32_t>((static_cast<uint32_t>(b0) << 4u) | (savedByte >> 4u));
+// Bits from the lowest one up
+struct ArcLsbBits {
+    const uint8_t* data;
+    size_t size;
+    size_t bit = 0;
+    bool overread = false;
+
+    uint32_t Read(int count) {
+        uint32_t v = 0;
+        for (int k = 0; k < count; ++k, ++bit) {
+            if (bit / 8u >= size) { overread = true; return 0; }
+            v |= static_cast<uint32_t>((data[bit / 8u] >> (bit & 7u)) & 1u) << k;
+        }
+        return v;
+    }
+};
+
+// Method 10, "crushed" by PAK: LZW with 8192 strings. When the table is full, the string that was used least gives
+// way. While strings are rare among the last 500 codes, a bit tells literals from strings; code 256 ends the data.
+inline bool DecodeArcCrush(const uint8_t* src, size_t srcLen, size_t maxOut, std::vector<uint8_t>& out) {
+    constexpr int kTable = 8192, kFirst = 257, kRecent = 500;
+    out.clear();
+    std::vector<int16_t> parent(kTable, -1);
+    std::vector<uint8_t> last(kTable, 0);
+    std::vector<int> usage(kTable, 0);
+    for (int c = 0; c < 256; ++c) last[c] = static_cast<uint8_t>(c);
+    bool recent[kRecent] = {};
+    int strings = 0, ring = 0, count = kFirst, before = -1, scan = kFirst;
+    int width = 1, widerAt = 2;
+    bool flagged = true;
+    std::vector<uint8_t> text;
+    auto spell = [&](int code) { // backwards; the walk also ends on a loop of damaged data
+        text.clear();
+        for (; code >= 0 && text.size() <= static_cast<size_t>(kTable); code = parent[code]) text.push_back(last[code]);
+        return code < 0;
+    };
+    ArcLsbBits in{ src, srcLen };
+    while (out.size() < maxOut) {
+        int code;
+        if (flagged) {
+            code = in.Read(1) ? static_cast<int>(in.Read(width)) + 256 : static_cast<int>(in.Read(8));
         } else {
-            if (bytePos >= srcLen) return -1;
-            const uint8_t b2 = src[bytePos++];
-            oddNibble = false;
-            return static_cast<int32_t>((static_cast<uint32_t>(savedByte & 0x0Fu) << 8u) | b2);
+            code = static_cast<int>(in.Read(width));
+            if (code < 256) code ^= 0xFF;
         }
-    };
+        if (in.overread || code == 256) return code == 256;
+        if (code > count || code >= kTable || (code == count && before < 0)) return false;
 
-    std::vector<uint8_t> lzwOut;
-    lzwOut.reserve(std::min<size_t>(origSize + 256u, maxOut));
-    std::vector<uint8_t> stack(4112u, 0u);
-
-    const int32_t firstCode = getCode12();
-    if (firstCode < 0 || !tab[static_cast<size_t>(firstCode)].used) return false;
-    uint16_t oldCode = static_cast<uint16_t>(firstCode);
-    uint8_t finChar  = tab[oldCode].foll;
-    lzwOut.push_back(finChar);
-
-    while (lzwOut.size() < maxOut) {
-        if (method == 5u && lzwOut.size() >= origSize) break;
-        const int32_t raw = getCode12();
-        if (raw < 0) break;
-        const uint16_t inCode = static_cast<uint16_t>(raw);
-
-        size_t sp = 0;
-        uint16_t code = inCode;
-        if (!tab[code].used) {
-            stack[sp++] = finChar;
-            code = oldCode;
+        usage[code] = 4;
+        if (code != count) {
+            if (!spell(code)) return false;
+            for (int at = parent[code]; at >= 0; at = parent[at]) usage[at] = 4;
         }
-        while (tab[code].pred != 0xFFFFu) {
-            if (!tab[code].used || sp >= 4096u) return false;
-            stack[sp++] = tab[code].foll;
-            code = tab[code].pred;
-        }
-        if (!tab[code].used) return false;
-        finChar = tab[code].foll;
-        stack[sp++] = finChar;
-
-        for (size_t k = sp; k > 0u && lzwOut.size() < maxOut; --k) {
-            lzwOut.push_back(stack[k - 1u]);
-            if (method == 5u && lzwOut.size() >= origSize) break;
+        strings -= recent[ring];
+        recent[ring] = code >= 256;
+        strings += recent[ring];
+        ring = (ring + 1) % kRecent;
+        const bool fewStrings = strings < 375;
+        if (fewStrings != flagged) {
+            flagged = fewStrings;
+            widerAt = (1 << width) - (flagged ? 0 : 256);
         }
 
-        updateTable(oldCode, finChar);
-        oldCode = inCode;
+        int slot = -1;
+        if (count < kTable) {
+            if (before >= 0) slot = count++;
+        } else {
+            int least = INT_MAX, at = scan;
+            do {
+                if (++at == kTable) at = kFirst;
+                if (usage[at] < least) { least = usage[at]; slot = at; }
+                if (--usage[at] == 0) break;
+            } while (at != scan);
+            scan = at;
+        }
+        if (slot >= 0) {
+            parent[slot] = static_cast<int16_t>(before);
+            if (!spell(code == slot ? before : code) || text.empty()) return false;
+            last[slot] = text.back();
+            usage[slot] = 2;
+        }
+        before = code;
+        if (!spell(code)) return false;
+        out.insert(out.end(), text.rbegin(), text.rend());
+        if (count - kFirst >= widerAt) {
+            ++width;
+            widerAt = (1 << width) - (flagged ? 0 : 256);
+        }
+    }
+    if (out.size() > maxOut) out.resize(maxOut);
+    return true;
+}
+
+// Method 11, "distilled" by PAK: LZ77 in 8 KB with one Huffman tree for literals and lengths, which comes first,
+// and a fixed code for the upper six bits of the distance. How many lower bits follow depends on the place.
+inline bool DecodeArcDistill(const uint8_t* src, size_t srcLen, size_t outLen, std::vector<uint8_t>& out) {
+    out.clear();
+    if (srcLen < 3u) return false;
+    const size_t nodes = ByteIO::RdU16LE(src);
+    const int nodeBits = src[2];
+    if (nodes < 2u || nodes > 628u || nodeBits < 1 || nodeBits > 16) return false;
+    ArcLsbBits in{ src + 3, srcLen - 3u };
+    std::vector<uint32_t> tree(nodes);
+    for (uint32_t& v : tree) v = in.Read(nodeBits);
+    if (in.overread) return false;
+
+    static constexpr uint8_t kUpper[64] = { // lowest bit first
+        0x00, 0x02, 0x04, 0x0C, 0x01, 0x06, 0x0A, 0x0E, 0x11, 0x16, 0x1A, 0x1E, 0x05, 0x09, 0x0D, 0x15,
+        0x19, 0x1D, 0x25, 0x29, 0x2D, 0x35, 0x39, 0x3D, 0x03, 0x07, 0x0B, 0x13, 0x17, 0x1B, 0x23, 0x27,
+        0x2B, 0x33, 0x37, 0x3B, 0x43, 0x47, 0x4B, 0x53, 0x57, 0x5B, 0x63, 0x67, 0x6B, 0x73, 0x77, 0x7B,
+        0x0F, 0x1F, 0x2F, 0x3F, 0x4F, 0x5F, 0x6F, 0x7F, 0x8F, 0x9F, 0xAF, 0xBF, 0xCF, 0xDF, 0xEF, 0xFF };
+    auto upperBits = [](size_t i) { return i < 1 ? 3 : i < 4 ? 4 : i < 12 ? 5 : i < 24 ? 6 : i < 48 ? 7 : 8; };
+    uint8_t upperOf[256] = {};
+    for (size_t i = 0; i < 64; ++i) {
+        for (size_t v = kUpper[i]; v < 256u; v += size_t{ 1 } << upperBits(i)) upperOf[v] = static_cast<uint8_t>(i);
     }
 
-    if (method == 5u) {
-        outBytes = std::move(lzwOut);
-        return outBytes.size() == origSize;
+    while (out.size() < outLen) {
+        size_t at = nodes - 2u;
+        for (int depth = 0; at < nodes; ++depth) {
+            if (at + 1u >= nodes || depth > 628) return false;
+            at = tree[at + in.Read(1)];
+        }
+        const size_t symbol = at - nodes;
+        if (in.overread) return false;
+        if (symbol < 256u) { out.push_back(static_cast<uint8_t>(symbol)); continue; }
+        if (symbol == 256u) break;
+        const size_t length = symbol - 254u;
+        if (length > 60u) return false;
+
+        uint32_t peek = 0;
+        for (int k = 0; k < 8; ++k) {
+            const size_t bit = in.bit + static_cast<size_t>(k);
+            if (bit / 8u < in.size) peek |= static_cast<uint32_t>((in.data[bit / 8u] >> (bit & 7u)) & 1u) << k;
+        }
+        const size_t upper = upperOf[peek];
+        in.Read(upperBits(upper));
+        int lower = 0;
+        while (lower < 7 && out.size() + 60u >= (size_t{ 64 } << lower)) ++lower;
+        const size_t dist = (upper << lower) + in.Read(lower) + 1u;
+        if (in.overread) return false;
+        for (size_t k = 0; k < length && out.size() < outLen; ++k) out.push_back(dist <= out.size() ? out[out.size() - dist] : uint8_t{ 0 });
     }
-    return DetailUnixAndLegacyArc::DecodeRle90(lzwOut.data(), lzwOut.size(), outBytes, maxOut, origSize);
+    return out.size() == outLen;
 }
 
 struct SeaArcEntryRecord {
@@ -204,84 +272,73 @@ struct SeaArcEntryRecord {
     uint16_t crc16 = 0;
     uint16_t dosDate = 0;
     uint16_t dosTime = 0;
-    uint8_t  method = 0; // 1..9 (or 10 PKPAK Squash)
+    uint8_t  method = 0; // 1..11, 0x7F as Unix compress does it
+    bool     isFolder = false;
 };
 
 inline bool ValidateSeaArcNameField(const uint8_t* field13, std::string& outName) {
-    outName.clear();
-    size_t nulIdx = SIZE_MAX;
-    for (size_t i = 0; i < 13u; ++i) {
-        if (field13[i] == 0u) {
-            nulIdx = i;
-            break;
-        }
-    }
-    if (nulIdx == 0u || nulIdx == SIZE_MAX) return false;
-    if (field13[0] <= 0x20u || field13[0] >= 0x7Fu) return false;
-    for (size_t i = 0; i < nulIdx; ++i) {
-        const uint8_t c = field13[i];
-        if (c < 0x20u || c >= 0x7Fu) return false;
-    }
-    outName.assign(reinterpret_cast<const char*>(field13), nulIdx);
-    return true;
+    const size_t len = strnlen(reinterpret_cast<const char*>(field13), 13u);
+    outName.assign(reinterpret_cast<const char*>(field13), len);
+    if (len == 0u || len == 13u || field13[0] == ' ') return false;
+    return std::none_of(outName.begin(), outName.end(), [](char c) { return static_cast<uint8_t>(c) < 0x20u || c == 0x7F; });
 }
 
+// Header: 1A, method, name[13], packed size, DOS date and time, CRC-16, original size (not in method 1). Spark for
+// RISC OS adds 80h to the method and three numbers of its own. 1E opens a folder whose files follow, 1F closes it.
 inline bool EnumerateSeaArcEntries(const uint8_t* data, size_t size, std::vector<SeaArcEntryRecord>& outEntries) {
     outEntries.clear();
     if (!data || size < 27u || data[0] != 0x1Au) return false;
 
     size_t pos = 0;
-    bool sawEndMarker = false;
-
-    while (pos < size && outEntries.size() < 32768u) {
-        if (size - pos < 2u) {
-            // Allow minor 1-byte EOF pad only if we already parsed valid entries
-            break;
-        }
+    std::vector<std::wstring> folders;
+    while (size - pos >= 2u && outEntries.size() < 32768u) {
         if (data[pos] != 0x1Au) return false;
-
-        const uint8_t method = data[pos + 1u];
-        if (method == 0u) { // 0x1A 0x00 EOF marker
-            sawEndMarker = true;
-            break;
+        const uint8_t raw = data[pos + 1u];
+        if (raw == 0x1Fu || (raw & 0x7Fu) == 0u) { // the end of a folder, or of the archive
+            if (raw == 0u || folders.empty()) break;
+            folders.pop_back();
+            pos += 2u;
+            continue;
         }
-        // Standard SEA ARC / PKPAK methods 1..10 (exclude FreeArc 'ArC\x01' where data[0]=='A' anyway)
-        if (method > 10u) return false;
-
-        const size_t hdrLen = (method == 1u) ? 25u : 29u;
+        const bool spark = (raw & 0x80u) != 0u;
+        const uint8_t method = raw & 0x7Fu;
+        const size_t hdrLen = (method == 1u ? 25u : 29u) + (spark ? 12u : 0u);
         if (size - pos < hdrLen) return false;
+        const uint8_t* h = data + pos;
 
         std::string rawName;
-        if (!ValidateSeaArcNameField(data + pos + 2u, rawName)) return false;
-
-        const uint32_t compSz  = ByteIO::RdU32LE(data + pos + 15u);
-        const uint16_t dosDate = ByteIO::RdU16LE(data + pos + 19u);
-        const uint16_t dosTime = ByteIO::RdU16LE(data + pos + 21u);
-        const uint16_t crc16   = ByteIO::RdU16LE(data + pos + 23u);
-        const uint32_t origSz  = (method == 1u) ? compSz : ByteIO::RdU32LE(data + pos + 25u);
-
-        const size_t payloadOff = pos + hdrLen;
-        if (compSz > size - payloadOff) return false;
-        if ((method == 1u || method == 2u) && compSz != origSz) return false;
-
-        const std::wstring normPath = ArchivePath::Normalize(PathUtils::Utf8ToWide(rawName));
-        if (normPath.empty()) return false;
+        if (!ValidateSeaArcNameField(h + 2u, rawName)) return false;
+        if (spark) std::replace(rawName.begin(), rawName.end(), '/', '.'); // RISC OS: the other way round
+        while (rawName.size() > 1u && (rawName.back() == ' ' || rawName.back() == '.')) rawName.pop_back();
+        std::wstring path = ArchivePath::Normalize(PathUtils::OemNameToWide(rawName));
+        if (path.empty()) return false;
+        if (!folders.empty()) path = folders.back() + L"/" + path;
 
         SeaArcEntryRecord rec;
-        rec.pathInArchive = normPath;
-        rec.origSize      = origSz;
-        rec.compSize      = compSz;
-        rec.dataOffset    = payloadOff;
-        rec.crc16         = crc16;
-        rec.dosDate       = dosDate;
-        rec.dosTime       = dosTime;
+        rec.pathInArchive = path;
+        rec.compSize      = ByteIO::RdU32LE(h + 15u);
+        rec.dosDate       = ByteIO::RdU16LE(h + 19u);
+        rec.dosTime       = ByteIO::RdU16LE(h + 21u);
+        rec.crc16         = ByteIO::RdU16LE(h + 23u);
+        rec.origSize      = (method == 1u) ? rec.compSize : ByteIO::RdU32LE(h + 25u);
+        rec.dataOffset    = pos + hdrLen;
         rec.method        = method;
+        pos += hdrLen;
+        const bool sparkFolder = spark && method == 2u && (ByteIO::RdU32LE(h + 29u) & 0xFFFFFF00u) == 0xFFFDDC00u;
+        if (method == 0x1Eu || sparkFolder) { // its size counts the entries that follow
+            if (folders.size() >= 64u) return false;
+            folders.push_back(path);
+            rec.isFolder = true;
+            rec.compSize = rec.origSize = 0;
+            outEntries.push_back(std::move(rec));
+            continue;
+        }
+        if (rec.compSize > size - pos) return false;
+        if (method == 2u && rec.compSize != rec.origSize) return false;
+        pos += rec.compSize;
+        if (method >= 20u && method < 30u) continue; // comments and the like of ARC 6
         outEntries.push_back(std::move(rec));
-
-        pos = payloadOff + compSz;
     }
-
-    (void)sawEndMarker;
     return !outEntries.empty();
 }
 
@@ -302,8 +359,8 @@ inline bool InspectSeaArcArchive(const uint8_t* data, size_t size, ArchiveSummar
         item.crc32             = r.crc16;
         item.dosDate           = r.dosDate;
         item.dosTime           = r.dosTime;
-        item.isDirectory       = false;
-        item.rawDataOffset     = (r.method == 1u || r.method == 2u) ? r.dataOffset : 0ULL;
+        item.isDirectory       = r.isFolder;
+        item.rawDataOffset     = (!r.isFolder && r.method <= 2u) ? r.dataOffset : 0ULL;
         item.compressionMethod = (r.method <= 2u) ? 0u : r.method;
         outInfo.entries.push_back(std::move(item));
     }
@@ -322,7 +379,7 @@ inline bool ExtractSeaArcEntry(
 
     const std::wstring want = ArchivePath::Normalize(normTarget);
     for (const auto& r : entries) {
-        if (_wcsicmp(r.pathInArchive.c_str(), want.c_str()) != 0) continue;
+        if (r.isFolder || _wcsicmp(r.pathInArchive.c_str(), want.c_str()) != 0) continue;
         if (r.origSize > 128u * 1024u * 1024u) return false;
         if (r.origSize == 0u) {
             outBytes.clear();
@@ -332,6 +389,8 @@ inline bool ExtractSeaArcEntry(
 
         const uint8_t* src = data + r.dataOffset;
         const size_t cLen  = r.compSize;
+        constexpr size_t kMaxPacked = 128u * 1024u * 1024u;
+        if (cLen == 0u) return false;
         bool ok = false;
 
         if (r.method == 1u || r.method == 2u) { // Unpacked
@@ -342,27 +401,25 @@ inline bool ExtractSeaArcEntry(
             ok = DetailUnixAndLegacyArc::DecodeRle90(src, cLen, outBytes, 128u * 1024u * 1024u, r.origSize);
         } else if (r.method == 4u) { // Huffman Squeeze + RLE90
             ok = DetailSeaArc::DecodeArcSqueeze4(src, cLen, r.origSize, outBytes);
-        } else if (r.method == 5u || r.method == 6u || r.method == 7u) { // 12-bit Crunch
-            ok = DetailSeaArc::DecodeArcCrunch12(src, cLen, r.method, r.origSize, outBytes);
-            // Fallback for third-party sequential 12-bit LZW Crunch tools if CRC/decode didn't match
-            if (!ok || DetailUnixAndLegacyArc::Crc16Arc(outBytes.data(), outBytes.size()) != r.crc16) {
-                std::vector<uint8_t> lzwTmp;
-                if (r.method == 5u) {
-                    ok = DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src, cLen, 12, false, outBytes, 128u * 1024u * 1024u, r.origSize);
-                } else if (DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src, cLen, 12, false, lzwTmp, 128u * 1024u * 1024u)) {
-                    ok = DetailUnixAndLegacyArc::DecodeRle90(lzwTmp.data(), lzwTmp.size(), outBytes, 128u * 1024u * 1024u, r.origSize);
-                }
+        } else if (r.method == 5u) { // LZW alone
+            ok = DetailSeaArc::DecodeArcCrunch12(src, cLen, false, r.origSize, outBytes);
+        } else if (r.method == 6u || r.method == 7u || r.method == 8u || r.method == 10u) { // LZW over RLE90
+            std::vector<uint8_t> packed;
+            if (r.method == 8u) { // codes of 9 to 12 bits; the first byte says 12
+                const int maxBits = src[0];
+                ok = maxBits >= 9 && maxBits <= 16 && DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src + 1u, cLen - 1u, maxBits, true, packed, kMaxPacked);
+            } else {
+                ok = r.method == 10u ? DetailSeaArc::DecodeArcCrush(src, cLen, kMaxPacked, packed)
+                                     : DetailSeaArc::DecodeArcCrunch12(src, cLen, r.method == 7u, kMaxPacked, packed);
             }
-        } else if (r.method == 8u) { // Dynamic 9..12-bit LZW + RLE90 (byte 0 = maxBits)
-            if (cLen < 2u) return false;
-            const int maxBits = static_cast<int>(src[0] & 0x1Fu);
-            if (maxBits < 9 || maxBits > 16) return false;
-            std::vector<uint8_t> lzwOut;
-            if (DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src + 1u, cLen - 1u, maxBits, true, lzwOut, 128u * 1024u * 1024u)) {
-                ok = DetailUnixAndLegacyArc::DecodeRle90(lzwOut.data(), lzwOut.size(), outBytes, 128u * 1024u * 1024u, r.origSize);
-            }
-        } else if (r.method == 9u || r.method == 10u) { // 13-bit Squash (UNIX compress LZW without RLE90)
-            ok = DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src, cLen, 13, true, outBytes, 128u * 1024u * 1024u, r.origSize);
+            ok = ok && DetailUnixAndLegacyArc::DecodeRle90(packed.data(), packed.size(), outBytes, kMaxPacked, r.origSize);
+        } else if (r.method == 9u) { // Squashed: codes of 9 to 13 bits, no RLE90
+            ok = DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src, cLen, 13, true, outBytes, kMaxPacked, r.origSize);
+        } else if (r.method == 11u) {
+            ok = DetailSeaArc::DecodeArcDistill(src, cLen, r.origSize, outBytes);
+        } else if (r.method == 0x7Fu) { // Spark: Unix compress, the first byte gives the bits
+            const int maxBits = src[0] & 0x1Fu;
+            ok = maxBits >= 9 && maxBits <= 16 && DetailUnixAndLegacyArc::DecodeUnixCompressLzw(src + 1u, cLen - 1u, maxBits, true, outBytes, kMaxPacked, r.origSize);
         } else {
             return false;
         }

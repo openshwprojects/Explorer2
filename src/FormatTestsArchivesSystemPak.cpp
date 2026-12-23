@@ -2508,6 +2508,30 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                           writeArcBytes(L"trunc.arc", badArc));
     }
 
+    // ARC again: the crunched methods 5 to 7, PAK's crushed and distilled files, folders of ARC 6 and of Spark
+    {
+        const std::wstring arcPath = JoinFsPath(sampleArcDir, L"arc_pak_spark_methods.arc");
+        std::string lines, runs;
+        for (int k = 0; k < 300; ++k) {
+            char line[64];
+            std::snprintf(line, sizeof(line), "%4d  ARC kept this line for number %d\r\n", k, k * k % 991);
+            lines += line;
+        }
+        for (int k = 0; k < 200; ++k) runs += std::string(static_cast<size_t>(k % 40), static_cast<char>(k));
+        ArchiveSummaryInfo info;
+        const bool listed = ArchiveReaders::InspectArchiveFile(arcPath, info) && info.totalFiles == 6 && info.totalFolders == 2;
+        const std::pair<const wchar_t*, const std::string*> want[] = {
+            { L"CRUNCH5.TXT", &lines }, { L"OLDER/CRUNCH6.BIN", &runs }, { L"OLDER/CRUNCH7.BIN", &runs },
+            { L"CRUSHED.\u00C4RC", &lines }, { L"DISTILL.TXT", &lines }, { L"Spark/ReadMe.txt", &lines } };
+        std::wstring failed;
+        for (const auto& [name, plain] : want) {
+            std::vector<uint8_t> got;
+            if (!ArchiveReaders::ExtractSingleEntryToMemory(arcPath, name, got) || !BytesEqualStr(got, *plain)) failed += std::wstring(L" ") + name;
+        }
+        tc.Record(listed && failed.empty(), L"Stage15.Archives.SeaArc.CrunchCrushDistillAndFolders",
+                  L"entries=" + std::to_wstring(info.entries.size()) + L" failed:" + failed);
+    }
+
     // 3.6b ARJ (.arj — ArjArchive.h): an archive made by the ARJ32 program itself, and one over two volumes
     {
         const std::wstring arjPath = JoinFsPath(sampleArcDir, L"arj32_made_by_arj.arj");
