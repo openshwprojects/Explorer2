@@ -4,10 +4,13 @@
 #include "Crc32.h"
 #include "Types.h"
 #include "ImageFormatLoader.h"
+#include "ShellMenuEmulator.h"
 #include "PathUtils.h"
 #include "ZipDeflate.h"
 #include "BrotliDecode.h"
 
+#include <wrl/client.h>
+#include <wincodec.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1157,6 +1160,82 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                        wpPalInfo.bgraPixels[0 * 4 + 2] == 245 && wpPalInfo.bgraPixels[1 * 4 + 0] == 205;
         tc.Record(wpL1Ok && wpPalOk && HashBgraBytes(wpL1Info.bgraPixels) != HashBgraBytes(wpPalInfo.bgraPixels),
                   L"Stage15.Images.TiffWebp_SampleWebpVp8lTransformsAndPalette");
+
+        // Packed by libtiff; the checksums are of the pixels libtiff unpacks them to
+        struct FaxWant { const wchar_t* file; uint32_t width, height, fileWidth, fileHeight, crc; const wchar_t* format; };
+        static constexpr FaxWant kFax[] = {
+            // four strips, the first dot of a byte in its lowest bit
+            { L"fax_group4_made_by_libtiff.tif", 633, 215, 633, 215, 0x00BDA17Bu, L"TIFF Raster (.tif), fax Group 4" },
+            // rows of both kinds; half as many rows as dots an inch, so each of the 140 is shown twice
+            { L"fax_group3_made_by_libtiff.tif", 864, 280, 864, 280, 0x0979E309u, L"TIFF Raster (.tif), fax Group 3" },
+            { L"fax_runs_made_by_libtiff.tif", 300, 90, 300, 90, 0x302B35E6u, L"TIFF Raster (.tif), fax runs" },
+            // too wide to be shown dot by dot: each 2 x 2 dots make one
+            { L"drawing_17001_wide_made_by_libtiff.tif", 8501, 151, 17001, 301, 0x7332917Du, L"TIFF Raster (.tif), fax Group 4" },
+        };
+        for (const FaxWant& want : kFax) {
+            ExtendedImageInfo info;
+            const bool ok = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\" + want.file, 0, info) && info.valid;
+            const uint32_t crc = ok ? Checksum::Crc32(info.bgraPixels.data(), info.bgraPixels.size()) : 0u;
+            tc.Record(ok && info.width == want.width && info.height == want.height && info.origWidth == want.fileWidth &&
+                          info.origHeight == want.fileHeight && crc == want.crc && info.formatName == want.format,
+                      (std::wstring(L"Stage15.Images.TiffFax_SameAsLibtiff.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
+        }
+
+        // Damage costs a Group 4 fax the rest of the strip, a Group 3 fax only a few rows
+        auto rowsLeft = [&](const wchar_t* file, size_t hitAt, size_t hitSize, uint32_t from, uint32_t to) {
+            std::vector<uint8_t> bytes;
+            PathUtils::ReadFileBytes(imagesDir + L"\\" + file, 1024 * 1024, bytes);
+            if (bytes.size() < hitAt + hitSize) return 0u;
+            ExtendedImageInfo whole, hit;
+            const bool wholeOk = ImageFormatLoader::DecodeImageMemory(bytes.data(), bytes.size(), L".tif", 0, whole);
+            std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(hitAt), hitSize, uint8_t{ 0x55 });
+            if (!wholeOk || !ImageFormatLoader::DecodeImageMemory(bytes.data(), bytes.size(), L".tif", 0, hit) ||
+                hit.bgraPixels.size() != whole.bgraPixels.size() || to > whole.height) return 0u;
+            uint32_t same = 0;
+            const size_t rowBytes = static_cast<size_t>(whole.width) * 4u;
+            for (uint32_t y = from; y < to; ++y) {
+                same += std::memcmp(&whole.bgraPixels[y * rowBytes], &hit.bgraPixels[y * rowBytes], rowBytes) == 0 ? 1u : 0u;
+            }
+            return same;
+        };
+        const uint32_t g4Left = rowsLeft(L"fax_group4_made_by_libtiff.tif", 397 + 500, 8, 128, 215);
+        const uint32_t g3Left = rowsLeft(L"fax_group3_made_by_libtiff.tif", 8 + 800, 2, 0, 280);
+        tc.Record(g4Left == 87u && g3Left >= 270u && g3Left < 280u, L"Stage15.Images.TiffFax_DamageStaysSmall",
+                  std::to_wstring(g4Left) + L" and " + std::to_wstring(g3Left) + L" rows left");
+
+        // A crop is given in the dots of the file, also when the picture is shown smaller than it is
+        {
+            const std::wstring sample = imagesDir + L"\\drawing_17001_wide_made_by_libtiff.tif";
+            const std::wstring copy = ScratchTestDir() + L"\\wide_drawing.tif";
+            CopyFileW(sample.c_str(), copy.c_str(), FALSE);
+            ImageTransformParams crop;
+            crop.kind = ImageTransformKind::Crop;
+            crop.cropX = 8002; crop.cropY = 60; crop.cropW = 4001; crop.cropH = 182;
+            crop.suffix = L"_crop";
+            ImageTransformResult res;
+            ExtendedImageInfo whole;
+            bool ok = ShellMenuEmulator::TransformImageFile(copy, crop, res) && res.ok && res.newW == 2000 && res.newH == 91 &&
+                      ImageFormatLoader::DecodeImageFile(sample, 0, whole) && whole.valid;
+            Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+            Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+            Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+            Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+            std::vector<uint8_t> cut(2000u * 91u * 4u);
+            ok = ok && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic &&
+                 SUCCEEDED(wic->CreateDecoderFromFilename(res.outPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) &&
+                 SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&converter)) &&
+                 SUCCEEDED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+                 SUCCEEDED(converter->CopyPixels(nullptr, 2000u * 4u, static_cast<UINT>(cut.size()), cut.data()));
+            for (size_t y = 0; ok && y < 91; ++y) {
+                ok = std::memcmp(&cut[y * 2000 * 4], &whole.bgraPixels[((y + 30) * whole.width + 4001) * 4], 2000 * 4) == 0;
+            }
+            decoder.Reset();
+            frame.Reset();
+            converter.Reset();
+            DeleteFileW(res.outPath.c_str());
+            DeleteFileW(copy.c_str());
+            tc.Record(ok, L"Stage15.Images.TiffFax_CropOfAReducedDrawing", std::to_wstring(res.newW) + L"x" + std::to_wstring(res.newH) + L" " + res.errorMsg);
+        }
 
         // Encoded by libwebp; the checksums are of the pixels libwebp decodes them to (as premultiplied BGRA)
         struct WebpWant { const wchar_t* file; uint32_t width, height, crc; const wchar_t* format; };

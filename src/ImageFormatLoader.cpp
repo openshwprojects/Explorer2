@@ -6,6 +6,7 @@
 #include "ZipDeflate.h"
 #include "JsonDom.h"
 #include "ByteIO.h"
+#include "FaxDecoder.h"
 #if defined(_WIN32) || defined(E2_WIN32_HAL)
 // Windows codecs: WIC (JPEG / PNG inside other formats, HEIF), DirectWrite and GDI (fonts, metafiles), Media
 // Foundation (HEVC, H.264). On Linux with E2_WIN32_HAL, WIC is supplied by linux/win32_hal/src/WicHal.cpp.

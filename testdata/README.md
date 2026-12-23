@@ -83,6 +83,10 @@ as no current program writes RAR 2.0; WinRAR unpacks it to the same files.
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.
 
+`images/*_made_by_libtiff.tif` were packed by libtiff 4.7.1 (through Pillow) from pictures drawn for the test: fax
+Group 4 with the bits of each byte reversed, Group 3 with two-dimensional rows at 204 x 98 dots an inch, plain runs, and
+a drawing wider than 16,384 dots. The checksums in the tests come from libtiff's own decoder.
+
 `docs/djvu_*_made_by_djvulibre.djvu` were put together with the tools of DjVuLibre 3.5.27 from
 pictures and texts made for the test; the checksums are of the pages as its `ddjvu` shows them.
 

@@ -144,11 +144,15 @@ struct TiffIfdInfo {
     uint32_t subfileType = 0;
     uint16_t compression = 1;
     uint16_t photometric = 2;
+    bool hasPhotometric = false;
     uint16_t orientation = 1;
     uint16_t samplesPerPixel = 1;
     uint32_t rowsPerStrip = 0xFFFFFFFFu;
     uint16_t planarConfig = 1;
     uint16_t predictor = 1;
+    uint16_t fillOrder = 1;     // 2: the first pixel lies in the lowest bit of a byte
+    uint32_t t4Options = 0;     // bit 0: rows of a Group 3 fax may be described by the row above
+    uint32_t dotsAcross = 0, dotsDown = 0;  // per inch or centimetre
     std::vector<uint16_t> bitsPerSample;
     std::vector<uint16_t> sampleFormat;
     std::vector<uint16_t> extraSamples;
@@ -159,7 +163,15 @@ struct TiffIfdInfo {
     uint32_t tileLength = 0;
     std::vector<uint64_t> tileOffsets;
     std::vector<uint64_t> tileByteCounts;
+
+    bool IsFax() const { return compression == 2u || compression == 3u || compression == 4u || compression == 32771u; }
+    bool IsBilevel() const {    // one bit a pixel
+        return samplesPerPixel <= 1u && (bitsPerSample.empty() ? (photometric <= 1u || IsFax()) : bitsPerSample[0] == 1u);
+    }
 };
+
+// Pictures larger than this are only read when they have one bit a pixel (scanned drawings), and shown smaller
+inline constexpr uint32_t kTiffMaxSide = 16384u;
 
 inline bool ParseTiffIfd(
     const uint8_t* data, size_t size, bool be, bool isBigTiff, uint64_t ifdOff,
@@ -230,13 +242,17 @@ inline bool ParseTiffIfd(
         case 257: out.height          = static_cast<uint32_t>(readU64At(0)); break;
         case 258: readVecU16(out.bitsPerSample); break;
         case 259: out.compression     = static_cast<uint16_t>(readU64At(0)); break;
-        case 262: out.photometric     = static_cast<uint16_t>(readU64At(0)); break;
+        case 262: out.photometric     = static_cast<uint16_t>(readU64At(0)); out.hasPhotometric = true; break;
+        case 266: out.fillOrder       = static_cast<uint16_t>(readU64At(0)); break;
         case 273: readVecU64(out.stripOffsets); break;
         case 274: out.orientation     = static_cast<uint16_t>(readU64At(0)); break;
         case 277: out.samplesPerPixel = static_cast<uint16_t>(readU64At(0)); break;
         case 278: out.rowsPerStrip    = static_cast<uint32_t>(readU64At(0)); break;
         case 279: readVecU64(out.stripByteCounts); break;
+        case 282: out.dotsAcross      = static_cast<uint32_t>(readU64At(0)); break;
+        case 283: out.dotsDown        = static_cast<uint32_t>(readU64At(0)); break;
         case 284: out.planarConfig    = static_cast<uint16_t>(readU64At(0)); break;
+        case 292: out.t4Options       = static_cast<uint32_t>(readU64At(0)); break;
         case 317: out.predictor       = static_cast<uint16_t>(readU64At(0)); break;
         case 320: readVecU16(out.colorMap); break;
         case 322: out.tileWidth       = static_cast<uint32_t>(readU64At(0)); break;
@@ -249,9 +265,10 @@ inline bool ParseTiffIfd(
         }
     }
 
+    if (out.IsFax() && !out.hasPhotometric) out.photometric = 0;    // black runs are black
     const uint8_t* nextPtr = data + entryBase + static_cast<size_t>(numEntries) * entryStride;
     outNextIfd = isBigTiff ? Rd64(nextPtr, be) : Rd32(nextPtr, be);
-    return out.width > 0 && out.height > 0 && out.width <= 16384 && out.height <= 16384;
+    return out.width > 0 && out.height > 0 && out.width <= (1u << 20) && out.height <= (1u << 20);
 }
 
 inline void ApplyTiffPredictor(
@@ -316,9 +333,35 @@ inline void ApplyTiffPredictor(
     }
 }
 
+// Unpacks a strip or tile of `rows` rows. A fax may be damaged or end early (faxRows counts what could be read of it):
+// what is missing stays white.
 inline bool DecompressTiffChunk(
-    const uint8_t* src, size_t srcLen, uint16_t compression, size_t expectedBytes, std::vector<uint8_t>& out)
+    const uint8_t* src, size_t srcLen, const TiffIfdInfo& ifd, uint32_t rowWidth, uint32_t rows, size_t expectedBytes,
+    std::vector<uint8_t>& out, uint32_t& faxRows)
 {
+    const uint16_t compression = ifd.compression;
+    if (ifd.IsFax()) {
+        if (!ifd.IsBilevel()) return false;
+        using ::Explorer2::Fax::Coding;
+        const Coding coding = compression == 2u ? Coding::Rows : compression == 32771u ? Coding::RowsOnWords
+                            : compression == 4u ? Coding::Group4 : (ifd.t4Options & 1u) ? Coding::Group3Mixed : Coding::Group3;
+        const uint32_t got = static_cast<uint32_t>(::Explorer2::Fax::Decode(coding, src, srcLen, ifd.fillOrder == 2u,
+                                                                            static_cast<int>(rowWidth), static_cast<int>(rows), out));
+        if (out.size() != expectedBytes) return false;
+        if (ifd.photometric == 1u) std::fill(out.begin() + static_cast<std::ptrdiff_t>(expectedBytes / rows * got), out.end(), uint8_t{ 0xFF });
+        faxRows += got;
+        return true;
+    }
+    std::vector<uint8_t> turned;
+    if (ifd.fillOrder == 2u) {
+        turned.assign(src, src + srcLen);
+        for (uint8_t& b : turned) {
+            b = static_cast<uint8_t>(b >> 4 | b << 4);
+            b = static_cast<uint8_t>((b & 0xCC) >> 2 | (b & 0x33) << 2);
+            b = static_cast<uint8_t>((b & 0xAA) >> 1 | (b & 0x55) << 1);
+        }
+        src = turned.data();
+    }
     if (compression == 1u) {
         if (srcLen < expectedBytes) return false;
         out.assign(src, src + expectedBytes);
@@ -344,6 +387,65 @@ inline bool DecompressTiffChunk(
         return DecompressPackBits(src, srcLen, expectedBytes, out);
     }
     return false;
+}
+
+// Paints a picture of one bit a pixel, each row `repeat` times, then each `step` by `step` pixels made one that shows
+// their mean. `h` counts the repeated rows.
+inline std::vector<uint8_t> PaintTiffBilevel(const std::vector<uint8_t>& bits, size_t rowBytes, uint32_t w, uint32_t h,
+                                             uint32_t repeat, uint32_t step, const uint8_t (&colours)[2][3])
+{
+    const uint32_t nw = (w + step - 1u) / step, nh = (h + step - 1u) / step;
+    std::vector<uint8_t> bgra(static_cast<size_t>(nw) * nh * 4u, 255u);
+    auto mixed = [&](uint32_t ones, uint32_t all) {     // the pixel for `ones` bits set out of `all`
+        uint8_t p[4] = { 0, 0, 0, 255u };
+        for (int c = 0; c < 3; ++c) p[c] = static_cast<uint8_t>((colours[0][c] * (all - ones) + colours[1][c] * ones + all / 2u) / all);
+        uint32_t v;
+        std::memcpy(&v, p, 4);
+        return v;
+    };
+    if (step == 1u) {
+        const uint32_t pixel[2] = { mixed(0, 1), mixed(1, 1) };
+        uint8_t* to = bgra.data();
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* row = bits.data() + static_cast<size_t>(y / repeat) * rowBytes;
+            for (uint32_t x = 0; x < w; ++x, to += 4) std::memcpy(to, &pixel[(row[x >> 3] >> (7u - (x & 7u))) & 1u], 4);
+        }
+        return bgra;
+    }
+    std::vector<uint32_t> ones(nw);
+    std::vector<uint8_t> row(rowBytes + 8u);
+    std::vector<uint32_t> shade;                        // mixed() for the cells of this height
+    for (uint32_t ny = 0; ny < nh; ++ny) {
+        std::fill(ones.begin(), ones.end(), 0u);
+        const uint32_t y0 = ny * step, y1 = std::min(h, y0 + step), all = (y1 - y0) * step;
+        if (shade.size() != all + 1u) {
+            shade.resize(all + 1u);
+            for (uint32_t i = 0; i <= all; ++i) shade[i] = mixed(i, all);
+        }
+        for (uint32_t y = y0; y < y1; ++y) {
+            std::memcpy(row.data(), bits.data() + static_cast<size_t>(y / repeat) * rowBytes, rowBytes);
+            if (w & 7u) row[rowBytes - 1u] &= static_cast<uint8_t>(0xFF00u >> (w & 7u));
+            const uint32_t part = std::min(step, 48u);  // bits taken from the 57 or more that are loaded at once
+            uint32_t nx = 0, taken = 0;
+            for (uint64_t x = 0; x < w;) {
+                uint64_t v = Rd64(&row[static_cast<size_t>(x >> 3)], true) << (x & 7u);
+                for (uint32_t have = 57u; have >= part && nx < nw;) {
+                    const uint32_t count = std::min(part, step - taken);
+                    ones[nx] += static_cast<uint32_t>(std::popcount(v >> (64u - count)));
+                    v <<= count;
+                    have -= count;
+                    x += count;
+                    taken += count;
+                    if (taken == step) { taken = 0; ++nx; }
+                }
+            }
+        }
+        uint8_t* to = bgra.data() + static_cast<size_t>(ny) * nw * 4u;
+        for (uint32_t nx = 0; nx + 1u < nw; ++nx, to += 4) std::memcpy(to, &shade[ones[nx]], 4);
+        const uint32_t last = mixed(ones[nw - 1u], (y1 - y0) * (w - (nw - 1u) * step));
+        std::memcpy(to, &last, 4);
+    }
+    return bgra;
 }
 
 inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo) {
@@ -381,15 +483,31 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
     }
     if (ifds.empty()) return false;
 
+    // The first page is shown, unless it is a small preview of a much larger one behind it
+    auto pixelsOf = [](const TiffIfdInfo& i) { return static_cast<uint64_t>(i.width) * i.height; };
     size_t bestIdx = 0;
-    uint64_t bestPixels = 0;
-    for (size_t i = 0; i < ifds.size(); ++i) {
-        uint64_t px = static_cast<uint64_t>(ifds[i].width) * ifds[i].height;
-        bool isFull = (ifds[i].subfileType & 1u) == 0u;
-        if ((isFull && px > bestPixels) || bestPixels == 0) {
-            bestPixels = px;
-            bestIdx = i;
+    for (size_t i = 1; i < ifds.size(); ++i) {
+        const bool isFull = (ifds[i].subfileType & 1u) == 0u;
+        const bool preview = (ifds[bestIdx].subfileType & 1u) != 0u;
+        if (isFull && (preview || pixelsOf(ifds[i]) > pixelsOf(ifds[bestIdx]) * 3u)) bestIdx = i;
+    }
+    // Fax machines send half as many rows as dots across the page unless told otherwise (204 by 98 an inch), so each
+    // row of such a page is shown twice
+    const TiffIfdInfo& page = ifds[bestIdx];
+    const uint32_t repeat = page.IsFax() && page.IsBilevel() && page.dotsAcross * 10ull >= page.dotsDown * 18ull &&
+                            page.dotsAcross * 10ull <= page.dotsDown * 23ull && page.dotsDown > 0 ? 2u : 1u;
+    const uint32_t trueW = page.width, trueH = page.height;
+    auto fits = [&](const TiffIfdInfo& i) {
+        return (i.width <= kTiffMaxSide && i.height <= kTiffMaxSide) || (i.IsBilevel() && pixelsOf(i) <= 1200ull * 1000 * 1000);
+    };
+    if (!fits(ifds[bestIdx])) {     // too large itself: the largest of its reduced copies, when it is still a good one
+        size_t copy = ifds.size();
+        for (size_t i = 0; i < ifds.size(); ++i) {
+            if ((ifds[i].subfileType & 1u) == 0u || !fits(ifds[i]) || std::max(ifds[i].width, ifds[i].height) < 4096u) continue;
+            if (copy == ifds.size() || pixelsOf(ifds[i]) > pixelsOf(ifds[copy])) copy = i;
         }
+        if (copy == ifds.size()) return false;
+        bestIdx = copy;
     }
     const auto& ifd = ifds[bestIdx];
     const uint32_t w = ifd.width;
@@ -398,7 +516,7 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
     if (spp > 8u) return false;
 
     uint16_t bps = ifd.bitsPerSample.empty() ? 8u : ifd.bitsPerSample[0];
-    if (ifd.photometric <= 1u && ifd.bitsPerSample.empty()) bps = 1u;
+    if (ifd.bitsPerSample.empty() && (ifd.photometric <= 1u || ifd.IsFax())) bps = 1u;
     if (bps != 1u && bps != 4u && bps != 8u && bps != 16u && bps != 32u && bps != 64u) return false;
     uint16_t smpFmt = ifd.sampleFormat.empty() ? 1u : ifd.sampleFormat[0]; // 1=UINT, 2=SINT, 3=IEEEFP
 
@@ -407,7 +525,8 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
 
     // Reconstruct interleaved full-image byte buffer of `w * h` pixels (`rowBytes = ceil(w * spp * bps / 8)`)
     const size_t fullRowBytes = (static_cast<size_t>(w) * spp * bps + 7u) / 8u;
-    std::vector<uint8_t> chunkyBuf(fullRowBytes * h, 0u);
+    std::vector<uint8_t> chunkyBuf(fullRowBytes * h, ifd.IsFax() && ifd.photometric == 1u ? uint8_t{ 0xFF } : uint8_t{ 0 });
+    uint32_t faxRows = 0;
 
     if (ifd.planarConfig == 1u || spp == 1u) {
         if (!isTiled) {
@@ -420,11 +539,13 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
                 uint32_t sh  = std::min(rps, h - sy0);
                 size_t expBytes = fullRowBytes * sh;
                 uint64_t off = ifd.stripOffsets[s];
+                if (off >= size && ifd.IsFax()) continue;
                 if (off >= size) return false;
                 uint64_t bCnt = (s < ifd.stripByteCounts.size() && ifd.stripByteCounts[s] > 0)
                               ? ifd.stripByteCounts[s] : (size - off);
+                if (bCnt > size - off && ifd.IsFax()) bCnt = size - off;
                 if (bCnt > size - off) return false;
-                if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd.compression, expBytes, stripRaw)) {
+                if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd, w, sh, expBytes, stripRaw, faxRows)) {
                     return false;
                 }
                 ApplyTiffPredictor(stripRaw.data(), w, sh, spp, bps, ifd.predictor, be);
@@ -434,7 +555,8 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
             uint32_t tw = ifd.tileWidth, tl = ifd.tileLength;
             uint32_t tilesAcross = (w + tw - 1u) / tw;
             uint32_t tilesDown   = (h + tl - 1u) / tl;
-            uint32_t totalTiles  = tilesAcross * tilesDown;
+            uint64_t totalTiles  = static_cast<uint64_t>(tilesAcross) * tilesDown;
+            if (tw > (1u << 20) || tl > (1u << 20) || static_cast<uint64_t>(tw) * tl > (1ull << 31)) return false;
             if (ifd.tileOffsets.size() < totalTiles || (bps < 8u && (tw & 7u) != 0u)) return false;
             size_t tileRowBytes = (static_cast<size_t>(tw) * spp * bps + 7u) / 8u;
             size_t expTileBytes = tileRowBytes * tl;
@@ -443,11 +565,13 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
                 for (uint32_t tx = 0; tx < tilesAcross; ++tx) {
                     uint32_t ti = ty * tilesAcross + tx;
                     uint64_t off = ifd.tileOffsets[ti];
+                    if (off >= size && ifd.IsFax()) continue;
                     if (off >= size) return false;
                     uint64_t bCnt = (ti < ifd.tileByteCounts.size() && ifd.tileByteCounts[ti] > 0)
                                   ? ifd.tileByteCounts[ti] : (size - off);
+                    if (bCnt > size - off && ifd.IsFax()) bCnt = size - off;
                     if (bCnt > size - off) return false;
-                    if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd.compression, expTileBytes, tileRaw)) {
+                    if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd, tw, tl, expTileBytes, tileRaw, faxRows)) {
                         return false;
                     }
                     ApplyTiffPredictor(tileRaw.data(), tw, tl, spp, bps, ifd.predictor, be);
@@ -482,7 +606,7 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
                     uint64_t bCnt = (idx < ifd.stripByteCounts.size() && ifd.stripByteCounts[idx] > 0)
                                   ? ifd.stripByteCounts[idx] : (size - off);
                     if (bCnt > size - off) return false;
-                    if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd.compression, expBytes, stripRaw)) {
+                    if (!DecompressTiffChunk(data + static_cast<size_t>(off), static_cast<size_t>(bCnt), ifd, w, sh, expBytes, stripRaw, faxRows)) {
                         return false;
                     }
                     ApplyTiffPredictor(stripRaw.data(), w, sh, 1u, bps, ifd.predictor, be);
@@ -500,6 +624,8 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
     } else {
         return false;
     }
+
+    if (ifd.IsFax() && faxRows == 0u) return false;
 
     // Read normalized [0..1] sample (or HDR float tone-mapped) at (x, y, c)
     auto readNorm01 = [&](uint32_t x, uint32_t y, uint16_t c) -> float {
@@ -553,9 +679,31 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
     };
 
     bool alphaPremul = (!ifd.extraSamples.empty() && ifd.extraSamples[0] == 1u);
-    std::vector<uint8_t> rawBgra(static_cast<size_t>(w) * h * 4u, 255u);
+    std::vector<uint8_t> rawBgra;
+    uint32_t pw = w, ph = h;        // the size painted
+    const bool bilevel = ifd.IsBilevel() && (ifd.photometric <= 1u || (ifd.photometric == 3u && ifd.colorMap.size() >= 6u));
+    if (bilevel) {
+        ph = h * repeat;
+        uint32_t step = 1;
+        while (pw > kTiffMaxSide || ph > kTiffMaxSide || static_cast<uint64_t>(pw) * ph > 100ull * 1000 * 1000) {
+            ++step;
+            pw = (w + step - 1u) / step;
+            ph = (h * repeat + step - 1u) / step;
+        }
+        uint8_t colours[2][3];
+        for (int i = 0; i < 2; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                colours[i][c] = ifd.photometric == 3u ? static_cast<uint8_t>(ifd.colorMap[(2 - c) * 2 + i] >> 8u)
+                                                      : static_cast<uint8_t>((ifd.photometric == 1u) == (i == 1) ? 255u : 0u);
+            }
+        }
+        rawBgra = PaintTiffBilevel(chunkyBuf, fullRowBytes, w, h * repeat, repeat, step, colours);
+    } else {
+        if (w > kTiffMaxSide || h > kTiffMaxSide) return false;
+        rawBgra.assign(static_cast<size_t>(w) * h * 4u, 255u);
+    }
 
-    for (uint32_t y = 0; y < h; ++y) {
+    for (uint32_t y = 0; y < h && !bilevel; ++y) {
         for (uint32_t x = 0; x < w; ++x) {
             uint8_t r8 = 0, g8 = 0, b8 = 0, a8 = 255;
             if (ifd.photometric == 0u || ifd.photometric == 1u) {
@@ -607,17 +755,20 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
         }
     }
 
-    uint32_t outW = (ifd.orientation >= 5u && ifd.orientation <= 8u) ? h : w;
-    uint32_t outH = (ifd.orientation >= 5u && ifd.orientation <= 8u) ? w : h;
+    const bool lying = ifd.orientation >= 5u && ifd.orientation <= 8u;
+    uint32_t outW = lying ? ph : pw;
+    uint32_t outH = lying ? pw : ph;
     outInfo.width = outW;
     outInfo.height = outH;
-    outInfo.origWidth = outW;
-    outInfo.origHeight = outH;
+    const uint32_t shownH = bilevel ? trueH * repeat : trueH;
+    outInfo.origWidth = lying ? shownH : trueW;
+    outInfo.origHeight = lying ? trueW : shownH;
     outInfo.channels = spp;
     outInfo.bitsPerChannel = bps;
     outInfo.formatName = isBigTiff
         ? (L"BigTIFF 64-bit (" + (extLower.empty() ? L".btf" : extLower) + L")")
         : (L"TIFF Raster (" + (extLower.empty() ? L".tif" : extLower) + L")");
+    if (ifd.IsFax()) outInfo.formatName += ifd.compression == 4u ? L", fax Group 4" : ifd.compression == 3u ? L", fax Group 3" : L", fax runs";
     for (size_t i = 0; i < ifds.size(); ++i) {
         outInfo.layerNames.push_back(L"Page " + std::to_wstring(i + 1) + L" (" +
                                      std::to_wstring(ifds[i].width) + L"x" + std::to_wstring(ifds[i].height) + L")");
@@ -627,21 +778,21 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
         outInfo.bgraPixels = std::move(rawBgra);
     } else {
         outInfo.bgraPixels.resize(static_cast<size_t>(outW) * outH * 4u);
-        for (uint32_t sy = 0; sy < h; ++sy) {
-            for (uint32_t sx = 0; sx < w; ++sx) {
+        for (uint32_t sy = 0; sy < ph; ++sy) {
+            for (uint32_t sx = 0; sx < pw; ++sx) {
                 uint32_t dx = sx, dy = sy;
                 switch (ifd.orientation) {
-                case 2: dx = w - 1u - sx; dy = sy; break;
-                case 3: dx = w - 1u - sx; dy = h - 1u - sy; break;
-                case 4: dx = sx; dy = h - 1u - sy; break;
+                case 2: dx = pw - 1u - sx; dy = sy; break;
+                case 3: dx = pw - 1u - sx; dy = ph - 1u - sy; break;
+                case 4: dx = sx; dy = ph - 1u - sy; break;
                 case 5: dx = sy; dy = sx; break;
-                case 6: dx = h - 1u - sy; dy = sx; break;
-                case 7: dx = h - 1u - sy; dy = w - 1u - sx; break;
-                case 8: dx = sy; dy = w - 1u - sx; break;
+                case 6: dx = ph - 1u - sy; dy = sx; break;
+                case 7: dx = ph - 1u - sy; dy = pw - 1u - sx; break;
+                case 8: dx = sy; dy = pw - 1u - sx; break;
                 default: break;
                 }
                 std::memcpy(&outInfo.bgraPixels[(static_cast<size_t>(dy) * outW + dx) * 4u],
-                            &rawBgra[(static_cast<size_t>(sy) * w + sx) * 4u], 4u);
+                            &rawBgra[(static_cast<size_t>(sy) * pw + sx) * 4u], 4u);
             }
         }
     }
@@ -654,7 +805,7 @@ inline bool DecodeTiffPureCpp(const uint8_t* data, size_t size, const std::wstri
 inline bool DecodeTiffOrBigTiff(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo) {
     if (TiffDetail::DecodeTiffPureCpp(data, size, extLower, outInfo)) return true;
     // Fallback to OS WIC ONLY when Classic TIFF 42 has a structurally valid IFD using a compression
-    // method not already decoded by DecodeTiffPureCpp (e.g. JPEG-in-TIFF 6/7 or CCITT fax 2/3/4).
+    // method not already decoded by DecodeTiffPureCpp (e.g. JPEG-in-TIFF 6/7).
     if (data && size >= 26 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 42 && data[3] == 0) ||
                                (data[0] == 'M' && data[1] == 'M' && data[2] == 0  && data[3] == 42))) {
         const bool be = (data[0] == 'M');

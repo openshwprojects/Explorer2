@@ -1294,6 +1294,7 @@ bool ShellMenuEmulator::TransformImageFile(const std::wstring& imagePath, const 
     ComPtr<IWICBitmap> cachedBitmap;
     GUID containerFormat = GUID_ContainerFormatPng;
     UINT origW = 0, origH = 0;
+    uint32_t trueW = 0, trueH = 0;              // the picture's own size, where our reader made it smaller
     std::wstring extCheck = PathUtils::GetExtension(imagePath);
 
     ComPtr<IWICStream> inStream;
@@ -1327,6 +1328,8 @@ bool ShellMenuEmulator::TransformImageFile(const std::wstring& imagePath, const 
         }
         origW = extInfo.width;
         origH = extInfo.height;
+        trueW = extInfo.origWidth;
+        trueH = extInfo.origHeight;
         containerFormat = GUID_ContainerFormatPng;
         if (FAILED(wic->CreateBitmapFromMemory(
                 origW, origH,
@@ -1460,10 +1463,14 @@ bool ShellMenuEmulator::TransformImageFile(const std::wstring& imagePath, const 
         }
         ImageTurn::TurnPixels(totalTurn, w, h, pixels);
         if (isCrop) {
-            const uint32_t cropX = std::min(params.cropX, w - 1u);
-            const uint32_t cropY = std::min(params.cropY, h - 1u);
-            const uint32_t cropW = std::min(params.cropW, w - cropX);
-            const uint32_t cropH = std::min(params.cropH, h - cropY);
+            // the rectangle is given in the pixels of the file
+            auto scaled = [](uint32_t v, uint32_t have, uint32_t full) {
+                return full > have ? static_cast<uint32_t>(static_cast<uint64_t>(v) * have / full) : v;
+            };
+            const uint32_t cropX = std::min(scaled(params.cropX, w, trueW), w - 1u);
+            const uint32_t cropY = std::min(scaled(params.cropY, h, trueH), h - 1u);
+            const uint32_t cropW = std::min(scaled(params.cropW, w, trueW), w - cropX);
+            const uint32_t cropH = std::min(scaled(params.cropH, h, trueH), h - cropY);
             if (!ImageTurn::CropPixels(w, h, pixels, cropX, cropY, cropW, cropH)) {
                 outRes.errorMsg = L"The crop rectangle is empty";
                 return false;
