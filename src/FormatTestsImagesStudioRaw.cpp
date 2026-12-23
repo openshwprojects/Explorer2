@@ -1358,6 +1358,40 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                                 std::to_wstring(right[2]) + L"," + std::to_wstring(right[3])) : std::wstring(L"not decoded"));
         }
 
+        // FITS display stretch: a sky gradient 90..110 with four bright stars (30000) and one BLANK pixel spans black to
+        // white (0.25 .. 99.75 percentile); the BLANK pixel is black and does not count, nor do the stars
+        {
+            std::string hdr;
+            auto card = [&](const std::string& c) { std::string k = c; k.resize(80, ' '); hdr += k; };
+            card("SIMPLE  =                    T");
+            card("BITPIX  =                   16");
+            card("NAXIS   =                    2");
+            card("NAXIS1  =                   64");
+            card("NAXIS2  =                   64");
+            card("BLANK   =               -32768");
+            card("END");
+            hdr.resize(2880, ' ');
+            std::vector<uint8_t> fits(hdr.begin(), hdr.end());
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    int v = 90 + (20 * x + 31) / 63;
+                    if ((x == 40 || x == 41) && (y == 30 || y == 31)) v = 30000;
+                    if (x == 10 && y == 10) v = -32768;
+                    fits.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+                    fits.push_back(static_cast<uint8_t>(v & 0xFF));
+                }
+            }
+            fits.resize(2880 + ((64 * 64 * 2 + 2879) / 2880) * 2880, 0);
+            ExtendedImageInfo sky;
+            const bool okSky = ImageFormatLoader::DecodeImageMemory(fits.data(), fits.size(), L".fits", 0, sky) && sky.valid &&
+                               sky.width == 64 && sky.height == 64;
+            auto px = [&](int x, int fitsRow) { return sky.bgraPixels[(static_cast<size_t>(63 - fitsRow) * 64 + x) * 4]; };
+            const bool stretchOk = okSky && px(0, 5) <= 30 && px(63, 5) >= 200 && px(10, 10) == 0 && px(40, 30) == 255;
+            tc.Record(stretchOk, L"Stage15.Images.Fits_PercentileStretchAndBlankPixels",
+                      okSky ? (L"left=" + std::to_wstring(px(0, 5)) + L" right=" + std::to_wstring(px(63, 5)) +
+                               L" blank=" + std::to_wstring(px(10, 10))) : std::wstring(L"not decoded"));
+        }
+
         // Procreate NSKeyedArchiver bplist00 + LZFSE (bvx2/bvxn) SilicaTile artwork
         bool proOk = okPro && proInfo.valid && proInfo.width == 16 && proInfo.height == 16 &&
                      proInfo.layerNames.size() == 2 &&

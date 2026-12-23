@@ -30,6 +30,8 @@ inline bool DecodeFITS(const uint8_t* data, size_t size, ExtendedImageInfo& outI
         int axes[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
         int64_t pcount = 0, gcount = 1;
         double bscale = 1.0, bzero = 0.0;
+        bool hasBlank = false;
+        int64_t blankVal = 0;
         size_t hdrEnd = 0;
 
         for (size_t off = hduStart; off + 80u <= size; off += 80u) {
@@ -69,6 +71,10 @@ inline bool DecodeFITS(const uint8_t* data, size_t size, ExtendedImageInfo& outI
             } else if (key == "BZERO") {
                 bzero = std::strtod(std::string(valSv).c_str(), nullptr);
                 if (!std::isfinite(bzero)) bzero = 0.0;
+            } else if (key == "BLANK") {
+                // The raw integer that marks an undefined pixel (integer BITPIX only)
+                hasBlank = true;
+                blankVal = std::atoll(std::string(valSv).c_str());
             }
         }
 
@@ -99,7 +105,7 @@ inline bool DecodeFITS(const uint8_t* data, size_t size, ExtendedImageInfo& outI
             continue;
         }
 
-        if (w > 8192 || h > 8192) return false;
+        if (w > static_cast<int>(kMaxRasterDimension) || h > static_cast<int>(kMaxRasterDimension)) return false;
         const size_t planeElems = static_cast<size_t>(w) * h;
         if (hdrEnd >= size || planeElems * bytesPerElem > size - hdrEnd) return false;
 
@@ -108,45 +114,68 @@ inline bool DecodeFITS(const uint8_t* data, size_t size, ExtendedImageInfo& outI
         const size_t totalActiveSamples = planeElems * activePlanes;
 
         const uint8_t* payload = data + hdrEnd;
+        // Physical value of a sample (BZERO + BSCALE * raw), NaN for an undefined one (BLANK, or a NaN float)
         auto sampleVal = [&](size_t idx) -> double {
             const uint8_t* p = payload + idx * bytesPerElem;
             double raw = 0.0;
+            int64_t rawInt = 0;
+            bool isInt = true;
             if (bitpix == 8) {
-                raw = static_cast<double>(p[0]);
+                rawInt = p[0];
             } else if (bitpix == 16) {
-                raw = static_cast<double>(static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]));
+                rawInt = static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
             } else if (bitpix == 32) {
-                int32_t v = static_cast<int32_t>((static_cast<uint32_t>(p[0]) << 24) |
-                                                 (static_cast<uint32_t>(p[1]) << 16) |
-                                                 (static_cast<uint32_t>(p[2]) << 8)  |
-                                                 static_cast<uint32_t>(p[3]));
-                raw = static_cast<double>(v);
+                rawInt = static_cast<int32_t>((static_cast<uint32_t>(p[0]) << 24) |
+                                              (static_cast<uint32_t>(p[1]) << 16) |
+                                              (static_cast<uint32_t>(p[2]) << 8)  |
+                                              static_cast<uint32_t>(p[3]));
             } else if (bitpix == 64) {
-                uint64_t u = (static_cast<uint64_t>(ReadU32BE(p)) << 32) | ReadU32BE(p + 4);
-                raw = static_cast<double>(static_cast<int64_t>(u));
+                rawInt = static_cast<int64_t>((static_cast<uint64_t>(ReadU32BE(p)) << 32) | ReadU32BE(p + 4));
             } else if (bitpix == -32) {
+                isInt = false;
                 uint32_t u = ReadU32BE(p);
                 float f = 0.0f;
                 std::memcpy(&f, &u, 4);
-                raw = std::isfinite(f) ? static_cast<double>(f) : 0.0;
+                raw = static_cast<double>(f);
             } else if (bitpix == -64) {
+                isInt = false;
                 uint64_t u = (static_cast<uint64_t>(ReadU32BE(p)) << 32) | ReadU32BE(p + 4);
-                double d = 0.0;
-                std::memcpy(&d, &u, 8);
-                raw = std::isfinite(d) ? d : 0.0;
+                std::memcpy(&raw, &u, 8);
             }
-            const double phys = raw * bscale + bzero;
-            return std::isfinite(phys) ? phys : 0.0;
+            if (isInt) {
+                if (hasBlank && rawInt == blankVal) return std::numeric_limits<double>::quiet_NaN();
+                raw = static_cast<double>(rawInt);
+            }
+            return raw * bscale + bzero; // NaN / infinity stay as they are
         };
 
-        // Global normalization across all active planes (preserves true 3D RGB channel balance!)
-        double minV = 1e300, maxV = -1e300;
-        for (size_t i = 0; i < totalActiveSamples; ++i) {
-            const double v = sampleVal(i);
-            if (v < minV) minV = v;
-            if (v > maxV) maxV = v;
+        // Display range over all active planes (keeps the RGB balance): the 0.25th to 99.75th percentile of the
+        // defined samples (an evenly spaced subsample of a big frame), so a few bright stars or hot pixels do not
+        // turn the sky black, as a min..max stretch does
+        double minV = 0.0, maxV = 1.0;
+        {
+            std::vector<double> pick;
+            const size_t want = 1u << 20;
+            const size_t step = std::max<size_t>(1, totalActiveSamples / want);
+            pick.reserve(std::min(totalActiveSamples, want + 1));
+            for (size_t i = 0; i < totalActiveSamples; i += step) {
+                const double v = sampleVal(i);
+                if (std::isfinite(v)) pick.push_back(v);
+            }
+            if (!pick.empty()) {
+                const size_t lo = static_cast<size_t>(static_cast<double>(pick.size() - 1) * 0.0025);
+                const size_t hi = static_cast<size_t>(static_cast<double>(pick.size() - 1) * 0.9975);
+                std::nth_element(pick.begin(), pick.begin() + static_cast<std::ptrdiff_t>(lo), pick.end());
+                minV = pick[lo];
+                std::nth_element(pick.begin(), pick.begin() + static_cast<std::ptrdiff_t>(hi), pick.end());
+                maxV = pick[hi];
+                if (!(maxV > minV)) { // flat beyond the percentiles: the full range then
+                    const auto mm = std::minmax_element(pick.begin(), pick.end());
+                    minV = *mm.first;
+                    maxV = *mm.second;
+                }
+            }
         }
-        if (minV > maxV) { minV = 0.0; maxV = 1.0; }
         const double span = (maxV > minV) ? (maxV - minV) : 1.0;
 
         outInfo.width = static_cast<uint32_t>(w);
@@ -163,7 +192,9 @@ inline bool DecodeFITS(const uint8_t* data, size_t size, ExtendedImageInfo& outI
             for (int x = 0; x < w; ++x) {
                 const size_t idx = static_cast<size_t>(y) * w + x;
                 auto norm8 = [&](size_t sIdx) -> uint8_t {
-                    double t = (sampleVal(sIdx) - minV) / span;
+                    const double v = sampleVal(sIdx);
+                    if (std::isnan(v)) return 0; // undefined pixel
+                    const double t = (v - minV) / span;
                     return static_cast<uint8_t>(std::clamp(t * 255.0 + 0.5, 0.0, 255.0));
                 };
                 const uint8_t r = norm8(idx);
