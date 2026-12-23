@@ -1674,6 +1674,56 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         std::vector<uint8_t> badZip(32u, 0xFFu);
         PutU32LE(badZip.data(), 0x06054B50u);
         AssertArcRejected(tc, L"Stage15.Archives.Zip64Multicodec.RejectCorruptZip", writeArcBytes(L"corrupt.zip", badZip));
+
+        // A name in the DOS code page, the same byte as one of UTF-8 without its flag, and the flag itself
+        std::vector<uint8_t> named, directory;
+        auto addNamed = [&](uint8_t madeBy, uint16_t flags, const std::string& name) {
+            const uint32_t at = static_cast<uint32_t>(named.size());
+            auto common = [&](std::vector<uint8_t>& to) {
+                AppendU16LE(to, 20u);
+                AppendU16LE(to, flags);
+                AppendU16LE(to, 0u); // stored
+                AppendU32LE(to, 0x20B16DAAu);
+                AppendU32LE(to, Checksum::Crc32(reinterpret_cast<const uint8_t*>("ok"), 2u));
+                AppendU32LE(to, 2u);
+                AppendU32LE(to, 2u);
+                AppendU16LE(to, static_cast<uint16_t>(name.size()));
+                AppendU16LE(to, 0u);
+            };
+            AppendU32LE(named, 0x04034B50u);
+            common(named);
+            named.insert(named.end(), name.begin(), name.end());
+            named.push_back('o');
+            named.push_back('k');
+            AppendU32LE(directory, 0x02014B50u);
+            directory.push_back(20u);
+            directory.push_back(madeBy);
+            common(directory);
+            for (int k = 0; k < 5; ++k) AppendU16LE(directory, 0u);
+            AppendU32LE(directory, at);
+            directory.insert(directory.end(), name.begin(), name.end());
+        };
+        addNamed(0u, 0u, "DOS\\D\x8E.TXT");
+        addNamed(3u, 0u, "tar/D\x8E.TXT");
+        addNamed(3u, 0u, "unix/D\xC3\x84.TXT");
+        addNamed(0u, 0x0800u, "flag/D\xC3\x84.TXT");
+        const uint32_t dirAt = static_cast<uint32_t>(named.size());
+        named.insert(named.end(), directory.begin(), directory.end());
+        AppendU32LE(named, 0x06054B50u);
+        AppendU32LE(named, 0u);
+        AppendU16LE(named, 4u);
+        AppendU16LE(named, 4u);
+        AppendU32LE(named, static_cast<uint32_t>(directory.size()));
+        AppendU32LE(named, dirAt);
+        AppendU16LE(named, 0u);
+        const std::wstring namedPath = writeArcBytes(L"names.zip", named);
+        std::wstring lost;
+        for (const wchar_t* folder : { L"DOS", L"tar", L"unix", L"flag" }) {
+            std::vector<uint8_t> got;
+            const std::wstring name = std::wstring(folder) + L"/D\u00C4.TXT"; // byte 8E in the code pages 437, 850 and 852
+            if (!ArchiveReaders::ExtractSingleEntryToMemory(namedPath, name, got) || !BytesEqualStr(got, "ok")) lost += L" " + name;
+        }
+        tc.Record(lost.empty(), L"Stage15.Archives.Zip.NamesInDosCodePageAndUtf8", L"lost:" + lost);
     }
 
     // 2.2 RAR 5.0 Pure-C++ v5 LZ+Huffman + E8 & Delta Filter Extraction (.rar)

@@ -190,6 +190,12 @@ inline uint16_t ReadLE16(const uint8_t* p) { return ::Explorer2::ByteIO::RdU16LE
 inline uint32_t ReadLE32(const uint8_t* p) { return ::Explorer2::ByteIO::RdU32LE(p); }
 inline uint64_t ReadLE64(const uint8_t* p) { return ::Explorer2::ByteIO::RdU64LE(p); }
 
+// Flag 0x800 says UTF-8. Unix packers often write it without the flag; other names are in the DOS code page, also
+// those of Windows' own tar.exe, which calls itself Unix.
+std::wstring DecodeZipName(const std::string& name, uint16_t flags) {
+    return (flags & 0x0800u) ? PathUtils::Utf8ToWide(name) : PathUtils::OemNameToWide(name);
+}
+
 // Parses ZIP64 (0x0001) and Info-ZIP Unicode Path (0x7075) extra fields on Central Directory or Local File Headers
 void ApplyZipExtraFields(
     const uint8_t* extra,
@@ -285,7 +291,7 @@ bool ParseZipCentralDirSlice(
                 uncompSz, compSz, localHdrOff, rawName);
         }
 
-        std::wstring wName = PathUtils::Utf8ToWide(rawName);
+        std::wstring wName = DecodeZipName(rawName, flags);
         for (wchar_t& ch : wName) {
             if (ch == L'\\') ch = L'/';
         }
@@ -709,7 +715,7 @@ bool ListZipEntriesFromMemory(
                 uncompSz, compSz, localHdrOff, rawName);
         }
 
-        std::wstring wName = PathUtils::Utf8ToWide(rawName);
+        std::wstring wName = DecodeZipName(rawName, flags);
         for (wchar_t& ch : wName) if (ch == L'\\') ch = L'/';
 
         ArchiveItemMeta meta;
