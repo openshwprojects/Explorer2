@@ -2954,6 +2954,28 @@ void RunFormatTestsDocs(TestCounter& tc) {
         tc.Record(kmOk, L"DocsOffice.Kml.PlacemarksFoldersAndAllVertices",
                   L"points=" + std::to_wstring(kmA.geoPoints.size()));
 
+        // ExtendedData attributes (Data / value and SchemaData / SimpleData) and TimeStamp as columns; a file of only
+        // a NetworkLink still opens and lists it
+        const char* kmlAttrs =
+            "<?xml version=\"1.0\"?><kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document><name>Survey</name>"
+            "<Placemark><name>Well 7</name><TimeStamp><when>2024-05-06T07:08:09Z</when></TimeStamp>"
+            "<ExtendedData><Data name=\"depth_m\"><value>42.5</value></Data>"
+            "<SchemaData schemaUrl=\"#s\"><SimpleData name=\"operator\">Hydro North</SimpleData></SchemaData></ExtendedData>"
+            "<Point><coordinates>14.42,50.08,0</coordinates></Point></Placemark></Document></kml>";
+        const char* kmlLinkOnly =
+            "<?xml version=\"1.0\"?><kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document><NetworkLink><name>Live feed</name>"
+            "<Link><href>https://example.com/feed.kml</href></Link></NetworkLink></Document></kml>";
+        std::wstring kAttr = tmp.Write(L"survey_attrs.kml", std::vector<uint8_t>(kmlAttrs, kmlAttrs + std::strlen(kmlAttrs)));
+        std::wstring kLink = tmp.Write(L"link_only.kml", std::vector<uint8_t>(kmlLinkOnly, kmlLinkOnly + std::strlen(kmlLinkOnly)));
+        ParsedOfficeDocument kmAttr, kmLink;
+        const bool okAttr = SpreadsheetDocViewer::InspectOfficeFile(kAttr, kmAttr) && kmAttr.valid &&
+                            SheetContains(kmAttr, L"Placemarks", L"depth_m") && SheetContains(kmAttr, L"Placemarks", L"42.5") &&
+                            SheetContains(kmAttr, L"Placemarks", L"Hydro North") && SheetContains(kmAttr, L"Placemarks", L"2024-05-06T07:08:09Z");
+        const bool okLink = SpreadsheetDocViewer::InspectOfficeFile(kLink, kmLink) && kmLink.valid &&
+                            SheetContains(kmLink, L"Placemarks", L"NetworkLink") && SheetContains(kmLink, L"Placemarks", L"feed.kml");
+        tc.Record(okAttr && okLink, L"DocsOffice.Kml.ExtendedDataTimeAndNetworkLinks",
+                  L"attrs=" + std::to_wstring(okAttr) + L" link=" + std::to_wstring(okLink));
+
         // TCX: laps with totals, extension speed / power, indoor trackpoints without position stay off the map
         std::wstring tcxA = tmp.WriteText(L"ride.tcx",
             "<TrainingCenterDatabase xmlns:ns3=\"http://www.garmin.com/xmlschemas/ActivityExtension/v2\"><Activities><Activity Sport=\"Biking\"><Id>2026-01-01T07:00:00Z</Id>\n"

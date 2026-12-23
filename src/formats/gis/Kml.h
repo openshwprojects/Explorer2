@@ -113,8 +113,14 @@ inline bool ParseKmlGeography(const std::vector<uint8_t>& raw, ParsedOfficeDocum
     constexpr size_t kMaxRows = 10000;
     out.geoPoints.clear();
     std::map<std::string, size_t> geomCounts;
-    size_t placemarks = 0, folders = 0, vertices = 0;
+    size_t placemarks = 0, folders = 0, vertices = 0, otherFeatures = 0;
     std::string docName;
+    // Per row: its time (TimeStamp / TimeSpan) and attributes (ExtendedData), turned into columns at the end
+    std::vector<std::string> rowTimes;
+    std::vector<std::vector<std::pair<std::string, std::string>>> rowAttrs;
+    std::vector<std::string> attrKeys; // first-seen order
+    bool anyTime = false;
+    auto padRow = [&]() { rowTimes.resize(sheet.rows.size()); rowAttrs.resize(sheet.rows.size()); };
 
     auto fmt = [](double v) -> std::wstring {
         if (!std::isfinite(v)) return L"0";
@@ -156,6 +162,35 @@ inline bool ParseKmlGeography(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                                                               geom == "MultiTrack" ? std::string("gx:MultiTrack") : geom)];
 
         if (sheet.rows.size() > kMaxRows) return;
+        // The attribute table of QGIS / ArcGIS / Google My Maps exports: <ExtendedData> with <Data name><value> or
+        // <SchemaData><SimpleData name>; and the time of a <TimeStamp> / <TimeSpan>
+        std::vector<std::pair<std::string, std::string>> attrs;
+        X::Element ext;
+        if (X::FindChild(pm.body, "ExtendedData", ext) && !ext.selfClosing) {
+            X::ForEachElement(ext.body, "Data", [&](const X::Element& d) {
+                std::string k = X::AttrText(d.attrs, "name");
+                if (k.empty()) k = X::ChildText(d.body, "displayName");
+                if (!k.empty() && attrs.size() < 64) attrs.push_back({ k, X::ChildText(d.body, "value") });
+                return true;
+            });
+            X::ForEachElement(ext.body, "SimpleData", [&](const X::Element& d) {
+                const std::string k = X::AttrText(d.attrs, "name");
+                if (!k.empty() && attrs.size() < 64) attrs.push_back({ k, std::string(X::DecodeText(d.body)) });
+                return true;
+            });
+        }
+        for (const auto& kv : attrs) {
+            if (attrKeys.size() < 40 && std::find(attrKeys.begin(), attrKeys.end(), kv.first) == attrKeys.end()) attrKeys.push_back(kv.first);
+        }
+        std::string when;
+        X::Element timeEl;
+        if (X::FindChild(pm.body, "TimeStamp", timeEl) && !timeEl.selfClosing) {
+            when = X::ChildText(timeEl.body, "when");
+        } else if (X::FindChild(pm.body, "TimeSpan", timeEl) && !timeEl.selfClosing) {
+            const std::string b = X::ChildText(timeEl.body, "begin"), e = X::ChildText(timeEl.body, "end");
+            when = b + (e.empty() ? std::string() : " .. " + e);
+        }
+        if (!when.empty()) anyTime = true;
         int rowIndex = static_cast<int>(sheet.rows.size());
         std::wstring nameW = PathUtils::Utf8ToWide(name);
         std::wstring first;
@@ -166,7 +201,25 @@ inline bool ParseKmlGeography(const std::vector<uint8_t>& raw, ParsedOfficeDocum
         sheet.rows.push_back({ std::to_wstring(rowIndex), nameW, PathUtils::Utf8ToWide(folder),
                                geom.empty() ? L"(none)" : PathUtils::Utf8ToWide(geom),
                                std::to_wstring(coords.size()), first, PathUtils::Utf8ToWide(desc) });
+        padRow();
+        rowTimes.back() = std::move(when);
+        rowAttrs.back() = std::move(attrs);
         for (const auto& c : coords) AddGeoPoint(out, c.lat, c.lon, c.alt, rowIndex, nameW);
+    };
+
+    // Network links and overlays carry no placemark geometry but are features of their own: listed with their link
+    auto processOther = [&](std::string_view kind, const X::Element& e, const std::string& folder) {
+        ++otherFeatures;
+        if (sheet.rows.size() > kMaxRows) return;
+        std::string href;
+        X::Element link;
+        if ((X::FindChild(e.body, "Link", link) || X::FindChild(e.body, "Icon", link) || X::FindChild(e.body, "Url", link)) && !link.selfClosing) {
+            href = X::ChildText(link.body, "href");
+        }
+        sheet.rows.push_back({ std::to_wstring(sheet.rows.size()), PathUtils::Utf8ToWide(X::ChildText(e.body, "name")),
+                               PathUtils::Utf8ToWide(folder), PathUtils::Utf8ToWide(std::string(kind)), L"0", L"",
+                               PathUtils::Utf8ToWide(href) });
+        padRow();
     };
 
     // Documents and folders nest; placemarks are listed with their container path
@@ -181,17 +234,34 @@ inline bool ParseKmlGeography(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                 self(self, e.body, sub, depth + 1);
             } else if (name == "Placemark") {
                 processPlacemark(e, path);
+            } else if (name == "NetworkLink" || name == "GroundOverlay" || name == "ScreenOverlay" || name == "PhotoOverlay") {
+                processOther(name, e, path);
             }
             return true;
         });
     };
     walk(walk, top, std::string(), 0);
-    if (placemarks == 0) return false;
+    if (placemarks == 0 && otherFeatures == 0) return false;
+
+    // Time and attribute columns after the fixed ones
+    padRow();
+    if (anyTime || !attrKeys.empty()) {
+        if (anyTime) sheet.rows[0].push_back(L"Time");
+        for (const auto& k : attrKeys) sheet.rows[0].push_back(PathUtils::Utf8ToWide(k));
+        for (size_t r = 1; r < sheet.rows.size(); ++r) {
+            if (anyTime) sheet.rows[r].push_back(PathUtils::Utf8ToWide(rowTimes[r]));
+            for (const auto& k : attrKeys) {
+                std::wstring v;
+                for (const auto& kv : rowAttrs[r]) if (kv.first == k) { v = PathUtils::Utf8ToWide(kv.second); break; }
+                sheet.rows[r].push_back(std::move(v));
+            }
+        }
+    }
 
     out.kind = OfficeFileKind::CsvTable;
     out.isSpreadsheet = true;
     out.formatTitle = L"Google Earth KML (.kml)";
-    sheet.maxCols = 7;
+    sheet.maxCols = sheet.rows.empty() ? 7 : sheet.rows[0].size();
     out.sheets.push_back(std::move(sheet));
 
     SpreadsheetSheet summary;
