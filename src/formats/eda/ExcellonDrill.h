@@ -13,7 +13,10 @@ static bool ParseExcellonDrillFile(std::string_view txt, ParsedEdaBoard& out) {
 
     bool metric = false;         // Excellon defaults to INCH (2.4) unless METRIC / M71 specified
     bool explicitUnit = false;
-    bool trailingZeroOmit = false; // LZ (omit leading zeros) is most common; TZ pads trailing zeros
+    // Excellon names the zeros that are KEPT: ",TZ" keeps trailing zeros (leading ones suppressed, numbers aligned
+    // right: EAGLE "METRIC,TZ" X7620 = 7.620 mm), ",LZ" keeps leading zeros (trailing ones suppressed, aligned left,
+    // padded here). Gerber's %FSL / %FST names the suppressed zeros, the other way round
+    bool trailingZeroOmit = false;
     int intDigits = 2;
     int decDigits = 4;
     bool hasFormatHint = false;
@@ -82,8 +85,8 @@ static bool ParseExcellonDrillFile(std::string_view txt, ParsedEdaBoard& out) {
             metric = true;
             explicitUnit = true;
             if (!hasFormatHint) { intDigits = 3; decDigits = 3; }
-            if (rawLine.find("TZ") != std::string_view::npos) trailingZeroOmit = true;
-            else if (rawLine.find("LZ") != std::string_view::npos) trailingZeroOmit = false;
+            if (rawLine.find("TZ") != std::string_view::npos) trailingZeroOmit = false;
+            else if (rawLine.find("LZ") != std::string_view::npos) trailingZeroOmit = true;
             size_t zMask = rawLine.find("00");
             if (zMask != std::string_view::npos) {
                 size_t dot = rawLine.find('.', zMask);
@@ -104,8 +107,8 @@ static bool ParseExcellonDrillFile(std::string_view txt, ParsedEdaBoard& out) {
             metric = false;
             explicitUnit = true;
             if (!hasFormatHint) { intDigits = 2; decDigits = 4; }
-            if (rawLine.find("TZ") != std::string_view::npos) trailingZeroOmit = true;
-            else if (rawLine.find("LZ") != std::string_view::npos) trailingZeroOmit = false;
+            if (rawLine.find("TZ") != std::string_view::npos) trailingZeroOmit = false;
+            else if (rawLine.find("LZ") != std::string_view::npos) trailingZeroOmit = true;
             size_t zMask = rawLine.find("00");
             if (zMask != std::string_view::npos) {
                 size_t dot = rawLine.find('.', zMask);
@@ -170,14 +173,9 @@ static bool ParseExcellonDrillFile(std::string_view txt, ParsedEdaBoard& out) {
             size_t ve = vs;
             while (ve < s.size() && ((s[ve] >= '0' && s[ve] <= '9') || s[ve] == '-' || s[ve] == '+' || s[ve] == '.')) ++ve;
             if (ve == vs) return false;
-            // In Excellon TZ, digits are left-aligned (omit trailing zeros); in LZ (default), digits are right-aligned!
-            // Note: Some Excellon writers write "LZ" meaning "Leading Zeros INCLUDED" (= omit trailing zeros) — wait:
-            // Standard Excellon:
-            //   INCH,TZ = Trailing Zeros INCLUDED (= leading zeros omitted, right-aligned decimal!)
-            //   INCH,LZ = Leading Zeros INCLUDED (= trailing zeros omitted, left-aligned!)
-            //Wait: KiCad writes `METRIC,TZ` when trailing zeros are KEPT (i.e. right-aligned standard integer*10^-dec), OR decimal points `X12.34Y56.78`!
-            // Let's handle explicit decimal points directly, and for integer strings:
-            // If `trailingZeroOmit` is true and string length < intDigits+decDigits, pad right; otherwise standard *10^-decDigits!
+            // A value with a decimal point is read as it is. Without one: INCH,TZ / METRIC,TZ keep trailing zeros, so
+            // the digits are right-aligned (value * 10^-decDigits); INCH,LZ / METRIC,LZ keep leading zeros, so they
+            // are left-aligned and padded with the omitted trailing zeros first (trailingZeroOmit)
             return ParseGerberCoordField(s.substr(vs, ve - vs), intDigits, decDigits, trailingZeroOmit, unitMm, outMm);
         };
 

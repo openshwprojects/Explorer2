@@ -230,6 +230,26 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L"Stage15.EDA.AutoCadDxf2D_RejectPlainText");
     }
 
+    // 5. Excellon zero suppression: ",TZ" keeps trailing zeros (EAGLE: METRIC,TZ 3.3, X7620 = 7.620 mm), ",LZ"
+    //    keeps leading zeros (INCH,LZ 2.4, X0125 = 01.2500 in = 31.75 mm)
+    {
+        ParsedEdaBoard tz, lz;
+        const bool okTz = EdaViewer::InspectEdaFile(writeText(L"eagle_tz.drl",
+            "M48\nMETRIC,TZ,000.000\nT1C0.800\n%\nG90\nT1\nX7620Y5080\nX12700Y254\nM30\n"), tz);
+        const bool okLz = EdaViewer::InspectEdaFile(writeText(L"inch_lz.drl",
+            "M48\nINCH,LZ\nT1C0.032\n%\nG90\nT1\nX0125Y025\nM30\n"), lz);
+        auto hasHit = [](const ParsedEdaBoard& b, float x, float y) {
+            for (const auto& v : b.vias) if (std::fabs(v.x - x) < 0.01f && std::fabs(v.y - y) < 0.01f) return true;
+            return false;
+        };
+        const bool tzOk = okTz && tz.vias.size() == 2 && hasHit(tz, 7.62f, 5.08f) && hasHit(tz, 12.7f, 0.254f);
+        const bool lzOk = okLz && lz.vias.size() == 1 && hasHit(lz, 31.75f, 63.5f);
+        tc.Record(tzOk && lzOk, L"Stage15.EDA.ExcellonDrill_TzKeepsTrailingLzKeepsLeadingZeros",
+                  L"tz=" + std::to_wstring(tzOk) + L" lz=" + std::to_wstring(lzOk) +
+                  (tz.vias.empty() ? std::wstring() : L" tz0=" + std::to_wstring(tz.vias[0].x) + L"," + std::to_wstring(tz.vias[0].y)) +
+                  (lz.vias.empty() ? std::wstring() : L" lz0=" + std::to_wstring(lz.vias[0].x) + L"," + std::to_wstring(lz.vias[0].y)));
+    }
+
     const uint64_t guardAfter = ReaderGuard::StoppedCount();
     tc.Record(guardAfter == guardBefore, L"Stage15.EDA.KiCadPld_ZeroReaderFaults");
 
