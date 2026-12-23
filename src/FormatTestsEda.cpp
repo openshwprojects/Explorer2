@@ -1216,6 +1216,47 @@ void RunFormatTestsEda(TestCounter& tc) {
             L" schParts=" + std::to_wstring(sA.components.size()) + L"/" + std::to_wstring(sB.components.size()));
     }
 
+    // Gerber aperture macros: $n=expr assignments set variables used by the later primitives, a polygon primitive turns
+    // about the macro origin, a moire draws its rings and cross hair
+    {
+        const std::string gbr =
+            "%FSLAX46Y46*%\n%MOMM*%\n"
+            "%AMVARS*\n0 diameter and offset computed from the modifiers*\n$3=$1x2*\n$4=$3+$2*\n1,1,$4,0,0*\n21,1,$1,$2,$3,0,0*\n%\n"
+            "%AMPOLY*\n5,1,4,2,0,1.414,90*\n%\n"
+            "%AMTARGET*\n6,0,0,2,0.2,0.3,2,0.1,3,0*\n%\n"
+            "%ADD10VARS,0.5X0.25*%\n%ADD11POLY*%\n%ADD12TARGET*%\n"
+            "D10*\nX10000000Y10000000D03*\n"
+            "D11*\nX30000000Y10000000D03*\n"
+            "D12*\nX50000000Y10000000D03*\n"
+            "M02*\n";
+        ParsedEdaBoard gb;
+        const bool okG = WriteAndInspect(dir + L"\\macro_vars.gtl", gbr.data(), gbr.size(), gb);
+        auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.02f && std::fabs(ay - by) < 0.02f; };
+        bool circleOk = false, rectOk = false;
+        for (const auto& pd : gb.pads) {
+            if (pd.shape == 0 && at(pd.x, pd.y, 10.0f, 10.0f) && std::fabs(pd.w - 1.25f) < 0.01f) circleOk = true;
+            if (pd.shape == 1 && at(pd.x, pd.y, 11.0f, 10.0f) && std::fabs(pd.w - 0.5f) < 0.01f && std::fabs(pd.h - 0.25f) < 0.01f) rectOk = true;
+        }
+        // POLY: centre (2,0) turned 90 degrees about the origin lands at (0,2); its first vertex (2.707,0) at (0,2.707)
+        bool polyRotatedAboutOrigin = false, polyAtOldPlace = false, crossHair = false;
+        for (const auto& t : gb.traces) {
+            for (int k = 0; k < 2; ++k) {
+                const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                if (at(px, py, 30.0f, 12.707f)) polyRotatedAboutOrigin = true;
+                if (std::fabs(px - 32.0f) < 0.8f && std::fabs(py - 10.0f) < 0.8f) polyAtOldPlace = true;
+            }
+            if (at(t.x1, t.y1, 48.5f, 10.0f) && at(t.x2, t.y2, 51.5f, 10.0f)) crossHair = true;
+        }
+        int rings = 0;
+        for (const auto& c : gb.circles)
+            if (at(c.cx, c.cy, 50.0f, 10.0f)) ++rings;
+        tc.Record(okG && circleOk && rectOk && polyRotatedAboutOrigin && !polyAtOldPlace && crossHair && rings == 2,
+                  L"Stage15.Eda.Gerber.MacroVariablesPolygonRotationAndMoire",
+                  L"ok=" + std::to_wstring(okG) + L" circle=" + std::to_wstring(circleOk) + L" rect=" + std::to_wstring(rectOk) +
+                  L" poly=" + std::to_wstring(polyRotatedAboutOrigin) + std::to_wstring(polyAtOldPlace) +
+                  L" cross=" + std::to_wstring(crossHair) + L" rings=" + std::to_wstring(rings));
+    }
+
     // Eagle XML: a part is rotated first and mirrored after that ("MR90" on the bottom turns the other way than
     // "R90"), pads keep their own rot, roundness and shape, package arcs, circles and polygons are drawn,
     // restrict layers are not; a mirrored schematic instance follows the same order

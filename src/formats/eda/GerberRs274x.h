@@ -3,7 +3,9 @@
 // NOTE: Included inside `namespace Explorer2` in src/EdaReaders.cpp. Do NOT add `#include` directives here.
 
 struct GerberMacroPrim {
-    int code = 0;                 // 1=circle, 4=outline, 5=polygon, 7=thermal, 20=vectorLine, 21=centerRect
+    int code = 0;                 // 1=circle, 4=outline, 5=polygon, 6=moire, 7=thermal, 20=vectorLine, 21=centerRect;
+                                  // -1 = variable assignment $assignVar=exprs[0]
+    int assignVar = 0;
     std::vector<std::string> exprs;
 };
 
@@ -341,8 +343,19 @@ static bool ParseGerberRs274x(std::string_view txt, const std::wstring& ext, Par
                         mp = nextStar + 1;
                         while (!stmt.empty() && (stmt.front() == ' ' || stmt.front() == '\t' || stmt.front() == '\r' || stmt.front() == '\n')) stmt.remove_prefix(1);
                         if (stmt.empty() || stmt[0] == '0') continue; // '0 ...' is macro comment
-                        // Variable assignment $K=<expr> or primitive code,e1,e2,...
-                        if (stmt[0] == '$') continue;
+                        // Variable assignment $K=<expr>, kept in order: it may use the variables set before it
+                        if (stmt[0] == '$') {
+                            const size_t eq = stmt.find('=');
+                            if (eq == std::string_view::npos) continue;
+                            GerberMacroPrim asg;
+                            asg.code = -1;
+                            for (size_t k = 1; k < eq && stmt[k] >= '0' && stmt[k] <= '9'; ++k) asg.assignVar = asg.assignVar * 10 + (stmt[k] - '0');
+                            std::string ex(stmt.substr(eq + 1));
+                            ex.erase(std::remove_if(ex.begin(), ex.end(), [](char ch) { return ch == '\r' || ch == '\n'; }), ex.end());
+                            asg.exprs.push_back(std::move(ex));
+                            if (asg.assignVar >= 1 && asg.assignVar <= 999) prims.push_back(std::move(asg));
+                            continue;
+                        }
                         GerberMacroPrim gp;
                         size_t cp = 0;
                         bool firstField = true;
@@ -542,10 +555,20 @@ static bool ParseGerberRs274x(std::string_view txt, const std::wstring& ext, Par
                         } else if (macroTemplates.count(apType)) {
                             ap.kind = 4;
                             float maxExt = 0.25f;
+                            // $1..$n are the aperture's modifiers; assignments in the macro add or change variables in order
+                            std::vector<double> vars = mods;
                             for (const auto& mp : macroTemplates[apType]) {
+                                if (mp.code == -1) {
+                                    if (!mp.exprs.empty()) {
+                                        const double v = EvalGerberExpr(mp.exprs[0], vars);
+                                        if (vars.size() < static_cast<size_t>(mp.assignVar)) vars.resize(static_cast<size_t>(mp.assignVar), 0.0);
+                                        vars[static_cast<size_t>(mp.assignVar - 1)] = std::isfinite(v) ? v : 0.0;
+                                    }
+                                    continue;
+                                }
                                 std::vector<double> ev;
                                 ev.reserve(mp.exprs.size());
-                                for (const auto& ex : mp.exprs) ev.push_back(EvalGerberExpr(ex, mods));
+                                for (const auto& ex : mp.exprs) ev.push_back(EvalGerberExpr(ex, vars));
                                 auto rotPt = [](float px, float py, float deg, float& rx, float& ry) {
                                     float r = deg * 3.14159265f / 180.0f;
                                     rx = px * std::cos(r) - py * std::sin(r);
@@ -594,18 +617,44 @@ static bool ParseGerberRs274x(std::string_view txt, const std::wstring& ext, Par
                                         }
                                     }
                                 } else if (mp.code == 5 && ev.size() >= 6 && ev[0] > 0.5) { // Polygon: exp, nVerts, cx, cy, diam, rot
+                                    // the first vertex lies on +X from the centre; the rotation turns the whole primitive about the
+                                    // macro origin (0,0), like every other primitive's
                                     int nv = std::clamp(static_cast<int>(ev[1]), 3, 24);
                                     float cx = static_cast<float>(ev[2]) * uMm;
                                     float cy = static_cast<float>(ev[3]) * uMm;
                                     float r = std::max(0.03f, static_cast<float>(ev[4]) * uMm * 0.5f);
                                     float deg = static_cast<float>(ev[5]);
                                     for (int k = 0; k < nv; ++k) {
-                                        float a0 = (deg * 3.14159265f / 180.0f) + 6.2831853f * static_cast<float>(k) / static_cast<float>(nv);
-                                        float a1 = (deg * 3.14159265f / 180.0f) + 6.2831853f * static_cast<float>(k + 1) / static_cast<float>(nv);
-                                        ap.macroSegs.push_back({ cx + std::cos(a0) * r, cy + std::sin(a0) * r,
-                                                                 cx + std::cos(a1) * r, cy + std::sin(a1) * r, r * 0.45f, activeLayer, 0 });
+                                        float a0 = 6.2831853f * static_cast<float>(k) / static_cast<float>(nv);
+                                        float a1 = 6.2831853f * static_cast<float>(k + 1) / static_cast<float>(nv);
+                                        float x1 = cx + std::cos(a0) * r, y1 = cy + std::sin(a0) * r;
+                                        float x2 = cx + std::cos(a1) * r, y2 = cy + std::sin(a1) * r;
+                                        rotPt(x1, y1, deg, x1, y1);
+                                        rotPt(x2, y2, deg, x2, y2);
+                                        ap.macroSegs.push_back({ x1, y1, x2, y2, r * 0.45f, activeLayer, 0 });
                                     }
                                     maxExt = std::max(maxExt, std::hypot(cx, cy) + r);
+                                } else if (mp.code == 6 && ev.size() >= 9) { // Moire: cx, cy, outerD, ringThick, gap, maxRings, crossThick, crossLen, rot
+                                    float cx = static_cast<float>(ev[0]) * uMm;
+                                    float cy = static_cast<float>(ev[1]) * uMm;
+                                    const float deg = static_cast<float>(ev[8]);
+                                    rotPt(cx, cy, deg, cx, cy);
+                                    const float thick = std::max(0.02f, static_cast<float>(ev[3]) * uMm);
+                                    const float gap = std::max(0.0f, static_cast<float>(ev[4]) * uMm);
+                                    float outerR = static_cast<float>(ev[2]) * uMm * 0.5f;
+                                    const int rings = std::clamp(static_cast<int>(ev[5]), 0, 32);
+                                    for (int k = 0; k < rings && outerR - thick * 0.5f > 0.0f; ++k) {
+                                        ap.macroCircles.push_back({ cx, cy, outerR - thick * 0.5f, thick, false, activeLayer });
+                                        outerR -= thick + gap;
+                                    }
+                                    const float cw = std::max(0.02f, static_cast<float>(ev[6]) * uMm);
+                                    const float half = static_cast<float>(ev[7]) * uMm * 0.5f;
+                                    for (int k = 0; k < 2 && half > 0.0f; ++k) {
+                                        float dx = k ? 0.0f : half, dy = k ? half : 0.0f;
+                                        rotPt(dx, dy, deg, dx, dy);
+                                        ap.macroSegs.push_back({ cx - dx, cy - dy, cx + dx, cy + dy, cw, activeLayer, 0 });
+                                    }
+                                    maxExt = std::max(maxExt, std::hypot(cx, cy) + std::max(static_cast<float>(ev[2]) * uMm * 0.5f, half));
                                 } else if (mp.code == 7 && ev.size() >= 6) { // Thermal: cx, cy, outerD, innerD, gap, rot
                                     float cx = static_cast<float>(ev[0]) * uMm;
                                     float cy = static_cast<float>(ev[1]) * uMm;
