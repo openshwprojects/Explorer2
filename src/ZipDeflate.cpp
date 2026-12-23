@@ -173,14 +173,15 @@ static const uint8_t kLenExtra[29] = {
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
     3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
 };
-static const uint16_t kDistBase[30] = {
+// The last two are Deflate64's alone, whose window has 64 KB
+static const uint32_t kDistBase[32] = {
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
     257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
-    8193, 12289, 16385, 24577
+    8193, 12289, 16385, 24577, 32769, 49153
 };
-static const uint8_t kDistExtra[30] = {
+static const uint8_t kDistExtra[32] = {
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14
 };
 static const uint8_t kCodeLenOrder[19] = {
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
@@ -339,6 +340,9 @@ bool DecompressZipPayloadBuffer(
     if (method == 8u) { // Deflate
         return InflateRaw(payload, compSz, outBytes, maxOutputBytes);
     }
+    if (method == 9u) { // Deflate64, which Windows' own ZIP folders use for files over 2 GB
+        return InflateRaw64(payload, compSz, outBytes, maxOutputBytes);
+    }
     if (method == 10u) { // PKWARE Data Compression Library "implode"
         return PkwareDcl::Explode(payload, compSz, outBytes, static_cast<size_t>(expectedUncompSz));
     }
@@ -382,8 +386,10 @@ bool InflateCore(
     std::vector<uint8_t>& outData,
     size_t maxOutputBytes,
     size_t* outBytesConsumed,
-    const uint8_t (&codeLenOrder)[19])
+    const uint8_t (&codeLenOrder)[19],
+    bool deflate64 = false)
 {
+    const int distCodes = deflate64 ? 32 : 30;
     if (outBytesConsumed) *outBytesConsumed = 0;
     if (!src || srcLen == 0) return false;
 
@@ -428,7 +434,7 @@ bool InflateCore(
                 int hlit = static_cast<int>(bs.ReadBits(5)) + 257;
                 int hdist = static_cast<int>(bs.ReadBits(5)) + 1;
                 int hclen = static_cast<int>(bs.ReadBits(4)) + 4;
-                if (hlit > 286 || hdist > 30) return false;
+                if (hlit > 286 || hdist > distCodes) return false;
 
                 uint8_t codeLenLengths[19] = {};
                 for (int i = 0; i < hclen; ++i) {
@@ -477,10 +483,11 @@ bool InflateCore(
                 } else {
                     int lenIdx = sym - 257;
                     if (lenIdx < 0 || lenIdx >= 29) return false;
-                    uint32_t matchLen = kLenBase[lenIdx] + bs.ReadBits(kLenExtra[lenIdx]);
+                    // Deflate64's last length code has 16 bits after it, for up to 65538 bytes
+                    uint32_t matchLen = deflate64 && lenIdx == 28 ? 3u + bs.ReadBits(16) : kLenBase[lenIdx] + bs.ReadBits(kLenExtra[lenIdx]);
 
                     int distSym = distTable.Decode(bs);
-                    if (distSym < 0 || distSym >= 30) return false;
+                    if (distSym < 0 || distSym >= distCodes) return false;
                     uint32_t matchDist = kDistBase[distSym] + bs.ReadBits(kDistExtra[distSym]);
                     if (bs.overrun) return false;
                     if (matchDist == 0 || matchDist > outData.size()) return false;
@@ -522,6 +529,16 @@ bool InflateRawReordered(
 {
     outData.clear();
     return InflateCore(src, srcLen, outData, maxOutputBytes, nullptr, codeLenOrder);
+}
+
+bool InflateRaw64(
+    const uint8_t* src,
+    size_t srcLen,
+    std::vector<uint8_t>& outData,
+    size_t maxOutputBytes)
+{
+    outData.clear();
+    return InflateCore(src, srcLen, outData, maxOutputBytes, nullptr, kCodeLenOrder, true);
 }
 
 bool InflateRaw(

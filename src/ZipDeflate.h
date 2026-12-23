@@ -23,7 +23,7 @@ struct ArchiveItemMeta {
     uint64_t compressedSize = 0;
     uint64_t localHeaderOffset = 0;
     uint32_t crc32 = 0;
-    uint16_t compressionMethod = 0; // 0=Store, 8=Deflate, 12=BZip2, 14=LZMA, 93=Zstd, 95=XZ
+    uint16_t compressionMethod = 0; // 0=Store, 8=Deflate, 9=Deflate64, 12=BZip2, 14=LZMA, 93=Zstd, 95=XZ
     uint16_t generalFlags = 0;
     uint16_t dosTime = 0;
     uint16_t dosDate = 0;
@@ -45,6 +45,13 @@ bool InflateRawAppend(
     std::vector<uint8_t>& ioData,
     size_t maxOutputBytes = 128 * 1024 * 1024,
     size_t* outBytesConsumed = nullptr);
+
+// Decompresses raw Deflate64: matches of up to 65538 bytes from up to 64 KB back
+bool InflateRaw64(
+    const uint8_t* src,
+    size_t srcLen,
+    std::vector<uint8_t>& outData,
+    size_t maxOutputBytes = 128 * 1024 * 1024);
 
 // Raw DEFLATE whose code length codes come in another order, as ALZip's method 3 has it (a permutation of 0..18)
 bool InflateRawReordered(

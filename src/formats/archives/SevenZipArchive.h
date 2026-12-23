@@ -673,6 +673,9 @@ inline bool Decode7zFolder(
             } else if (cd.methodId == 0x040108ULL) {
                 // Deflate
                 ok = ZipDeflate::InflateRaw(inPtr, inLen, dst, maxOut);
+            } else if (cd.methodId == 0x040109ULL) {
+                // Deflate64
+                ok = ZipDeflate::InflateRaw64(inPtr, inLen, dst, maxOut);
             } else if (cd.methodId == 0x040202ULL) {
                 // BZip2
                 ok = StreamCodecs::DecompressBzip2Stream(inPtr, inLen, dst, maxOut);

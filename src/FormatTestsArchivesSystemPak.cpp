@@ -1675,6 +1675,20 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         PutU32LE(badZip.data(), 0x06054B50u);
         AssertArcRejected(tc, L"Stage15.Archives.Zip64Multicodec.RejectCorruptZip", writeArcBytes(L"corrupt.zip", badZip));
 
+        // Deflate64 as 7-Zip writes it: noise comes back after 40000 equal bytes, farther than Deflate can reach
+        std::string far64;
+        uint32_t seed = 1u;
+        for (int k = 0; k < 300; ++k) {
+            seed = (seed * 1103515245u + 12345u) & 0x7FFFFFFFu;
+            far64.push_back(static_cast<char>(seed >> 16));
+        }
+        far64 += std::string(40000u, '=') + far64;
+        for (const wchar_t* name : { L"deflate64_made_by_7zip.zip", L"deflate64_made_by_7zip.7z" }) {
+            std::vector<uint8_t> got;
+            tc.Record(ArchiveReaders::ExtractSingleEntryToMemory(JoinFsPath(sampleArcDir, name), L"far.bin", got) && BytesEqualStr(got, far64),
+                      (std::wstring(L"Stage15.Archives.Deflate64.") + (name + 23)).c_str());
+        }
+
         // A name in the DOS code page, the same byte as one of UTF-8 without its flag, and the flag itself
         std::vector<uint8_t> named, directory;
         auto addNamed = [&](uint8_t madeBy, uint16_t flags, const std::string& name) {
