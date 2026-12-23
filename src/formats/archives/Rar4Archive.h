@@ -180,7 +180,7 @@ inline bool ListFiles(const uint8_t* data, size_t size, std::vector<FileBlock>& 
                     item.crc32             = fileCrc;
                     item.dosTime           = static_cast<uint16_t>(ftime & 0xFFFFu);
                     item.dosDate           = static_cast<uint16_t>((ftime >> 16u) & 0xFFFFu);
-                    item.isDirectory       = ((headFlags & 0x00E0u) == 0x00E0u) || ((attr & 0x10u) != 0u);
+                    item.isDirectory       = ((headFlags & 0x00E0u) == 0x00E0u) || (host < 3u && (attr & 0x10u) != 0u); // from 3 on, 10h is a Unix permission
                     item.rawDataOffset     = hdrEnd;
                     item.compressionMethod = file.encrypted ? 99u : method;
                     files.push_back(std::move(file));

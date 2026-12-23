@@ -1891,20 +1891,24 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         tc.Record(changed == 4u && unpacked == 1u, L"Stage15.Archives.Rar4Compressed.SolidAcrossVersionsRefused",
                   std::to_wstring(changed) + L" headers, " + std::to_wstring(unpacked) + L" unpacked");
 
-        // Names without the Unicode flag are in the DOS code page, 82h is an accented e; encrypted files are marked
+        // Names without the Unicode flag are in the DOS code page, 82h is an accented e; encrypted files are marked; in
+        // an archive made on Unix the attributes are a mode (here 0664), which is not to be taken for a folder
         std::vector<uint8_t> dos = { 'R', 'a', 'r', '!', 0x1Au, 0x07u, 0x00u, 0u, 0u, 0x73u, 0u, 0u, 13u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
         for (const uint8_t flags : { uint8_t{ 0u }, uint8_t{ 4u } }) {
             const uint8_t head[] = { 0u, 0u, 0x74u, flags, 0x80u, 37u, 0u, 1u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0x43u, 0xBEu, 0xB7u, 0xE8u,
                                      0u, 0u, 0x21u, 0x20u, 20u, 0x30u, 5u, 0u, 0x20u, 0u, 0u, 0u, 'n', 0x82u, '.', flags ? uint8_t{ '2' } : uint8_t{ '1' }, 'x', 'a' };
             dos.insert(dos.end(), head, head + sizeof(head));
         }
+        dos.insert(dos.end(), { 0u, 0u, 0x74u, 0u, 0x80u, 33u, 0u, 1u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 3u, 0x43u, 0xBEu, 0xB7u, 0xE8u,
+                                0u, 0u, 0x21u, 0x20u, 20u, 0x30u, 1u, 0u, 0xB4u, 0x81u, 0u, 0u, 'u', 'a' });
         ArchiveSummaryInfo dosInfo;
         std::vector<uint8_t> plain, secret;
         const std::wstring dosPath = writeArcBytes(L"dosname.rar", dos);
-        const bool dosOk = ArchiveReaders::InspectArchiveFile(dosPath, dosInfo) && dosInfo.entries.size() == 2u && dosInfo.entries[0].pathInArchive == L"n\u00E9.1x" &&
+        const bool dosOk = ArchiveReaders::InspectArchiveFile(dosPath, dosInfo) && dosInfo.entries.size() == 3u && !dosInfo.entries[2].isDirectory && dosInfo.entries[0].pathInArchive == L"n\u00E9.1x" &&
                            dosInfo.entries[1].compressionMethod == 99u && ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"n\u00E9.1x", plain) &&
-                           BytesEqualStr(plain, "a") && !ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"n\u00E9.2x", secret);
-        tc.Record(dosOk, L"Stage15.Archives.Rar4.DosNamesAndEncryptedFiles", dosInfo.entries.empty() ? L"no entries" : dosInfo.entries[0].pathInArchive);
+                           BytesEqualStr(plain, "a") && ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"u", plain) && BytesEqualStr(plain, "a") &&
+                           !ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"n\u00E9.2x", secret);
+        tc.Record(dosOk, L"Stage15.Archives.Rar4.DosNamesEncryptedAndUnixFiles", dosInfo.entries.empty() ? L"no entries" : dosInfo.entries[0].pathInArchive);
     }
 
     // 2.3 7-Zip Solid BCJ2 (0x0303011B) 4-Stream x86 Reassembler (.7z)
