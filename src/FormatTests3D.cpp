@@ -5216,6 +5216,56 @@ void RunFormatTests3D(TestCounter& tc) {
                   L"Stage15.3D.JT.Iso14306TriStripSetInt32CdpBitlengthLag1AndHuffman",
                   L"vertsA=" + std::to_wstring(mJtA.rawVertexCount) + L" maxYA=" + std::to_wstring(mJtA.bboxMax.y) +
                   L" vertsB=" + std::to_wstring(mJtB.rawVertexCount));
+
+        // Shape LOD segments (type 7 = LOD0, 8 = LOD1, ...) hold the same shapes at falling detail: only the finest one
+        // present is drawn. LOD0 here is file B's 3-triangle strip, LOD1 file A's 4 triangles
+        {
+            auto makeSeg = [&](const uint8_t* guid, uint32_t segType, const std::vector<uint8_t>& elemPayload) {
+                ByteWriter fullElem;
+                fullElem.I32LE(static_cast<int32_t>(17u + elemPayload.size()));
+                fullElem.U32LE(0x10dd10abu);
+                fullElem.U16LE(0x2ac8u);
+                fullElem.U16LE(0x11d1u);
+                const uint8_t gb[8] = { 0x9bu, 0x6bu, 0x00u, 0x80u, 0xc7u, 0xbbu, 0x59u, 0x97u };
+                fullElem.Bytes(gb, 8);
+                fullElem.U8(4u);
+                fullElem.Bytes(elemPayload.data(), elemPayload.size());
+                auto zBytes = tfZlibWrap(fullElem.buf.data(), fullElem.buf.size());
+                ByteWriter seg;
+                seg.Bytes(guid, 16);
+                seg.I32LE(static_cast<int32_t>(segType));
+                seg.U32LE(static_cast<uint32_t>(24u + 9u + zBytes.size()));
+                seg.U32LE(2u);
+                seg.U32LE(static_cast<uint32_t>(zBytes.size() + 1u));
+                seg.U8(2u);
+                seg.Bytes(zBytes.data(), zBytes.size());
+                return seg.buf;
+            };
+            const uint8_t g0[16] = { 1,2,3,4, 5,6, 7,8, 9,10,11,12,13,14,15,16 };
+            const uint8_t g1[16] = { 21,22,23,24, 25,26, 27,28, 29,30,31,32,33,34,35,36 };
+            const auto s0 = makeSeg(g0, 7u, bodyB.buf);
+            const auto s1 = makeSeg(g1, 8u, bodyA.buf);
+            ByteWriter jt;
+            std::string ver80(80, ' ');
+            std::memcpy(ver80.data(), "Version 9.5 JT", 14);
+            ver80[78] = '\r'; ver80[79] = '\n';
+            jt.Bytes(ver80.data(), 80);
+            jt.U8(0u);
+            jt.I32LE(0);
+            jt.U32LE(105u);
+            jt.Bytes(g0, 16);
+            const uint32_t seg0Off = 105u + 4u + 2u * 28u, seg1Off = seg0Off + static_cast<uint32_t>(s0.size());
+            jt.U32LE(2u);
+            jt.Bytes(g0, 16); jt.U32LE(seg0Off); jt.U32LE(static_cast<uint32_t>(s0.size())); jt.U32LE(7u << 24u);
+            jt.Bytes(g1, 16); jt.U32LE(seg1Off); jt.U32LE(static_cast<uint32_t>(s1.size())); jt.U32LE(8u << 24u);
+            jt.Bytes(s0.data(), s0.size());
+            jt.Bytes(s1.data(), s1.size());
+            LoadedMesh3D mLod;
+            const bool okLod = Model3DViewer::InspectMeshFile(writeBytes(L"two_lods.jt", jt.buf), mLod) && mLod.loadedOk &&
+                               mLod.rawTriangleCount == 3 && std::fabs(mLod.bboxMax.y - 15.0f) < 0.02f;
+            tc.Record(okLod, L"Stage15.3D.JT.OnlyFinestShapeLodDrawn",
+                      L"tris=" + std::to_wstring(mLod.rawTriangleCount) + L" maxY=" + std::to_wstring(mLod.bboxMax.y));
+        }
     }
 
     // ========================================================================

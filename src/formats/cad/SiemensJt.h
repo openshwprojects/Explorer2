@@ -887,6 +887,15 @@ inline bool ParseSiemensJt(const uint8_t* data, size_t size, const std::wstring&
         }
         mesh.formatName = L"Siemens JT Open CAD Assembly (.jt)";
 
+        // Segment types 7..16 are Shape LOD0..LOD9: the same shapes at falling detail. Only the finest level present
+        // is drawn; the coarser ones would lie on top of it
+        uint32_t finestLod = 0;
+        for (uint32_t e = 0; e < entryCount; ++e) {
+            const uint8_t* ep = data + static_cast<size_t>(tocOffset) + 4 + static_cast<size_t>(e) * entryStride;
+            const uint32_t t = (((majorVer >= 10) ? rdU32(ep + 28) : rdU32(ep + 24)) >> 24) & 0xFFu;
+            if (t >= 7u && t <= 16u && (finestLod == 0 || t < finestLod)) finestLod = t;
+        }
+
         for (uint32_t e = 0; e < entryCount; ++e) {
             const uint8_t* ep = data + static_cast<size_t>(tocOffset) + 4 + static_cast<size_t>(e) * entryStride;
             uint64_t segOff = (majorVer >= 10) ? rdU64(ep + 16) : static_cast<uint64_t>(rdU32(ep + 16));
@@ -894,7 +903,7 @@ inline bool ParseSiemensJt(const uint8_t* data, size_t size, const std::wstring&
             uint32_t segAttr= (majorVer >= 10) ? rdU32(ep + 28) : rdU32(ep + 24);
             uint32_t segType = (segAttr >> 24) & 0xFFu;
             // Shape / Tri-Strip Set / PolyLine / Wireframe LOD segment types: 4, 6..16, 18
-            bool isShapeSeg = (segType == 4u || (segType >= 6u && segType <= 16u) || segType == 18u);
+            bool isShapeSeg = (segType == 4u || segType == 6u || segType == finestLod || segType == 18u);
             if (!isShapeSeg || segLen < 28u || segOff + segLen > size) continue;
 
             const uint8_t* sp = data + static_cast<size_t>(segOff);
