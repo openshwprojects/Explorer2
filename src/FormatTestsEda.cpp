@@ -1257,6 +1257,53 @@ void RunFormatTestsEda(TestCounter& tc) {
                   L" cross=" + std::to_wstring(crossHair) + L" rings=" + std::to_wstring(rings));
     }
 
+    // EasyEDA Standard PCB: an ARC follows its SVG arc (quarter circle of radius 100 units around 0,0), a COPPERAREA is
+    // read with its own field order (stroke, layer, net, path), a region's arc is flattened instead of its numbers
+    // being taken for points, a HOLE is drawn
+    {
+        const std::string json =
+            "{\"head\":{\"docType\":\"3\",\"editorVersion\":\"6.5.40\"},\"canvas\":\"CA~1000~1000\",\"shape\":["
+            "\"ARC~2~3~~M 100 0 A 100 100 0 0 1 0 100~~gge1~0\","
+            "\"COPPERAREA~1~2~GND~M 0 200 L 100 200 L 100 300 Z~1~solid~gge2~spoke~none~[]~0\","
+            "\"SOLIDREGION~1~~M 300 0 L 400 0 A 50 50 0 0 1 400 100 L 300 100 Z~solid~gge3~~~~0\","
+            "\"HOLE~500~500~5~gge4~0\""
+            "]}";
+        ParsedEdaBoard ee;
+        const bool okE = WriteAndInspect(dir + L"\\arcs_easyeda.json", json.data(), json.size(), ee);
+        const float r = 25.4f;
+        int arcSegs = 0, areaSegs = 0, regionSegs = 0;
+        bool arcOnCircle = true, arcStart = false, arcEnd = false, regionInBox = true, regionBulge = false;
+        for (const auto& t : ee.traces) {
+            if (t.layer == EdaLayerId::TopSilk) {
+                ++arcSegs;
+                for (int k = 0; k < 2; ++k) {
+                    const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                    if (std::fabs(std::hypot(px, py) - r) > 0.02f || px < -0.02f || py > 0.02f) arcOnCircle = false;
+                    if (std::fabs(px - r) < 0.02f && std::fabs(py) < 0.02f) arcStart = true;
+                    if (std::fabs(px) < 0.02f && std::fabs(py + r) < 0.02f) arcEnd = true;
+                }
+            } else if (t.layer == EdaLayerId::BottomCopper) {
+                ++areaSegs;
+            } else if (t.layer == EdaLayerId::TopCopper) {
+                ++regionSegs;
+                for (int k = 0; k < 2; ++k) {
+                    const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                    if (px < 300 * 0.254f - 0.02f || px > 450 * 0.254f + 0.02f || py > 0.02f || py < -100 * 0.254f - 0.02f) regionInBox = false;
+                    if (std::fabs(px - 450 * 0.254f) < 0.05f && std::fabs(py + 50 * 0.254f) < 0.05f) regionBulge = true;
+                }
+            }
+        }
+        bool hole = false;
+        for (const auto& c : ee.circles) if (std::fabs(c.cx - 127.0f) < 0.02f && std::fabs(c.cy + 127.0f) < 0.02f) hole = true;
+        const bool arcOk = arcSegs >= 4 && arcOnCircle && arcStart && arcEnd;
+        const bool areaOk = areaSegs == 3;
+        const bool regionOk = regionSegs >= 6 && regionInBox && regionBulge;
+        tc.Record(okE && arcOk && areaOk && regionOk && hole, L"Stage15.Eda.EasyEda.ArcPathsCopperAreaFieldsAndHoles",
+                  L"ok=" + std::to_wstring(okE) + L" arc=" + std::to_wstring(arcOk) + L"(" + std::to_wstring(arcSegs) + L")" +
+                  L" area=" + std::to_wstring(areaSegs) + L" region=" + std::to_wstring(regionOk) + L"(" + std::to_wstring(regionSegs) + L")" +
+                  L" hole=" + std::to_wstring(hole));
+    }
+
     // Eagle XML: a part is rotated first and mirrored after that ("MR90" on the bottom turns the other way than
     // "R90"), pads keep their own rot, roundness and shape, package arcs, circles and polygons are drawn,
     // restrict layers are not; a mirrored schematic instance follows the same order

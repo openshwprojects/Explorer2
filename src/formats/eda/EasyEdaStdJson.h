@@ -22,6 +22,111 @@ inline bool IsLikelyEasyEdaJsonBytes(const uint8_t* data, size_t size) {
            (sv.find("\"schematics\"") != std::string_view::npos && sv.find("\"dataStr\"") != std::string_view::npos);
 }
 
+// An EasyEDA path ("M x y L x y A rx ry rot large sweep x y Z", also lower case, H and V) as polylines in EasyEDA
+// units. Arcs are flattened through the SVG endpoint-to-centre conversion (SVG 1.1 F.6.5); a bare list of numbers
+// ("x y x y ...") is one polyline. Each polyline ends with its first point again when the path closed it (Z).
+inline void FlattenEasyEdaPath(std::string_view d, std::vector<std::vector<std::pair<float, float>>>& out) {
+    out.clear();
+    size_t p = 0;
+    char cmd = 'L';
+    double cx = 0.0, cy = 0.0, sx = 0.0, sy = 0.0;
+    auto skipSep = [&]() { while (p < d.size() && (d[p] == ' ' || d[p] == ',' || d[p] == '\t' || d[p] == '\r' || d[p] == '\n')) ++p; };
+    auto readNum = [&](double& v) -> bool {
+        skipSep();
+        if (p >= d.size()) return false;
+        const size_t st = p;
+        if (d[p] == '-' || d[p] == '+') ++p;
+        bool digits = false;
+        while (p < d.size() && ((d[p] >= '0' && d[p] <= '9') || d[p] == '.')) { ++p; digits = true; }
+        if (digits && p < d.size() && (d[p] == 'e' || d[p] == 'E')) {
+            ++p;
+            if (p < d.size() && (d[p] == '-' || d[p] == '+')) ++p;
+            while (p < d.size() && d[p] >= '0' && d[p] <= '9') ++p;
+        }
+        if (!digits) { p = st; return false; }
+        char buf[64] = {};
+        std::memcpy(buf, d.data() + st, std::min<size_t>(p - st, 63));
+        v = std::strtod(buf, nullptr);
+        return std::isfinite(v);
+    };
+    auto lineTo = [&](double x, double y) {
+        if (out.empty()) out.push_back({ { static_cast<float>(cx), static_cast<float>(cy) } });
+        if (out.back().size() < 100000) out.back().push_back({ static_cast<float>(x), static_cast<float>(y) });
+        cx = x; cy = y;
+    };
+    size_t guard = 0;
+    while (p < d.size() && ++guard < 400000) {
+        skipSep();
+        if (p >= d.size()) break;
+        const char c = d[p];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            cmd = c;
+            ++p;
+            if (cmd == 'Z' || cmd == 'z') {
+                if (!out.empty() && out.back().size() >= 2) lineTo(sx, sy);
+                cx = sx; cy = sy;
+                cmd = 'L';
+            }
+            continue;
+        }
+        const bool rel = (cmd >= 'a' && cmd <= 'z');
+        const char up = static_cast<char>(std::toupper(static_cast<unsigned char>(cmd)));
+        double a1 = 0.0, a2 = 0.0;
+        if (up == 'M') {
+            if (!readNum(a1) || !readNum(a2)) break;
+            cx = rel ? cx + a1 : a1; cy = rel ? cy + a2 : a2;
+            sx = cx; sy = cy;
+            if (out.size() < 4096) out.push_back({ { static_cast<float>(cx), static_cast<float>(cy) } });
+            cmd = rel ? 'l' : 'L'; // further pairs after a moveto are lines
+        } else if (up == 'L') {
+            if (!readNum(a1) || !readNum(a2)) break;
+            lineTo(rel ? cx + a1 : a1, rel ? cy + a2 : a2);
+        } else if (up == 'H') {
+            if (!readNum(a1)) break;
+            lineTo(rel ? cx + a1 : a1, cy);
+        } else if (up == 'V') {
+            if (!readNum(a1)) break;
+            lineTo(cx, rel ? cy + a1 : a1);
+        } else if (up == 'A') {
+            double rx = 0.0, ry = 0.0, rot = 0.0, large = 0.0, sweep = 0.0, x = 0.0, y = 0.0;
+            if (!readNum(rx) || !readNum(ry) || !readNum(rot) || !readNum(large) || !readNum(sweep) || !readNum(x) || !readNum(y)) break;
+            if (rel) { x += cx; y += cy; }
+            rx = std::fabs(rx); ry = std::fabs(ry);
+            if (rx < 1e-9 || ry < 1e-9 || (std::fabs(x - cx) < 1e-9 && std::fabs(y - cy) < 1e-9)) { lineTo(x, y); continue; }
+            const double phi = rot * 3.14159265358979323846 / 180.0, cp = std::cos(phi), sp = std::sin(phi);
+            const double dx = (cx - x) / 2.0, dy = (cy - y) / 2.0;
+            const double x1 = cp * dx + sp * dy, y1 = -sp * dx + cp * dy;
+            const double lam = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+            if (lam > 1.0) { rx *= std::sqrt(lam); ry *= std::sqrt(lam); }
+            const double num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+            const double den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+            double co = (den > 0.0) ? std::sqrt(std::max(0.0, num / den)) : 0.0;
+            if ((large != 0.0) == (sweep != 0.0)) co = -co;
+            const double cxp = co * rx * y1 / ry, cyp = -co * ry * x1 / rx;
+            const double ccx = cp * cxp - sp * cyp + (cx + x) / 2.0, ccy = sp * cxp + cp * cyp + (cy + y) / 2.0;
+            auto ang = [](double ux, double uy, double vx, double vy) {
+                return std::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+            };
+            const double th1 = ang(1.0, 0.0, (x1 - cxp) / rx, (y1 - cyp) / ry);
+            double dth = ang((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry);
+            if (sweep == 0.0 && dth > 0.0) dth -= 2.0 * 3.14159265358979323846;
+            else if (sweep != 0.0 && dth < 0.0) dth += 2.0 * 3.14159265358979323846;
+            const int segs = std::clamp(static_cast<int>(std::ceil(std::fabs(dth) / (3.14159265358979323846 / 18.0))), 2, 72);
+            for (int k = 1; k <= segs; ++k) {
+                const double t = th1 + dth * k / segs;
+                const double ex = rx * std::cos(t), ey = ry * std::sin(t);
+                if (k == segs) lineTo(x, y);
+                else lineTo(cp * ex - sp * ey + ccx, sp * ex + cp * ey + ccy);
+            }
+        } else {
+            // a command this flattener does not draw (C, Q, S, T): skip its numbers
+            double skip = 0.0;
+            if (!readNum(skip)) ++p;
+        }
+    }
+    out.erase(std::remove_if(out.begin(), out.end(), [](const std::vector<std::pair<float, float>>& pl) { return pl.size() < 2; }), out.end());
+}
+
 // Parse EasyEDA Standard JSON ("head": {"docType": "1".."6"}, "shape": [ "TRACK~...", "PAD~...", "LIB~...", ... ])
 inline bool ParseEasyEdaStandardJson(std::string_view sv, ParsedEdaBoard& out) {
     using namespace DetailEasyEda;
@@ -71,6 +176,18 @@ inline bool ParseEasyEdaStandardJson(std::string_view sv, ParsedEdaBoard& out) {
         int id = static_cast<int>(netIds.size() + 1);
         netIds[std::move(s)] = id;
         return id;
+    };
+
+    // a path's polylines as segments (EasyEDA y grows downwards, the board's upwards)
+    auto emitPath = [&](std::string_view d, float width, EdaLayerId lid, int netId) {
+        std::vector<std::vector<std::pair<float, float>>> polys;
+        FlattenEasyEdaPath(d, polys);
+        for (const auto& pl : polys) {
+            for (size_t i = 0; i + 1 < pl.size() && out.traces.size() < 120000; ++i) {
+                out.traces.push_back({ pl[i].first * kScale, -pl[i].second * kScale,
+                                       pl[i + 1].first * kScale, -pl[i + 1].second * kScale, width, lid, netId });
+            }
+        }
     };
 
     auto processPcbPrim = [&](std::string_view prim, std::string* ioRefDes, std::string* ioVal) {
@@ -123,18 +240,27 @@ inline bool ParseEasyEdaStandardJson(std::string_view sv, ParsedEdaBoard& out) {
             float sw = std::clamp(ParseF32Sv(f[4], 1.0f) * kScale, 0.08f, 2.0f);
             EdaLayerId lid = MapEasyEdaStdLayer(std::atoi(std::string(f[5]).c_str()));
             out.circles.push_back({ cx, cy, r, sw, false, lid });
-        } else if ((cmd == "SOLIDREGION" || cmd == "COPPERAREA") && f.size() >= 4) {
-            EdaLayerId lid = MapEasyEdaStdLayer(std::atoi(std::string(f[1]).c_str()));
-            int nid = getNetId(f[2]);
-            std::vector<float> pts;
-            ParseSpaceFloats(f[3], pts);
-            for (size_t i = 0; i + 3 < pts.size() && out.traces.size() < 120000; i += 2) {
-                out.traces.push_back({ pts[i] * kScale, -pts[i + 1] * kScale,
-                                       pts[i + 2] * kScale, -pts[i + 3] * kScale, 0.18f, lid, nid });
-            }
-            if (pts.size() >= 6) {
-                out.traces.push_back({ pts[pts.size() - 2] * kScale, -pts[pts.size() - 1] * kScale,
-                                       pts[0] * kScale, -pts[1] * kScale, 0.18f, lid, nid });
+        } else if (cmd == "ARC" && f.size() >= 5) {
+            // ARC~strokeWidth~layerId~net~path (M x y A rx ry rot large sweep x y)~helperDots~id~locked
+            const float w = std::clamp(ParseF32Sv(f[1], 1.0f) * kScale, 0.08f, 4.0f);
+            emitPath(f[4], w, MapEasyEdaStdLayer(std::atoi(std::string(f[2]).c_str())), getNetId(f[3]));
+        } else if (cmd == "HOLE" && f.size() >= 4) {
+            // HOLE~x~y~radius~id~locked: an unplated hole
+            const float hx = ParseF32Sv(f[1]) * kScale, hy = -ParseF32Sv(f[2]) * kScale;
+            const float hr = std::max(0.05f, ParseF32Sv(f[3], 1.0f) * kScale);
+            out.circles.push_back({ hx, hy, hr, 0.1f, true, EdaLayerId::Drills });
+        } else if ((cmd == "SOLIDREGION" && f.size() >= 4) || (cmd == "COPPERAREA" && f.size() >= 5)) {
+            // SOLIDREGION~layerId~net~path~type~id; COPPERAREA~strokeWidth~layerId~net~path~clearance~fillStyle~id..
+            const bool area = (cmd == "COPPERAREA");
+            const EdaLayerId lid = MapEasyEdaStdLayer(std::atoi(std::string(f[area ? 2 : 1]).c_str()));
+            const int nid = getNetId(f[area ? 3 : 2]);
+            std::string path(f[area ? 4 : 3]);
+            const size_t firstNonSpace = path.find_first_not_of(" \t");
+            if (firstNonSpace != std::string::npos && std::isdigit(static_cast<unsigned char>(path[firstNonSpace])) == 0 &&
+                path[firstNonSpace] != '-' && path[firstNonSpace] != '.') {
+                emitPath(path, 0.18f, lid, nid);
+            } else {
+                emitPath("M " + path + " Z", 0.18f, lid, nid); // a bare point list is a closed outline too
             }
         } else if (cmd == "TEXT" && f.size() >= 11) {
             std::string_view tType = f[1]; // P=Prefix/RefDes, N=Name/Value, L=Label
@@ -155,7 +281,13 @@ inline bool ParseEasyEdaStandardJson(std::string_view sv, ParsedEdaBoard& out) {
         if (f.size() < 2) return;
         std::string_view cmd = f[0];
 
-        if ((cmd == "W" || cmd == "B" || cmd == "PL") && f.size() >= 2) {
+        if ((cmd == "A" || cmd == "PT") && f.size() >= 2) {
+            // A~path (M x y A rx ry rot large sweep x y)~..., PT~path~...: symbol arcs and paths
+            emitPath(f[1], 0.22f, EdaLayerId::SchSymbol, 0);
+        } else if (cmd == "PG" && f.size() >= 2) {
+            // PG~x y x y ...~...: a closed polygon
+            emitPath("M " + std::string(f[1]) + " Z", 0.22f, EdaLayerId::SchSymbol, 0);
+        } else if ((cmd == "W" || cmd == "B" || cmd == "PL") && f.size() >= 2) {
             std::vector<float> pts;
             ParseSpaceFloats(f[1], pts);
             EdaLayerId lid = (cmd == "PL") ? EdaLayerId::SchSymbol : EdaLayerId::SchWire;
