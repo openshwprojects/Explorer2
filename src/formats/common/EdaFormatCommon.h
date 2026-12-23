@@ -2154,18 +2154,6 @@ inline EdaLayerId MapEasyEdaStdLayer(int layerId) {
     return EdaLayerId::TopSilk;
 }
 
-inline EdaLayerId MapEasyEdaProLayer(int layerId) {
-    // EasyEDA Pro layer IDs: 1=TopLayer, 2=BottomLayer, 3=TopSilk, 4=BottomSilk, 11=BoardOutline, 12=MultiLayer, 15..46=InnerLayer
-    if (layerId == 1) return EdaLayerId::TopCopper;
-    if (layerId == 2) return EdaLayerId::BottomCopper;
-    if (layerId == 3) return EdaLayerId::TopSilk;
-    if (layerId == 4) return EdaLayerId::BottomSilk;
-    if (layerId == 11 || layerId == 47 || layerId == 48) return EdaLayerId::EdgeCuts;
-    if (layerId == 12) return EdaLayerId::PadsThrough;
-    if (layerId >= 15 && layerId <= 46) return EdaLayerId::InnerCopper;
-    return EdaLayerId::TopCopper;
-}
-
 // EasyEDA documents and JSON-Lines records are read with the shared JSON reader (JsonDom.h)
 using JVal = ::Explorer2::Json::Value;
 

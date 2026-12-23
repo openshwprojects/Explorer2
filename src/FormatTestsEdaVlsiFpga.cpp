@@ -662,14 +662,68 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   L"Stage15.Eda.EasyEda.StandardSchJson");
 
         tc.Record(okProPcb && proPcb.valid && proPcb.components.size() == 2 &&
-                  proPcb.pads.size() == 7 && proPcb.vias.size() == 1 &&
-                  okProSch && proSch.valid && proSch.components.size() == 1 && proSch.pads.size() == 3,
+                  proPcb.pads.size() == 1 && proPcb.vias.size() == 1 &&
+                  okProSch && proSch.valid && proSch.components.size() == 1 && proSch.pads.empty(),
                   L"Stage15.Eda.EasyEda.ProEpcbAndEschJsonLines");
 
         tc.Record(okProEpro && proEpro.valid && proEpro.components.size() == 2 &&
                   proEpro.formatTitle.find(L"CH340N_USB_UART_Pro") != std::wstring::npos &&
                   okProEprj && proEprj.valid && !proEprj.components.empty(),
                   L"Stage15.Eda.EasyEda.ProEproZipAndEprjManifest");
+
+        // EasyEDA Pro as the editor writes it (fields as KiCad's importer reads them): footprints and symbols by uuid through
+        // the project's devices, a bottom part turned over before its rotation, net names by PAD_NET, arcs by a signed
+        // angle (ten times larger in FILLs), poured copper in tenths with its holes; a symbol is turned first, mirrored after
+        {
+            auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.005f && std::fabs(ay - by) < 0.005f; };
+            auto padAt = [&](const ParsedEdaBoard& b, float x, float y) -> const EdaPadPrim* {
+                for (const auto& pd : b.pads) if (at(pd.x, pd.y, x, y)) return &pd;
+                return nullptr;
+            };
+            constexpr float k = 0.0254f;
+            const EdaPadPrim* u1p1 = padAt(proEpro, 725 * k, 594 * k);
+            const EdaPadPrim* d1p1 = padAt(proEpro, 1660 * k, 660 * k);
+            const EdaPadPrim* th = padAt(proEpro, 200 * k, 1200 * k);
+            const bool padsOk = proEpro.pads.size() == 11 &&
+                                u1p1 && u1p1->pinName == L"1" && u1p1->netName == L"VCC_3V3" && u1p1->layer == EdaLayerId::TopCopper && u1p1->shape == 1 &&
+                                std::fabs(u1p1->w - 60 * k) < 0.001f && std::fabs(u1p1->rotDeg - 90.0f) < 0.01f &&
+                                d1p1 && d1p1->pinName == L"1" && d1p1->netName == L"UART_TX" && d1p1->layer == EdaLayerId::BottomCopper &&
+                                th && th->shape == 0 && std::fabs(th->drill - 36 * k) < 0.001f && th->layer == EdaLayerId::PadsThrough;
+            const bool partsOk = proEpro.components.size() == 2 && proEpro.components[0].refDes == L"U1" && proEpro.components[0].value == L"CH340N" &&
+                                 proEpro.components[1].refDes == L"D1" && proEpro.components[1].value == L"GREEN" && proEpro.components[1].bottomSide;
+            const bool viaOk = proEpro.vias.size() == 1 && at(proEpro.vias[0].x, proEpro.vias[0].y, 1200 * k, 675 * k) &&
+                               std::fabs(proEpro.vias[0].diameter - 24 * k) < 0.001f && std::fabs(proEpro.vias[0].drill - 12 * k) < 0.001f;
+            int arcSegs = 0, edge = 0;
+            bool arcOk = true, fillBulge = false, holeClear = true, copperLeft = false, line = false;
+            for (const auto& t : proEpro.traces) {
+                if (t.layer == EdaLayerId::EdgeCuts) ++edge;
+                if (t.layer == EdaLayerId::TopCopper && std::fabs(t.width - 10 * k) < 0.001f) {
+                    ++arcSegs; // quarter circle counter-clockwise around (1000, 400), radius 200
+                    if (std::fabs(std::hypot(t.x1 - 1000 * k, t.y1 - 400 * k) - 200 * k) > 0.01f || t.x1 < 999 * k || t.y1 > 401 * k) arcOk = false;
+                }
+                if (t.layer == EdaLayerId::TopCopper && at(t.x1, t.y1, 400 * k, 400 * k)) fillBulge = true;
+                if (t.layer == EdaLayerId::TopCopper && at(t.x1, t.y1, 775 * k, 594 * k) && at(t.x2, t.y2, 1200 * k, 675 * k) && std::fabs(t.width - 12 * k) < 0.001f) line = true;
+                if (t.layer == EdaLayerId::BottomCopper && std::fabs(t.y1 - t.y2) < 1e-4f && std::fabs(t.y1 - 300 * k) < 60 * k) {
+                    if (std::min(t.x1, t.x2) < 500 * k && std::max(t.x1, t.x2) > 500 * k) holeClear = false;
+                    if (std::min(t.x1, t.x2) < 150 * k) copperLeft = true;
+                }
+            }
+            const bool copperOk = arcSegs == 9 && arcOk && fillBulge && holeClear && copperLeft && line && edge == 4;
+
+            ParsedEdaBoard sheets;
+            const bool okSheets = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_sheets.epro", sheets);
+            const EdaPadPrim* vcc = padAt(sheets, 20 * 0.254f, 190 * 0.254f);
+            bool wire = false, gndLabel = false;
+            for (const auto& t : sheets.traces) if (t.layer == EdaLayerId::SchWire && at(t.x1, t.y1, 20 * 0.254f, 190 * 0.254f) && at(t.x2, t.y2, 20 * 0.254f, 100 * 0.254f)) wire = true;
+            for (const auto& l : sheets.labels) if (l.text == L"GND" && at(l.x, l.y, 100 * 0.254f, 100 * 0.254f)) gndLabel = true;
+            const bool sheetsOk = okSheets && sheets.components.size() == 1 && sheets.components[0].refDes == L"U1" && sheets.components[0].value == L"CH340N" &&
+                                  sheets.pads.size() == 3 && vcc && vcc->pinName == L"VCC" && wire && gndLabel && sheets.netCount == 1;
+            tc.Record(padsOk && partsOk && viaOk && copperOk && sheetsOk, L"Stage15.Eda.EasyEda.ProRealRecordsFootprintsCopperAndSymbols",
+                      L"pads=" + std::to_wstring(padsOk) + L"(" + std::to_wstring(proEpro.pads.size()) + L") parts=" + std::to_wstring(partsOk) + L" via=" + std::to_wstring(viaOk) +
+                      L" copper=" + std::to_wstring(arcSegs) + L"," + std::to_wstring(arcOk) + std::to_wstring(fillBulge) + std::to_wstring(holeClear) + std::to_wstring(copperLeft) +
+                      std::to_wstring(line) + L"," + std::to_wstring(edge) + L" sheets=" + std::to_wstring(okSheets) + std::to_wstring(sheets.pads.size()) +
+                      std::to_wstring(vcc != nullptr) + std::to_wstring(wire) + std::to_wstring(gndLabel) + L"," + std::to_wstring(sheets.netCount));
+        }
 
         std::wstring pkgJsonPath = writeEdaText(L"package.json", "{ \"name\": \"my-web-app\", \"version\": \"1.0.0\", \"dependencies\": {} }\n");
         tc.Record(!EdaViewer::IsLikelyEasyEdaJsonFile(pkgJsonPath),

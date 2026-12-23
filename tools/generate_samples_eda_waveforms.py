@@ -1837,6 +1837,113 @@ def gen_domain_cadstar_cpa(out_dir: Path):
 """
     (out_dir / "zuken_motor_ctrl.cpa").write_bytes(text.encode("utf-8"))
 
+def gen_domain_easyeda_pro(out_dir: Path):
+    """EasyEDA Pro: one JSON array per line; files in the .epro ZIP are found by uuid through project.json's devices."""
+    def doc(recs):
+        return ("\n".join(json.dumps(r, separators=(",", ":")) for r in recs) + "\n").encode("utf-8")
+
+    def pad(pid, num, x, y, w, h, rot=0):
+        return ["PAD", pid, 0, "", 1, num, x, y, rot, None, ["RECT", w, h, 0], [], 0, 0, 0, 1, 0, 2, 2, 0, 0, 0, 0, 0]
+
+    fp_sop8 = [["DOCTYPE", "FOOTPRINT", "1.8"], ["HEAD", {"editorVersion": "2.1.30", "importFlag": 0}], ["CANVAS", 0, 0, "mil", 5, 5, 5, 5, 2, 1]]
+    for i in range(4):
+        fp_sop8.append(pad(f"e{i + 1}", str(i + 1), -106, 75 - 50 * i, 60, 24))
+        fp_sop8.append(pad(f"e{i + 5}", str(i + 5), 106, -75 + 50 * i, 60, 24, 180))
+    fp_sop8.append(["POLY", "e20", 0, "", 3, 10, [-70, 95, "L", 70, 95, 70, -95, -70, -95, -70, 95], 0])
+    fp_sop8.append(["POLY", "e21", 0, "", 3, 10, [-15, 95, "ARC", 180, 15, 95], 0])
+    fp_sop8.append(["POLY", "e22", 0, "", 48, 2, [-120, 100, "L", 120, 100], 0])
+    fp_led = [["DOCTYPE", "FOOTPRINT", "1.8"], ["HEAD", {"editorVersion": "2.1.30"}], ["CANVAS", 100, 50, "mil", 5, 5, 5, 5, 2, 1],
+              pad("e1", "1", 60, 60, 36, 38), pad("e2", "2", 140, 60, 36, 38)]
+    pcb = [
+        ["DOCTYPE", "PCB", "1.8"],
+        ["HEAD", {"editorVersion": "2.1.30", "importFlag": 0}],
+        ["CANVAS", 0, 0, "mil", 5, 5, 5, 5, 2, 1],
+        ["LAYER", 1, "TOP", "Top Layer", 3, "#ff0000", 1, "#7f0000", 1],
+        ["LAYER", 2, "BOTTOM", "Bottom Layer", 3, "#0000ff", 1, "#00007f", 1],
+        ["NET", "GND", None, None, 1, None, 0],
+        ["NET", "VCC_3V3", None, None, 1, None, 0],
+        ["NET", "UART_TX", None, None, 1, None, 0],
+        ["POLY", "e1", 0, "", 11, 10, [0, 0, "L", 2200, 0, 2200, 1400, 0, 1400, 0, 0], 0],
+        ["COMPONENT", "c1", 0, 1, 800, 700, 90, {"Unique ID": "gge1"}, 0],
+        ["ATTR", "a1", 0, "c1", 3, 800, 900, "Designator", "U1", 0, 1, "default", 45, 6, 0, 0, 5, 0, 0, 0, 0, 0],
+        ["ATTR", "a2", 0, "c1", 3, None, None, "Device", "d1a0000000000001", 0, 0, "default", 45, 6, 0, 0, 5, 0, 0, 0, 0, 0],
+        ["PAD_NET", "c1", "1", "VCC_3V3", 0],
+        ["PAD_NET", "c1", "2", "UART_TX", 0],
+        ["COMPONENT", "c2", 0, 2, 1650, 700, 90, {"Unique ID": "gge2"}, 0],
+        ["ATTR", "a3", 0, "c2", 4, 1650, 850, "Designator", "D1", 0, 1, "default", 45, 6, 0, 0, 5, 0, 0, 0, 0, 0],
+        ["ATTR", "a4", 0, "c2", 4, None, None, "Device", "d2a0000000000002", 0, 0, "default", 45, 6, 0, 0, 5, 0, 0, 0, 0, 0],
+        ["PAD_NET", "c2", "1", "UART_TX", 0],
+        ["PAD_NET", "c2", "2", "GND", 0],
+        ["PAD", "e30", 0, "GND", 12, "1", 200, 1200, 0, ["ROUND", 36, 36], ["ELLIPSE", 72, 72], [], 0, 0, 0, 1, 0, 2, 2, 0, 0, 0, 0, 0],
+        ["LINE", "e31", 0, "UART_TX", 1, 775, 594, 1200, 675, 12, 0],
+        ["VIA", "e32", 0, "UART_TX", "", 1200, 675, 12, 24, 0, None, None, 0, []],
+        ["ARC", "e33", 0, "GND", 1, 1000, 200, 1200, 400, 90, 10, 0],
+        ["FILL", "e34", 0, "VCC_3V3", 1, 0, 0, [[300, 300, "ARC", 1800, 300, 500, "L", 300, 300]], 0],
+        ["POUR", "e35", 0, "GND", 2, 8, "gnd", 1, [[100, 100, "L", 900, 100, 900, 500, 100, 500, 100, 100]], ["SOLID", 8], 0, 0],
+        ["POURED", "e36", "e35", 0, True, [[10, 10, "L", 90, 10, 90, 50, 10, 50, 10, 10], ["CIRCLE", 50, 30, 10]]],
+        ["STRING", "e37", 0, 3, 1500, 1200, "USB UART", "default", 45, 6, 0, 0, 5, 0, 0, 0, 0, 0],
+    ]
+    sym = [
+        ["DOCTYPE", "SYMBOL", "1.1"],
+        ["HEAD", {"originX": 0, "originY": 0, "version": "2.1.30", "symbolType": 2}],
+        ["LINESTYLE", "st1", None, None, None, None],
+        ["PART", "CH340N.1", {"BBOX": [-60, -30, 60, 30]}],
+        ["RECT", "e1", -40, 30, 40, -30, 0, 0, 0, "st1", 0],
+        ["ARC", "e2", -10, 30, 0, 20, 10, 30, "st1", 0],
+        ["PIN", "p1", 1, None, -60, 20, 20, 0, None, 0, 0, 1],
+        ["ATTR", "a1", "p1", "NAME", "VCC", False, True, -38, 20, 0, "st2", 0],
+        ["ATTR", "a2", "p1", "NUMBER", "5", False, True, -45, 20, 0, "st2", 0],
+        ["PIN", "p2", 1, None, 60, 20, 20, 180, None, 0, 0, 1],
+        ["ATTR", "a3", "p2", "NAME", "TXD", False, True, 38, 20, 0, "st2", 0],
+    ]
+    sym_gnd = [
+        ["DOCTYPE", "SYMBOL", "1.1"],
+        ["HEAD", {"originX": 0, "originY": 0, "version": "2.1.30", "symbolType": 18}],
+        ["PART", "GND.1", {"BBOX": [-10, -20, 10, 0]}],
+        ["POLY", "e1", [-10, -10, 10, -10], 0, "st1", 0],
+        ["PIN", "p1", 1, None, 0, 0, 10, 270, None, 0, 0, 1],
+    ]
+    sch = [
+        ["DOCTYPE", "SCH", "1.1"],
+        ["HEAD", {"originX": 0, "originY": 0, "version": "2.1.30", "maxId": 40}],
+        ["COMPONENT", "e1", "CH340N.1", 300, 250, 90, 1, {}, 0],
+        ["ATTR", "e2", "e1", "Designator", "U1", False, True, 290, 330, 0, "st3", 0],
+        ["ATTR", "e3", "e1", "Device", "d1a0000000000001", False, False, None, None, 0, "st3", 0],
+        ["COMPONENT", "e4", "GND.1", 400, 100, 0, 0, {}, 0],
+        ["ATTR", "e5", "e4", "Device", "d3a0000000000003", False, False, None, None, 0, "st3", 0],
+        ["WIRE", "e6", [[320, 190, 320, 100], [320, 100, 400, 100]], "st4", 0],
+        ["ATTR", "e7", "e6", "NET", "GND", False, True, 350, 100, 0, "st3", 0],
+        ["TEXT", "e8", 300, 400, 0, "USB to UART", "st3", 0],
+    ]
+    project = {
+        "schematics": {"5c00000000000001": {"name": "Schematic1", "sheets": [{"id": 1, "name": "P1", "uuid": "5e00000000000001"}]}},
+        "pcbs": {"bc00000000000001": "CH340N_USB_UART_Pro"},
+        "boards": {"Board1": {"schematic": "5c00000000000001", "pcb": "bc00000000000001"}},
+        "devices": {
+            "d1a0000000000001": {"title": "CH340N", "attributes": {"Symbol": "5b00000000000001", "Footprint": "f000000000000001", "Designator": "U?", "Manufacturer Part": "CH340N"}},
+            "d2a0000000000002": {"title": "LED", "attributes": {"Symbol": "5b00000000000009", "Footprint": "f000000000000002", "Value": "GREEN"}},
+            "d3a0000000000003": {"title": "Ground", "attributes": {"Symbol": "5b00000000000003", "Global Net Name": "GND"}},
+        },
+    }
+    proj_bytes = json.dumps(project, indent=2).encode("utf-8")
+
+    def write_zip(name, entries):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for entry, payload in entries:
+                zi = zipfile.ZipInfo(entry, date_time=(2026, 12, 23, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, payload)
+        (out_dir / name).write_bytes(buf.getvalue())
+
+    symbols = [("SYMBOL/5b00000000000001.esym", doc(sym)), ("SYMBOL/5b00000000000003.esym", doc(sym_gnd))]
+    sheet = [("SHEET/5c00000000000001/1.esch", doc(sch))]
+    write_zip("jlcpcb_pro_project.epro", [("project.json", proj_bytes), ("PCB/bc00000000000001.epcb", doc(pcb)),
+                                          ("FOOTPRINT/f000000000000001.efoo", doc(fp_sop8)), ("FOOTPRINT/f000000000000002.efoo", doc(fp_led))] + symbols + sheet)
+    write_zip("jlcpcb_pro_sheets.epro", [("project.json", proj_bytes)] + symbols + sheet)
+    (out_dir / "jlcpcb_pro_board.epcb").write_bytes(doc(pcb))
+    (out_dir / "jlcpcb_pro_sheet.esch").write_bytes(doc(sch))
+
 def gen_domain_magic_mag(out_dir: Path):
     text = """magic
 tech sky130A
@@ -2918,9 +3025,9 @@ def gen_domain_ols(out_dir: _DomainSampleRouter) -> None:
 
 def _run_consolidated_domain_samples(td_root: Path) -> None:
 
-    router = _DomainSampleRouter(td_root, {'msp430_bootloader.titxt': 'eda', 'vivado_fir_lut.coe': 'eda', 'cyclone_sine_rom.mif': 'eda', 'mentor_rf_board.pads': 'eda', 'protel99_psu.protel': 'eda', 'zuken_motor_ctrl.cpa': 'eda', 'sky130_nand2_cell.mag': 'eda', 'alu_decoder.pla': 'eda', 'iscas85_c17_adder.bench': 'eda', 'ev_powertrain_bus.kcd': 'eda', 'obd2_drive_cycle.candump': 'waveforms', 'keysight_bandpass.cti': 'waveforms', 'substation_fault_110kv.cff': 'waveforms', 'riscv_pipeline.lxt2': 'waveforms', 'asic_clock_tree.spef': 'eda', 'soc_power_islands.upf': 'eda', 'z80_monitor_rom.tek': 'eda', 'riscv_bootrom.mem': 'eda', 'microblaze_lmb.bmm': 'eda', 'icebreaker_up5k.pcf': 'eda', 'ulx3s_ecp5.lpf': 'eda', 'spartan6_atlys.ucf': 'eda', 'sky130_cmos_inv.xsch': 'eda', 'audio_preamp_pcb.fcd': 'eda', 'cern_ohl_a4.kicad_wks': 'eda', 'ddr4_hv_stackup.kicad_dru': 'eda', 'can_fd_transceiver.gencad': 'eda', 'i2c_bidirectional.evcd': 'waveforms', 'ev_traction_inverter.a2l': 'eda', 'axi_lite_ctrl.kiss2': 'eda', 'polarfire_soc_io.pdc': 'eda', 'tang_nano_9k.cst': 'eda', 'max10_jtag_prog.jam': 'eda', 'sensor_breakout.lht': 'eda', 'panel_rout_drill.xnc': 'eda', 'cmos_nand2_lvs.cdl': 'eda', 'finfet_7nm_rc.itf': 'eda', 'alu_power_toggle.saif': 'waveforms', 'ddr4_sodimm_rank.ebd': 'eda', 'uds_powertrain_ecu.odx': 'eda', 'bms_canfd_bus.sym': 'eda', 'spi_flash_capture.ols': 'waveforms'})
+    router = _DomainSampleRouter(td_root, {'msp430_bootloader.titxt': 'eda', 'vivado_fir_lut.coe': 'eda', 'cyclone_sine_rom.mif': 'eda', 'mentor_rf_board.pads': 'eda', 'protel99_psu.protel': 'eda', 'zuken_motor_ctrl.cpa': 'eda', 'jlcpcb_pro_project.epro': 'eda', 'jlcpcb_pro_sheets.epro': 'eda', 'jlcpcb_pro_board.epcb': 'eda', 'jlcpcb_pro_sheet.esch': 'eda', 'sky130_nand2_cell.mag': 'eda', 'alu_decoder.pla': 'eda', 'iscas85_c17_adder.bench': 'eda', 'ev_powertrain_bus.kcd': 'eda', 'obd2_drive_cycle.candump': 'waveforms', 'keysight_bandpass.cti': 'waveforms', 'substation_fault_110kv.cff': 'waveforms', 'riscv_pipeline.lxt2': 'waveforms', 'asic_clock_tree.spef': 'eda', 'soc_power_islands.upf': 'eda', 'z80_monitor_rom.tek': 'eda', 'riscv_bootrom.mem': 'eda', 'microblaze_lmb.bmm': 'eda', 'icebreaker_up5k.pcf': 'eda', 'ulx3s_ecp5.lpf': 'eda', 'spartan6_atlys.ucf': 'eda', 'sky130_cmos_inv.xsch': 'eda', 'audio_preamp_pcb.fcd': 'eda', 'cern_ohl_a4.kicad_wks': 'eda', 'ddr4_hv_stackup.kicad_dru': 'eda', 'can_fd_transceiver.gencad': 'eda', 'i2c_bidirectional.evcd': 'waveforms', 'ev_traction_inverter.a2l': 'eda', 'axi_lite_ctrl.kiss2': 'eda', 'polarfire_soc_io.pdc': 'eda', 'tang_nano_9k.cst': 'eda', 'max10_jtag_prog.jam': 'eda', 'sensor_breakout.lht': 'eda', 'panel_rout_drill.xnc': 'eda', 'cmos_nand2_lvs.cdl': 'eda', 'finfet_7nm_rc.itf': 'eda', 'alu_power_toggle.saif': 'waveforms', 'ddr4_sodimm_rank.ebd': 'eda', 'uds_powertrain_ecu.odx': 'eda', 'bms_canfd_bus.sym': 'eda', 'spi_flash_capture.ols': 'waveforms'})
 
-    for fn in [gen_domain_ti_txt, gen_domain_xilinx_coe, gen_domain_quartus_mif, gen_domain_mentor_pads, gen_domain_protel_pcb, gen_domain_cadstar_cpa, gen_domain_magic_mag, gen_domain_espresso_pla, gen_domain_iscas_bench, gen_domain_kayak_kcd, gen_domain_socketcan_candump, gen_domain_agilent_cti, gen_domain_comtrade_cff, gen_domain_gtkwave_lxt2, gen_domain_ieee_spef, gen_domain_ieee_upf, gen_domain_tektronix_tek, gen_domain_verilog_mem, gen_domain_xilinx_bmm, gen_domain_icestorm_pcf, gen_domain_lattice_lpf, gen_domain_xilinx_ucf, gen_domain_xschem_xsch, gen_domain_fidocadj_fcd, gen_domain_kicad_wks, gen_domain_kicad_dru, gen_domain_gencad, gen_domain_verilog_evcd, gen_domain_asam_a2l, gen_domain_berkeley_kiss2, gen_domain_pdc, gen_domain_cst, gen_domain_jam, gen_domain_lht, gen_domain_xnc, gen_domain_cdl, gen_domain_itf, gen_domain_saif, gen_domain_ebd, gen_domain_odx, gen_domain_sym, gen_domain_ols]:
+    for fn in [gen_domain_ti_txt, gen_domain_xilinx_coe, gen_domain_quartus_mif, gen_domain_mentor_pads, gen_domain_protel_pcb, gen_domain_cadstar_cpa, gen_domain_easyeda_pro, gen_domain_magic_mag, gen_domain_espresso_pla, gen_domain_iscas_bench, gen_domain_kayak_kcd, gen_domain_socketcan_candump, gen_domain_agilent_cti, gen_domain_comtrade_cff, gen_domain_gtkwave_lxt2, gen_domain_ieee_spef, gen_domain_ieee_upf, gen_domain_tektronix_tek, gen_domain_verilog_mem, gen_domain_xilinx_bmm, gen_domain_icestorm_pcf, gen_domain_lattice_lpf, gen_domain_xilinx_ucf, gen_domain_xschem_xsch, gen_domain_fidocadj_fcd, gen_domain_kicad_wks, gen_domain_kicad_dru, gen_domain_gencad, gen_domain_verilog_evcd, gen_domain_asam_a2l, gen_domain_berkeley_kiss2, gen_domain_pdc, gen_domain_cst, gen_domain_jam, gen_domain_lht, gen_domain_xnc, gen_domain_cdl, gen_domain_itf, gen_domain_saif, gen_domain_ebd, gen_domain_odx, gen_domain_sym, gen_domain_ols]:
 
         fn(router)
 
