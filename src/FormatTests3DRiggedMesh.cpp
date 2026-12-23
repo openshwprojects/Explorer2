@@ -123,6 +123,26 @@ void RunFormatTests3DRiggedMesh(TestCounter& tc) {
         tc.Record(okStl && mStl.loadedOk && mStl.formatName == L"STL (Binary)" &&
                   std::fabs(mStl.bboxSize.x - 15.0f) < 0.05f,
                   L"Stage15.3D.STL_SolidPrefixedPaddedBinary");
+
+        // A binary STL past the old 64 MB read limit (1.4M triangles, 70 MB): the last triangle, the only one out at
+        // x = 500, is read too, and the format name does not say the file was cut
+        const uint32_t bigCount = 1400000u;
+        std::vector<uint8_t> big(84u + static_cast<size_t>(bigCount) * 50u, 0u);
+        std::memcpy(big.data() + 80, &bigCount, 4);
+        auto putTri = [&](size_t t, float x0) {
+            const float v[9] = { x0, 0.0f, 0.0f, x0 + 1.0f, 0.0f, 0.0f, x0, 1.0f, 0.0f };
+            std::memcpy(big.data() + 84u + t * 50u + 12u, v, sizeof(v));
+        };
+        for (size_t t = 0; t + 1 < bigCount; ++t) putTri(t, static_cast<float>(t % 100u));
+        putTri(bigCount - 1u, 500.0f);
+        LoadedMesh3D mBig;
+        const bool okBig = Model3DViewer::InspectMeshFile(writeBytes(L"scan_70mb.stl", big), mBig);
+        big.clear();
+        big.shrink_to_fit();
+        tc.Record(okBig && mBig.loadedOk && mBig.tris.size() == bigCount && std::fabs(mBig.bboxSize.x - 501.0f) < 0.05f &&
+                  mBig.formatName.find(L"only the first") == std::wstring::npos,
+                  L"Stage15.3D.STL_BinaryPast64MbReadWhole",
+                  L"tris=" + std::to_wstring(mBig.tris.size()) + L" bboxX=" + std::to_wstring(mBig.bboxSize.x) + L" name=" + mBig.formatName);
     }
 
     // 20 & 21. Quake II MD2 (.md2) & Quake III MD3 (.md3): Pose/Model names & version/NaN/overflow rejection

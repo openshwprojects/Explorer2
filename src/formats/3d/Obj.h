@@ -8,7 +8,7 @@ namespace Formats {
 inline bool ParseObjFile(const std::wstring& ext, const std::vector<uint8_t>& buf, uint64_t fileSize, LoadedMesh3D& mesh,
                  uint64_t generation, const std::atomic<uint64_t>* activeGen) {
     using MeshBuild3D::FinalizeMeshBoundsAndNormals;
-    (void)fileSize; (void)generation; (void)activeGen;
+    (void)generation; (void)activeGen;
     if (ext != L".obj" || buf.empty()) return false;
 
     // 1. Delegate Laminar Research X-Plane 8+ `.obj` (`I\n800\nOBJ` / `A\n800\nOBJ`) to XPlaneObj8Mesh
@@ -30,6 +30,11 @@ inline bool ParseObjFile(const std::wstring& ext, const std::vector<uint8_t>& bu
 
     std::string_view sv = ReaderText::StripUtf8Bom(
         std::string_view(reinterpret_cast<const char*>(buf.data()), buf.size()));
+    // Only the start of a big file was read: its last line may be cut short ("v 1.5 2."), so leave it out
+    if (fileSize > buf.size()) {
+        const size_t lastNl = sv.find_last_of('\n');
+        if (lastNl != std::string_view::npos) sv = sv.substr(0, lastNl + 1);
+    }
     mesh.vertices.reserve(8192);
     mesh.tris.reserve(16384);
 

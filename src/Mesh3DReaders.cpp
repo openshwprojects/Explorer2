@@ -275,13 +275,17 @@ E2_DRACO_NOINLINE bool DispatchSculptSplatsAndStudioDcc(
     return false;
 }
 
-} // namespace
+// Reads up to kMeshReadCap bytes of the file and runs the reader its extension names; fileSizeOut / bytesReadOut
+// tell the caller whether the file was cut
+constexpr uint64_t kMeshReadCap = 256ULL * 1024ULL * 1024ULL;
 
-LoadedMesh3D ParseMeshFromDisk(
+LoadedMesh3D ParseMeshFromDiskRead(
     const std::wstring& fullPath,
     uint64_t generation,
-    const std::atomic<uint64_t>* activeGen)
-try {
+    const std::atomic<uint64_t>* activeGen,
+    uint64_t& fileSizeOut,
+    uint64_t& bytesReadOut)
+{
     LoadedMesh3D mesh;
     mesh.filePath = fullPath;
     std::wstring ext;
@@ -301,8 +305,8 @@ try {
     LARGE_INTEGER liSize = {};
     GetFileSizeEx(hFile, &liSize);
     uint64_t fileSize = static_cast<uint64_t>(std::max<LONGLONG>(0, liSize.QuadPart));
-    const uint64_t readCap = (ext == L".fbx") ? 256ULL * 1024ULL * 1024ULL : 64ULL * 1024ULL * 1024ULL;
-    size_t maxRead = static_cast<size_t>(std::min<uint64_t>(fileSize, readCap));
+    // Scans and photogrammetry meshes of 100+ MB are common; 256 MB also holds the 5M triangles the STL reader keeps
+    size_t maxRead = static_cast<size_t>(std::min<uint64_t>(fileSize, kMeshReadCap));
     std::vector<uint8_t> buf(maxRead);
     DWORD bytesRead = 0;
     if (maxRead > 0) {
@@ -310,6 +314,8 @@ try {
         buf.resize(bytesRead);
     }
     CloseHandle(hFile);
+    fileSizeOut = fileSize;
+    bytesReadOut = buf.size();
 
     if (buf.empty()) {
         mesh.statusMessage = L"Pusty plik (0 B)";
@@ -415,6 +421,26 @@ try {
     unreadable.statusMessage = L"Nie udało się odczytać modelu 3D z tego pliku";
     if (ext == L".lws" && !mesh.statusMessage.empty()) unreadable.statusMessage = mesh.statusMessage;
     return unreadable;
+}
+
+} // namespace
+
+LoadedMesh3D ParseMeshFromDisk(
+    const std::wstring& fullPath,
+    uint64_t generation,
+    const std::atomic<uint64_t>* activeGen)
+try {
+    uint64_t fileSize = 0, bytesRead = 0;
+    LoadedMesh3D mesh = ParseMeshFromDiskRead(fullPath, generation, activeGen, fileSize, bytesRead);
+    // These readers see only the bytes read here (others, 3MF for one, read the file themselves): say so when the
+    // model shown is only the start of the file
+    const std::wstring ext = PathUtils::ToLower(PathUtils::GetExtension(fullPath));
+    const bool bufferOnly = ext == L".stl" || ext == L".obj" || ext == L".ply" || ext == L".off" || ext == L".glb";
+    if (mesh.loadedOk && bufferOnly && bytesRead < fileSize) {
+        mesh.formatName += L" - only the first " + PathUtils::FormatByteSize(bytesRead) + L" of " +
+                           PathUtils::FormatByteSize(fileSize) + L" read";
+    }
+    return mesh;
 } E2_READER_CATCH(L"3D model reader", fullPath, { LoadedMesh3D unreadable; unreadable.filePath = fullPath; return unreadable; })
 
 } // namespace MeshReaders
