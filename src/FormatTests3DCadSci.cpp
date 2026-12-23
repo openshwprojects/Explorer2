@@ -1328,6 +1328,19 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
 
         assertMeshRejected(L"Stage15.3D.BspGeo.RejectAllVoidHGT",
             writeBytes(L"void.hgt", { 0x80,0, 0x80,0, 0x80,0,  0x80,0, 0x80,0, 0x80,0,  0x80,0, 0x80,0, 0x80,0 }));
+
+        // An SRTM3 tile (1201 x 1201, 3 arc-seconds) named N50E014: 1 degree of latitude, about 111 km north-south, and
+        // cos(50.5 degrees) as much east-west
+        {
+            std::vector<uint8_t> srtm3(1201u * 1201u * 2u, 0u);
+            LoadedMesh3D mS;
+            const bool okS = Model3DViewer::InspectMeshFile(writeBytes(L"N50E014.hgt", srtm3), mS) && mS.loadedOk;
+            const double ns = mS.bboxSize.z, ew = mS.bboxSize.x;
+            const bool spanOk = okS && std::fabs(ns - 111132.0) < 1200.0 && ns > 0.0 &&
+                                std::fabs(ew / ns - std::cos(50.5 * 3.14159265358979 / 180.0)) < 0.01;
+            tc.Record(spanOk, L"Stage15.3D.BspGeo.Srtm3TileRealSpacingAndLatitude",
+                      L"ns=" + std::to_wstring(ns) + L" ew=" + std::to_wstring(ew));
+        }
         assertMeshRejected(L"Stage15.3D.BspGeo.RejectCorruptMg1CTM",
             writeBytes(L"bad_mg1.ctm", { 'O','C','T','M', 5,0,0,0, 'M','G','1',0, 4,0,0,0, 4,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 'I','N','D','X', 99,0,0,0 }));
         assertMeshRejected(L"Stage15.3D.BspGeo.RejectCorruptBSP",

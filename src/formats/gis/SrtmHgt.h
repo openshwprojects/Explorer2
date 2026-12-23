@@ -25,9 +25,26 @@ inline bool ParseVoidSafeSrtmHgt(const uint8_t* data, size_t size, LoadedMesh3D&
     size_t outH = rows.size(), outW = cols.size();
     if (outW < 2 || outH < 2) return false;
 
-    // Spacing scaled so terrain proportions look natural while preserving real relative meter heights
-    float horizStep = (gridN >= 1201) ? (30.0f * static_cast<float>(step)) : 10.0f;
-    float elevScale = (gridN >= 1201) ? 1.0f : 0.1f;
+    // Real metres for SRTM tiles (1 x 1 degree): 3601 samples a side is SRTM1 (1 arc-second, about 30.9 m north-south),
+    // 1201 is SRTM3 (3 arc-seconds, about 92.6 m); east-west the spacing shrinks with the cosine of the latitude, which
+    // the file name gives (N50E014.hgt covers 50..51 degrees north, S12W077.hgt 12..11 south). Other grids keep a
+    // shape that reads well
+    float nsStep = 10.0f, ewStep = 10.0f;
+    float elevScale = 0.1f;
+    if (gridN >= 1201) {
+        const double metresPerSample = 30.87 * 3600.0 / static_cast<double>(gridN - 1);
+        nsStep = static_cast<float>(metresPerSample * step);
+        ewStep = nsStep;
+        elevScale = 1.0f;
+        std::wstring stem = PathUtils::GetFileName(mesh.filePath);
+        if (stem.size() >= 3 && (stem[0] == L'N' || stem[0] == L'n' || stem[0] == L'S' || stem[0] == L's') &&
+            stem[1] >= L'0' && stem[1] <= L'9' && stem[2] >= L'0' && stem[2] <= L'9') {
+            const int deg = (stem[1] - L'0') * 10 + (stem[2] - L'0');
+            const double south = (stem[0] == L'S' || stem[0] == L's') ? -1.0 : 1.0;
+            const double midLat = south * deg + 0.5; // the tile's southern edge + half a degree
+            if (deg <= 90) ewStep = static_cast<float>(nsStep * std::cos(midLat * 3.14159265358979323846 / 180.0));
+        }
+    }
 
     mesh.vertices.clear();
     mesh.tris.clear();
@@ -41,9 +58,9 @@ inline bool ParseVoidSafeSrtmHgt(const uint8_t* data, size_t size, LoadedMesh3D&
             if (raw == -32768) continue; // SRTM void sentinel: DO NOT fabricate 0m cliff!
             uint32_t vIdx = static_cast<uint32_t>(mesh.vertices.size());
             mesh.vertices.push_back({
-                static_cast<float>(ci) * horizStep,
+                static_cast<float>(ci) * ewStep,
                 static_cast<float>(raw) * elevScale,
-                static_cast<float>(ri) * horizStep
+                static_cast<float>(ri) * nsStep
             });
             vertMap[ri * outW + ci] = static_cast<int32_t>(vIdx);
             ++validCount;
