@@ -3548,8 +3548,14 @@ def gen_domain_imagine_tddd(out_dir: Path):
 
 def gen_domain_celestia_cmod(out_dir: Path):
     # Binary CMOD octagonal asteroid (10 vertices: 2 poles + 8 equatorial crags; 16 triangles)
-    mat_block = struct.pack("<3H3fH", 1001, 0, 7, 0.55, 0.50, 0.46, 1002)
-    vdesc = struct.pack("<6H", 1005, 0, 2, 3, 2, 1006)  # Position f3, Normal f3
+    # tokens of celmodel/modelfile.cpp: diffuse, specular power, a surface texture, blend (no type word before its value)
+    mat_block = (
+        struct.pack("<3H3f", 1001, 1003, 7, 0.55, 0.50, 0.46)
+        + struct.pack("<2Hf", 1005, 1, 20.0)
+        + struct.pack("<4H", 1007, 0, 5, 8) + b"rock.png"
+        + struct.pack("<3H", 1015, 0, 1002)
+    )
+    vdesc = struct.pack("<6H", 1011, 0, 2, 3, 2, 1012)  # Position f3, Normal f3
     pts = [(0.0, -9.0, 0.0), (0.0, 9.5, 0.0)]
     for i in range(8):
         a = 2.0 * math.pi * i / 8
@@ -3564,13 +3570,13 @@ def gen_domain_celestia_cmod(out_dir: Path):
     v_blob = b"".join(struct.pack("<6f", x, y, z, *_norm3(x, y, z)) for (x, y, z) in pts)
     i_blob = b"".join(struct.pack("<3I", a, b, c) for (a, b, c) in tris)
     mesh_block = (
-        struct.pack("<H", 1003)
+        struct.pack("<H", 1009)
         + vdesc
-        + struct.pack("<HI", 1007, len(pts))
+        + struct.pack("<HI", 1013, len(pts))
         + v_blob
         + struct.pack("<H2I", 0, 0, len(tris) * 3)
         + i_blob
-        + struct.pack("<H", 1004)
+        + struct.pack("<H", 1010)
     )
     (out_dir / "celestia_asteroid.cmod").write_bytes(b"#celmodel_binary" + mat_block + mesh_block)
 

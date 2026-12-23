@@ -113,7 +113,7 @@ inline bool ParseAsciiCmod(std::string_view sv, LoadedMesh3D& mesh) {
                         mesh.vertices.push_back({ x, y, z });
                     }
                 } else if (mkw == "trilist" || mkw == "tristrip" || mkw == "trifan" ||
-                           mkw == "linelist" || mkw == "linestrip" || mkw == "points") {
+                           mkw == "linelist" || mkw == "linestrip" || mkw == "points" || mkw == "sprites") {
                     if (ti + 1u >= toks.size() || meshVertCount == 0u) return false;
                     int matIdx = 0, nIdx = 0;
                     if (!ReaderText::ParseIntSv(toks[ti++], matIdx) ||
@@ -146,17 +146,27 @@ inline bool ParseAsciiCmod(std::string_view sv, LoadedMesh3D& mesh) {
     return !mesh.vertices.empty() && !mesh.tris.empty();
 }
 
+// Token numbers of the binary form, as in Celestia's celmodel/modelfile.cpp
+enum BinaryToken : uint16_t {
+    kMaterial = 1001, kEndMaterial = 1002, kTexture = 1007, kMesh = 1009, kEndMesh = 1010,
+    kVertexDesc = 1011, kEndVertexDesc = 1012, kVertices = 1013, kBlend = 1015
+};
+
 inline bool ParseBinaryCmod(const uint8_t* data, size_t size, LoadedMesh3D& mesh) {
     size_t p = 16u;
     while (p + 2u <= size) {
         const uint16_t tok = ByteIO::RdU16LE(data + p);
         p += 2u;
-        if (tok == 1001u) { // CMOD_Material
+        if (tok == kMaterial) {
             while (p + 2u <= size) {
                 const uint16_t mtok = ByteIO::RdU16LE(data + p);
                 p += 2u;
-                if (mtok == 1002u) break; // CMOD_EndMaterial
-                if (mtok == 1008u) { // CMOD_Texture: uint16 semantic + CMOD_String (u16 type=5, u16 len, bytes)
+                if (mtok == kEndMaterial) break;
+                if (mtok == kBlend) { // the one value without a type word before it
+                    p += 2u;
+                    continue;
+                }
+                if (mtok == kTexture) { // uint16 semantic + CMOD_String (u16 type=5, u16 len, bytes)
                     if (p + 6u > size) return false;
                     const uint16_t dtype = ByteIO::RdU16LE(data + p + 2u);
                     if (dtype != 5u) return false;
@@ -181,15 +191,15 @@ inline bool ParseBinaryCmod(const uint8_t* data, size_t size, LoadedMesh3D& mesh
                 if (p + skip > size) return false;
                 p += skip;
             }
-        } else if (tok == 1003u) { // CMOD_Mesh
-            if (p + 2u > size || ByteIO::RdU16LE(data + p) != 1005u) return false; // CMOD_VertexDesc
+        } else if (tok == kMesh) {
+            if (p + 2u > size || ByteIO::RdU16LE(data + p) != kVertexDesc) return false;
             p += 2u;
             size_t vStride = 0;
             int posByteOff = -1;
             while (p + 2u <= size) {
                 const uint16_t sem = ByteIO::RdU16LE(data + p);
                 p += 2u;
-                if (sem == 1006u) break; // CMOD_EndVertexDesc
+                if (sem == kEndVertexDesc) break;
                 if (p + 2u > size) return false;
                 const uint16_t fmt = ByteIO::RdU16LE(data + p);
                 p += 2u;
@@ -206,7 +216,7 @@ inline bool ParseBinaryCmod(const uint8_t* data, size_t size, LoadedMesh3D& mesh
                 vStride += attrSz;
             }
             if (posByteOff < 0 || vStride < 12u || p + 6u > size) return false;
-            if (ByteIO::RdU16LE(data + p) != 1007u) return false; // CMOD_Vertices
+            if (ByteIO::RdU16LE(data + p) != kVertices) return false;
             p += 2u;
             const uint32_t nv = ByteIO::RdU32LE(data + p);
             p += 4u;
@@ -226,8 +236,8 @@ inline bool ParseBinaryCmod(const uint8_t* data, size_t size, LoadedMesh3D& mesh
             while (p + 2u <= size) {
                 const uint16_t ptok = ByteIO::RdU16LE(data + p);
                 p += 2u;
-                if (ptok == 1004u) break; // CMOD_EndMesh
-                if (ptok > 5u || p + 8u > size) return false;
+                if (ptok == kEndMesh) break;
+                if (ptok > 6u || p + 8u > size) return false; // 0..6: triangles, strip, fan, lines, line strip, points, sprites
                 const uint32_t nIdx = ByteIO::RdU32LE(data + p + 4u);
                 p += 8u;
                 if (nIdx > 4000000u || p + static_cast<uint64_t>(nIdx) * 4ULL > size) return false;
