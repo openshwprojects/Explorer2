@@ -519,8 +519,11 @@ static std::vector<uint8_t> MakeSf2(std::string_view bankName, std::string_view 
 }
 
 // 6. Outlook .msg (Valid 512B-sector OLE2 Compound File Binary)
+// subject8: when given, the subject as PT_STRING8 bytes (0037001E) instead of UTF-16; props: when given, the message's
+// "__properties_version1.0" stream (fixed-size properties)
 static std::vector<uint8_t> MakeOutlookMsg(std::wstring_view subject, std::wstring_view sender, std::wstring_view body, std::wstring_view attachName,
-                                           const std::vector<uint8_t>& rtfCompressedBody = {}) {
+                                           const std::vector<uint8_t>& rtfCompressedBody = {},
+                                           const std::vector<uint8_t>& subject8 = {}, const std::vector<uint8_t>& props = {}) {
     struct StreamDef {
         std::wstring name;
         uint8_t objType;
@@ -542,6 +545,11 @@ static std::vector<uint8_t> MakeOutlookMsg(std::wstring_view subject, std::wstri
         { L"__substg1.0_37010102",          2, 0xFFFFFFFFu, 0xFFFFFFFFu, { 0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37 } }
     };
     if (!rtfCompressedBody.empty()) dirs[3] = { L"__substg1.0_10090102", 2, 0xFFFFFFFFu, 4, rtfCompressedBody };
+    if (!subject8.empty()) dirs[1] = { L"__substg1.0_0037001E", 2, 0xFFFFFFFFu, 2, subject8 };
+    if (!props.empty()) {
+        dirs[4].rightSibling = 7;
+        dirs.push_back({ L"__properties_version1.0", 2, 0xFFFFFFFFu, 0xFFFFFFFFu, props });
+    }
 
     // Sector 0 = FAT, Sectors 1..2 = Directory (8 entries), Sectors 3.. = stream data
     ByteBuf cfb;
@@ -1797,6 +1805,32 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
                   DocContainsToken(dMsg, L"Quarterly figures attached") && !DocContainsToken(dMsg, L"rtf1");
         DeleteFileW(msgPath.c_str());
         tc.Record(ok, L"DocsSystem.OutlookMsg.CompressedRtfOnlyBody");
+    }
+
+    // .msg fixed-size properties: sent / received dates and the code page of 8-bit strings, from the message's
+    // "__properties_version1.0" stream (32-byte header, 16-byte entries); the subject is PT_STRING8 in Windows-1251
+    {
+        std::vector<uint8_t> props(32, 0);
+        auto entry = [&](uint32_t tag, uint64_t value) {
+            AppendU32LE(props, tag);
+            AppendU32LE(props, 6u); // readable | writable
+            AppendU64LE(props, value);
+        };
+        entry(0x00390040u, 133541076300000000ULL); // PR_CLIENT_SUBMIT_TIME 2024-03-05 10:20:30 UTC
+        entry(0x0E060040u, 133541076600000000ULL); // PR_MESSAGE_DELIVERY_TIME 10:21:00
+        entry(0x3FFD0003u, 1251u);                 // PR_MESSAGE_CODEPAGE
+        const std::vector<uint8_t> subj1251 = { 0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2 }; // a Russian greeting
+        std::vector<uint8_t> msg = MakeOutlookMsg(L"", L"Moscow Office", L"See you on Tuesday.", L"agenda.pdf", {}, subj1251, props);
+        std::wstring msgPath = dir + L"\\dated.msg";
+        PathUtils::WriteFileBytes(msgPath, msg.data(), msg.size());
+        ParsedOfficeDocument dMsg;
+        const std::wstring greeting = { 0x041F, 0x0440, 0x0438, 0x0432, 0x0435, 0x0442 };
+        const bool parsed = SpreadsheetDocViewer::InspectOfficeFile(msgPath, dMsg) && dMsg.valid;
+        const bool dates = DocContainsToken(dMsg, L"2024-03-05 10:20:30") && DocContainsToken(dMsg, L"2024-03-05 10:21:00");
+        const bool subj = DocContainsToken(dMsg, greeting);
+        DeleteFileW(msgPath.c_str());
+        tc.Record(parsed && dates && subj, L"DocsSystem.OutlookMsg.PropertyStreamDatesAndCodePage",
+                  L"parsed=" + std::to_wstring(parsed) + L" dates=" + std::to_wstring(dates) + L" subject=" + std::to_wstring(subj));
     }
 
     VerifyPairAndCorrupt(tc, dir, L"DocsSystem .msg (OLE2 MAPI Subject, Body & Attachment)", L".msg",

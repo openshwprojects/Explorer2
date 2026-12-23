@@ -20,6 +20,44 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     }
     if (!hasMapiMarker) return false;
 
+    // Fixed-size properties ([MS-OXMSG] 2.4.2): the "__properties_version1.0" stream of the message (a 32-byte
+    // header first), of each recipient and attachment (8 bytes), then 16-byte entries: tag (type in the low word, id in
+    // the high word), flags, an 8-byte value. Dates, the code page and the recipient type live there
+    auto readFixedProps = [&](const Ole2::DirEntry& e, size_t hdrBytes, std::map<uint16_t, uint64_t>& vals) {
+        std::vector<uint8_t> b;
+        if (!Ole2::ExtractStream(cf, e, b, 1u << 20) || b.size() < hdrBytes) return;
+        for (size_t p = hdrBytes; p + 16 <= b.size(); p += 16) {
+            const uint32_t tag = ByteIO::RdU32LE(b.data() + p);
+            const uint16_t type = static_cast<uint16_t>(tag & 0xFFFFu), id = static_cast<uint16_t>(tag >> 16);
+            if (type == 0x0040u || type == 0x0014u) vals[id] = ByteIO::RdU64LE(b.data() + p + 8);           // PT_SYSTIME, PT_I8
+            else if (type == 0x0003u || type == 0x000Bu || type == 0x0002u) vals[id] = ByteIO::RdU32LE(b.data() + p + 8); // PT_LONG, PT_BOOLEAN, PT_SHORT
+        }
+    };
+    std::map<uint16_t, uint64_t> rootFixed;
+    for (const auto& e : cf.entries) {
+        if (e.objectType == 2 && PathUtils::ToLower(e.fullPath) == L"__properties_version1.0") readFixedProps(e, 32, rootFixed);
+    }
+    // 8-bit strings (PT_STRING8) are in the message's code page, not UTF-8
+    auto fixedVal = [&](const std::map<uint16_t, uint64_t>& m, uint16_t id) -> uint64_t {
+        const auto it = m.find(id);
+        return (it == m.end()) ? 0 : it->second;
+    };
+    unsigned codePage = static_cast<unsigned>(fixedVal(rootFixed, 0x3FFD)); // PR_MESSAGE_CODEPAGE
+    if (codePage == 0) codePage = static_cast<unsigned>(fixedVal(rootFixed, 0x3FDE)); // PR_INTERNET_CPID
+    const unsigned htmlCodePage = fixedVal(rootFixed, 0x3FDE) ? static_cast<unsigned>(fixedVal(rootFixed, 0x3FDE)) : codePage;
+    auto bytesInCodePage = [](const uint8_t* p, size_t n, unsigned cp) -> std::wstring {
+        if (n == 0) return {};
+        if (cp != 0 && cp != 65001 && cp < 65000) {
+            const int wn = MultiByteToWideChar(cp, 0, reinterpret_cast<const char*>(p), static_cast<int>(n), nullptr, 0);
+            if (wn > 0) {
+                std::wstring w(static_cast<size_t>(wn), L'\0');
+                MultiByteToWideChar(cp, 0, reinterpret_cast<const char*>(p), static_cast<int>(n), w.data(), wn);
+                return w;
+            }
+        }
+        return PathUtils::Utf8ToWide(std::string_view(reinterpret_cast<const char*>(p), n));
+    };
+
     auto decodeSubstgStr = [&](const Ole2::DirEntry& e, const std::wstring& typeHex) -> std::wstring {
         std::vector<uint8_t> bytes;
         if (!Ole2::ExtractStream(cf, e, bytes, 4 * 1024 * 1024) || bytes.empty()) return {};
@@ -29,7 +67,7 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
         if (typeHex == L"001e") {
             size_t n = bytes.size();
             while (n > 0 && bytes[n - 1] == 0) --n;
-            return PathUtils::Trim(PathUtils::Utf8ToWide(std::string_view(reinterpret_cast<const char*>(bytes.data()), n)));
+            return PathUtils::Trim(bytesInCodePage(bytes.data(), n, codePage));
         }
         return {};
     };
@@ -37,7 +75,7 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     std::map<std::wstring, std::wstring> rootProps;
     std::vector<uint8_t> htmlBodyBin, rtfCompressedBin;
 
-    struct MsgRecip { std::wstring name, email; };
+    struct MsgRecip { std::wstring name, email; uint32_t type = 0; };
     struct MsgAttach { std::wstring filename, mime; uint64_t byteSize = 0; };
     std::map<std::wstring, MsgRecip> recips;
     std::map<std::wstring, MsgAttach> attachs;
@@ -49,6 +87,12 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
         std::wstring parent = (slash != std::wstring::npos) ? pathLow.substr(0, slash) : L"";
         std::wstring leaf   = (slash != std::wstring::npos) ? pathLow.substr(slash + 1) : pathLow;
 
+        if (leaf == L"__properties_version1.0" && parent.rfind(L"__recip_version1.0_", 0) == 0) {
+            std::map<uint16_t, uint64_t> rp;
+            readFixedProps(e, 8, rp);
+            recips[parent].type = static_cast<uint32_t>(fixedVal(rp, 0x0C15)); // PR_RECIPIENT_TYPE: 1 To, 2 Cc, 3 Bcc
+            continue;
+        }
         if (leaf.size() == 20 && leaf.rfind(L"__substg1.0_", 0) == 0) {
             std::wstring propId   = leaf.substr(12, 4);
             std::wstring propType = leaf.substr(16, 4);
@@ -109,7 +153,7 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     if (plainBody.empty()) {
         std::wstring htmlStr = getP(L"1013");
         if (htmlStr.empty() && !htmlBodyBin.empty()) {
-            htmlStr = PathUtils::Utf8ToWide(std::string_view(reinterpret_cast<const char*>(htmlBodyBin.data()), htmlBodyBin.size()));
+            htmlStr = bytesInCodePage(htmlBodyBin.data(), htmlBodyBin.size(), htmlCodePage);
         }
         if (!htmlStr.empty()) {
             auto ps = StripHtmlToParagraphs(htmlStr, 200);
@@ -144,6 +188,14 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     if (!dispTo.empty())     hdrSh.rows.push_back({ L"To", dispTo });
     if (!dispCc.empty())     hdrSh.rows.push_back({ L"CC", dispCc });
     if (!msgId.empty())      hdrSh.rows.push_back({ L"Message-ID", msgId });
+    const uint64_t sentFt = fixedVal(rootFixed, 0x0039), recvFt = fixedVal(rootFixed, 0x0E06); // submit / delivery time
+    if (sentFt) hdrSh.rows.push_back({ L"Sent", DetailBinarySysDoc::FormatFileTimeUtc(sentFt) });
+    if (recvFt) hdrSh.rows.push_back({ L"Received", DetailBinarySysDoc::FormatFileTimeUtc(recvFt) });
+    if (rootFixed.count(0x0017)) {
+        const uint64_t imp = fixedVal(rootFixed, 0x0017);
+        hdrSh.rows.push_back({ L"Importance", imp == 0 ? L"Low" : imp == 2 ? L"High" : L"Normal" });
+    }
+    if (codePage) hdrSh.rows.push_back({ L"Code Page", std::to_wstring(codePage) });
     hdrSh.rows.push_back({ L"Attachments", std::to_wstring(attachs.size()) });
     if (!transHdrs.empty())  hdrSh.rows.push_back({ L"Transport Headers", transHdrs.substr(0, 512) });
     FinalizeSheetCols(hdrSh);
@@ -169,8 +221,11 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     if (!recips.empty()) {
         SpreadsheetSheet rSh;
         rSh.name = L"Recipients";
-        rSh.rows.push_back({ L"Display Name", L"Email Address" });
-        for (const auto& kv : recips) rSh.rows.push_back({ kv.second.name, kv.second.email });
+        rSh.rows.push_back({ L"Display Name", L"Email Address", L"Type" });
+        for (const auto& kv : recips) {
+            const uint32_t t = kv.second.type & 0x0Fu;
+            rSh.rows.push_back({ kv.second.name, kv.second.email, t == 1 ? L"To" : t == 2 ? L"Cc" : t == 3 ? L"Bcc" : L"" });
+        }
         FinalizeSheetCols(rSh);
         out.sheets.push_back(std::move(rSh));
     }
@@ -194,6 +249,9 @@ inline bool ParseOutlookMsg(const std::vector<uint8_t>& raw, ParsedOfficeDocumen
     if (!subject.empty()) out.paragraphs.push_back({ L"Subject: " + subject, 1, false, false });
     if (!senderName.empty() || !senderMail.empty()) {
         out.paragraphs.push_back({ L"From: " + senderName + (senderMail.empty() ? L"" : (L" <" + senderMail + L">")), 2, false, false });
+    }
+    if (sentFt || recvFt) {
+        out.paragraphs.push_back({ L"Date: " + DetailBinarySysDoc::FormatFileTimeUtc(sentFt ? sentFt : recvFt), 2, false, false });
     }
     if (!plainBody.empty()) out.paragraphs.push_back({ plainBody, 0, false, false });
     ComputeDocCounts(out);
