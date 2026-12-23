@@ -20,7 +20,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
  16. ntfs_large_mft.ntfs          - Raw NTFS volume with fragmented $MFT runlist & file at MFT record 2060
  17. zip64_multicodec.zip         - ZIP64 archive (EOCD64 + 0x0001 extra) with BZip2 (12), LZMA (14), Deflate (8), 0-byte file
  18. hybrid_udf_bridge.iso        - Hybrid ISO 9660 bridge stub + full UDF 1.02 optical disc image
- 19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files
+ 19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files, sounds
  20. lharc_old_methods.lzh        - LHarc 1.x -lh1- entries, header levels 0 and 3, Shift-JIS name, symbolic link
  21. redalert_encrypted_index.mix - Red Alert MIX archive with a Blowfish-encrypted index and SHA-1 trailer
  22. stuffit5_folders.sit         - StuffIt 5 archive: nested folders, methods 0, 13 and 15, resource fork
@@ -36,6 +36,7 @@ import bz2
 import hashlib
 import heapq
 import lzma
+import math
 import struct
 import sys
 import zlib
@@ -2856,6 +2857,154 @@ def encode_pkware_dcl(data: bytes, coded_literals: bool, dict_bits: int = 4) -> 
         sum(bits[k + j] << j for j in range(8)) for k in range(0, len(bits), 8))
 
 
+class _MpqHuffman:
+    """The Huffman coder of Blizzard's MPQ archives, written after StormLib (huff.cpp): a ring of items from heavy to light."""
+
+    END, NEW = 0x100, 0x101
+
+    class Item:
+        def __init__(self, value: int = 0, weight: int = 0) -> None:
+            self.value, self.weight, self.up, self.low = value, weight, None, None
+            self.next = self.prev = self
+
+    def __init__(self, kind: int) -> None:
+        self.kind, self.head, self.leaf, self.most = kind, self.Item(), {}, 0
+        for v, w in enumerate(self.weights(kind)):
+            if w:
+                self.leaf[v] = self.place(self.link(self.head, self.Item(v, w)))
+        for v in (self.END, self.NEW):
+            self.leaf[v] = self.link(self.head.prev, self.Item(v, 1))
+        low = self.head.prev
+        while low is not self.head and low.prev is not self.head:
+            high = low.prev
+            up = self.link(self.head, self.Item(0, high.weight + low.weight))
+            low.up = high.up = up
+            up.low = low
+            self.place(up)
+            low = high.prev
+
+    @staticmethod
+    def weights(kind: int) -> list[int]:
+        """The tables stand in the reader's source: kind, first byte, count (0: 256), weights."""
+        text = (Path(__file__).parents[1] / "src/formats/archives/MpqSound.h").read_text("utf-8")
+        nums = [int(x) for x in text.split("kWeights[] = {")[1].split("}")[0].replace("\n", " ").split(",") if x.strip()]
+        out, at = [0] * 256, 0
+        while at < len(nums):
+            n = nums[at + 2] or 256
+            if nums[at] == kind:
+                out[nums[at + 1]:nums[at + 1] + n] = nums[at + 3:at + 3 + n]
+            at += 3 + n
+        return out
+
+    @staticmethod
+    def link(after: "Item", item: "Item") -> "Item":
+        item.next, item.prev = after.next, after
+        after.next.prev = item
+        after.next = item
+        return item
+
+    @staticmethod
+    def unlink(item: "Item") -> None:
+        item.prev.next, item.next.prev = item.next, item.prev
+
+    def at_least(self, item: "Item", weight: int) -> "Item":
+        while item is not self.head and item.weight < weight:
+            item = item.prev
+        return item
+
+    def place(self, item: "Item") -> "Item":
+        if item.weight < self.most:
+            higher = self.at_least(self.head.prev, item.weight)
+            self.unlink(item)
+            self.link(higher, item)
+        else:
+            self.most = item.weight
+        return item
+
+    def count(self, item: "Item") -> None:
+        while item is not None:
+            item.weight += 1
+            higher = self.at_least(item.prev, item.weight)
+            other = higher.next
+            if other is not item:
+                self.unlink(other)
+                self.link(item, other)
+                self.unlink(item)
+                self.link(higher, item)
+                low = other.up.low
+                if item.up.low is item:
+                    item.up.low = other
+                if low is other:
+                    other.up.low = item
+                item.up, other.up = other.up, item.up
+            item = item.up
+
+    def add(self, value: int) -> None:
+        last = self.head.prev
+        high = self.link(self.head.prev, self.Item(last.value, last.weight))
+        low = self.link(self.head.prev, self.Item(value, 0))
+        high.up = low.up = last
+        last.low = low
+        self.leaf[last.value], self.leaf[value] = high, low
+        self.count(low)
+
+    def code(self, value: int) -> list[int]:
+        item, bits = self.leaf[value], []
+        while item.up is not None:
+            bits.append(int(item.up.low is not item))
+            item = item.up
+        return bits[::-1]
+
+    def pack(self, data: bytes) -> bytes:
+        bits = [self.kind >> i & 1 for i in range(8)]
+        for v in data:
+            if v in self.leaf:
+                bits += self.code(v)
+            else:
+                bits += self.code(self.NEW) + [v >> i & 1 for i in range(8)]
+                self.add(v)
+                if self.kind:
+                    self.count(self.leaf[v])
+            if self.kind == 0:
+                self.count(self.leaf[v])
+        bits += self.code(self.END)
+        bits += [0] * (-len(bits) % 8)
+        return bytes(sum(b << i for i, b in enumerate(bits[p:p + 8])) for p in range(0, len(bits), 8))
+
+
+_ADPCM_NEXT = (-1, 0, -1, 4, -1, 2, -1, 6, -1, 1, -1, 5, -1, 3, -1, 7, -1, 1, -1, 5, -1, 3, -1, 7, -1, 2, -1, 4, -1, 6, -1, 8)
+_ADPCM_STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157,
+               173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+               2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289,
+               16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+
+
+def pack_mpq_adpcm(data: bytes, channels: int, shift: int = 4) -> tuple[bytes, bytes]:
+    """16-bit sound as Blizzard's ADPCM codes, and what these sound like when unpacked."""
+    want = struct.unpack("<%dh" % (len(data) // 2), data)
+    out, heard = bytearray(struct.pack("<BB%dh" % channels, 0, shift, *want[:channels])), list(want[:channels])
+    last, step = list(want[:channels]), [44] * channels
+    for i, x in enumerate(want[channels:]):
+        c = i % channels
+        while abs(x - last[c]) > 2 * _ADPCM_STEP[step[c]] and step[c] < 88:  # larger steps
+            out.append(0x81)
+            step[c] = min(step[c] + 8, 88)
+        size = _ADPCM_STEP[step[c]]
+        if abs(x - last[c]) < size >> (shift + 1):
+            out.append(0x80)
+            step[c] = max(step[c] - 1, 0)
+        else:
+            code, by, off = 0x40 if x < last[c] else 0, size >> shift, abs(x - last[c])
+            for k in range(6 if shift > 4 else shift + 1):
+                if by + (size >> k) <= off:
+                    code, by = code | 1 << k, by + (size >> k)
+            last[c] = max(-32768, min(32767, last[c] - by if code & 0x40 else last[c] + by))
+            step[c] = max(0, min(88, step[c] + _ADPCM_NEXT[code & 31]))
+            out.append(code)
+        heard.append(last[c])
+    return bytes(out), struct.pack("<%dh" % len(heard), *heard)
+
+
 def gen_19_warcraft_map(out_dir: Path) -> str:
     """A Warcraft III map: MPQ archive behind a 512-byte "HM3W" header, one file per compression method, two encrypted
     files that the (listfile) does not name, and a made-up block entry as map protectors leave behind."""
@@ -2911,6 +3060,9 @@ def gen_19_warcraft_map(out_dir: Path) -> str:
 
     EXISTS, IMPLODE, COMPRESS, ENCRYPTED, FIX_KEY = 0x80000000, 0x100, 0x200, 0x10000, 0x20000
     wave = b"RIFF" + struct.pack("<I", 1192) + b"WAVEfmt " + bytes((k * 7) & 0xFF for k in range(1184))
+    ring = [int(9000 * math.sin(i / 7.0) * math.exp(-i / 900.0)) for i in range(1100)]
+    mono = b"RIFF" + struct.pack("<I", 2236) + b"WAVEfmt " + bytes(496) + struct.pack("<866h", *ring[:866])
+    stereo = b"RIFF" + struct.pack("<I", 2552) + b"WAVEfmt " + bytes(k * k & 0xFF for k in range(496)) + struct.pack("<1024h", *(x // (1 + (k & 1)) for k, x in enumerate(ring[:1024])))
     holes = b"head" + bytes(700) + b"middle" + bytes(500) + b"tail"
     files = [  # name, listed, contents, flags, sector packer
         ("scripts\\war3map.j", True, lines("function main takes nothing returns nothing // line", 24), IMPLODE,
@@ -2922,7 +3074,11 @@ def gen_19_warcraft_map(out_dir: Path) -> str:
         ("secret\\units.slk", False, lines("no name, but the key can be found", 40), COMPRESS | ENCRYPTED,
          lambda b: b"\x02" + zlib.compress(b, 9)),
         ("secret\\horn.wav", False, wave, ENCRYPTED, None),
-        ("sound\\step.wav", True, wave, COMPRESS, lambda b: b"\x41" + bytes(100)),  # Huffman + ADPCM: not read
+        # The beginning of a sound has Huffman codes only, the samples ADPCM as well
+        ("sound\\step.wav", True, mono, COMPRESS,
+         lambda b: b"\x01" + _MpqHuffman(0).pack(b) if b[:4] == b"RIFF" else b"\x41" + _MpqHuffman(7).pack(pack_mpq_adpcm(b, 1, 4)[0])),
+        ("sound\\horn.wav", True, stereo, COMPRESS,
+         lambda b: b"\x01" + _MpqHuffman(1).pack(b) if b[:4] == b"RIFF" else b"\x81" + _MpqHuffman(8).pack(pack_mpq_adpcm(b, 2, 5)[0])),
     ]
     listing = "".join(n + "\r\n" for n, listed, *_ in files if listed).encode("ascii")
     files.append(("(listfile)", False, listing, 0, None))

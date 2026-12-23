@@ -1,10 +1,11 @@
 #pragma once
 // BlizzardMpq.h — Blizzard MoPaQ archive reader & Storm sector extractor (.mpq — "MPQ\x1A" / "MPQ\x1B"), also behind the
-// 512-byte header of a Warcraft III map (.w3x, .w3m). Sectors packed with PKWARE implode, zlib, bzip2, LZMA and the
-// sparse method are read; sounds packed with Huffman codes + ADPCM are not. Layout as in StormLib (Ladislav Zezula).
+// 512-byte header of a Warcraft III map (.w3x, .w3m). Sectors packed with PKWARE implode, zlib, bzip2, LZMA, the
+// sparse method, and sounds packed with Huffman codes + ADPCM are read. Layout as in StormLib (Ladislav Zezula).
 
 #include "../common/ArchiveFormatCommon.h"
 #include "../../PkwareDcl.h"
+#include "MpqSound.h"
 
 namespace Explorer2::Formats {
 
@@ -228,7 +229,7 @@ inline bool ParseOrExtractBlizzardMpq(
         const size_t room = secUncompLen + secUncompLen / 64 + 64;
         uint32_t left = compMask;
         std::vector<uint8_t> cur;
-        for (const uint32_t method : { 0x10u, 0x08u, 0x02u, 0x20u }) {
+        for (const uint32_t method : { 0x10u, 0x08u, 0x02u, 0x01u, 0x80u, 0x40u, 0x20u }) {
             if ((left & method) == 0) continue;
             left &= ~method;
             std::vector<uint8_t> next;
@@ -239,9 +240,12 @@ inline bool ParseOrExtractBlizzardMpq(
                 ok = PkwareDcl::Explode(payload, payloadLen, next, room);
             } else if (method == 0x02u) {
                 ok = ZipDeflate::InflateZlib(payload, payloadLen, next, room) || ZipDeflate::InflateRaw(payload, payloadLen, next, room);
+            } else if (method == 0x01u) {
+                ok = DetailMpqSound::UnpackHuffman(payload, payloadLen, room, next);
+            } else if (method == 0x80u || method == 0x40u) {
+                ok = DetailMpqSound::UnpackAdpcm(payload, payloadLen, method == 0x80u ? 2u : 1u, secUncompLen, next);
             } else {
                 // Sparse: big-endian size, then runs: high bit set, 1-128 bytes follow; clear, 3-130 zeros
-                if (left != 0) return false; // Huffman / ADPCM would come before it
                 if (payloadLen < 5 || RdU32BE(payload) > secUncompLen) return false;
                 const size_t want = RdU32BE(payload);
                 ok = true;
@@ -263,7 +267,7 @@ inline bool ParseOrExtractBlizzardMpq(
             payload = cur.data();
             payloadLen = cur.size();
         }
-        if (left != 0 || payloadLen != secUncompLen) return false; // 0x01 Huffman, 0x40 / 0x80 ADPCM
+        if (left != 0 || payloadLen != secUncompLen) return false;
         secOut = std::move(cur);
         return true;
     };

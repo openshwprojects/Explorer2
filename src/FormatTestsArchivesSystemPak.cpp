@@ -2317,17 +2317,20 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
             { L"Files/Block_0006.dat", wave } };
         ArchiveSummaryInfo mapInfo;
         const bool listed = ArchiveReaders::IsArchiveExtension(L".w3x") && ArchiveReaders::InspectArchiveFile(mapPath, mapInfo) &&
-                            mapInfo.entries.size() == 8u;
+                            mapInfo.entries.size() == 9u;
         std::wstring failed;
         for (const auto& [name, text] : want) {
             std::vector<uint8_t> got;
             if (!ArchiveReaders::ExtractSingleEntryToMemory(mapPath, name, got) || !BytesEqualStr(got, text)) failed += std::wstring(L" ") + name;
         }
-        std::vector<uint8_t> sound;
-        const bool soundRefused = FindEntryCaseInsensitive(mapInfo, L"sound/step.wav") != nullptr &&
-                                  !ArchiveReaders::ExtractSingleEntryToMemory(mapPath, L"sound/step.wav", sound);
-        tc.Record(listed && failed.empty() && soundRefused, L"Stage15.Archives.BlizzardMpq.MapMethodsAndNamelessKeys",
-                  L"entries=" + std::to_wstring(mapInfo.entries.size()) + L" sound=" + std::to_wstring(soundRefused) + L" failed:" + failed);
+        // Sounds: a header with Huffman codes from a tree that learns (step) or that grows (horn), then ADPCM, one or two channels
+        const std::pair<const wchar_t*, uint32_t> sounds[] = { { L"sound/step.wav", 0x6CABCE92u }, { L"sound/horn.wav", 0x1D3F5D35u } };
+        for (const auto& [name, crc] : sounds) {
+            std::vector<uint8_t> got;
+            if (!ArchiveReaders::ExtractSingleEntryToMemory(mapPath, name, got) || Checksum::Crc32(got.data(), got.size()) != crc) failed += std::wstring(L" ") + name;
+        }
+        tc.Record(listed && failed.empty(), L"Stage15.Archives.BlizzardMpq.MapMethodsAndNamelessKeys",
+                  L"entries=" + std::to_wstring(mapInfo.entries.size()) + L" failed:" + failed);
 
         // The example published with zlib's contrib/blast, and a distance that points before the start
         const uint8_t example[] = { 0x00, 0x04, 0x82, 0x24, 0x25, 0x8F, 0x80, 0x7F };
