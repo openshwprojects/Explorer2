@@ -1038,26 +1038,12 @@ try {
         return ZipDeflate::ExtractZipFileByName(archivePath, normTarget, outBytes);
     }
 
-    // 2. RAR5 (in-process Store + v5 LZ+Huffman+Filter extractor) & RAR4 (Store slice)
+    // 2. RAR5 and RAR 2.0 to 4.x
     if (size >= 8 && std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) == 0) {
         return Formats::ExtractRar5EntryInProcess(data, size, normTarget, outBytes);
     }
     if (size >= 7 && std::memcmp(data, "Rar!\x1A\x07\x00", 7) == 0) {
-        ArchiveSummaryInfo info;
-        if (InspectArchiveFile(archivePath, info)) {
-            for (const auto& e : info.entries) {
-                if (!e.isDirectory && _wcsicmp(e.pathInArchive.c_str(), normTarget.c_str()) == 0) {
-                    if (e.compressionMethod == 0x30 &&
-                        e.rawDataOffset <= size && e.uncompressedSize <= size - e.rawDataOffset)
-                    {
-                        const uint8_t* p = data + static_cast<size_t>(e.rawDataOffset);
-                        outBytes.assign(p, p + static_cast<size_t>(e.uncompressedSize));
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return Formats::ExtractRar4EntryInProcess(archivePath, data, size, normTarget, outBytes);
     }
 
     // 3. 7-Zip (native in-process extraction for Copy, LZMA1, LZMA2, BCJ x86, BCJ2, Delta, Deflate, BZip2)
@@ -1345,7 +1331,7 @@ bool ArchiveReaders::ExtractSingleEntryToTempFile(
         }
     }
 
-    // 2. Compressed RAR4 / RAR5 / AES-encrypted 7z fallback via 7z.exe, UnRAR.exe, or Windows bsdtar (tar.exe)
+    // 2. What is left (encrypted or split RAR and 7z entries, RAR 1.5, very large files) via 7z.exe, UnRAR.exe, or Windows bsdtar (tar.exe)
     DeleteFileW(targetTemp.c_str());
     std::wstring winInner = normInner;
     for (wchar_t& ch : winInner) {

@@ -1835,6 +1835,78 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                   L"Stage15.Archives.Rar5Compressed.RejectCorruptPayloadCrc");
     }
 
+    // 2.2b RAR 2.0 to 4.x. In the RAR4 archives made by WinRAR each file went through another filter, or (words.txt)
+    // through PPMd. In the solid ones every file goes on from the one before it; they are asked for in order, out of
+    // order and twice, as the unpacker is kept from one file to the next. Sizes and checksums are of the files packed.
+    {
+        struct Packed { const wchar_t* archive; const wchar_t* name; size_t size; uint32_t crc; };
+        const Packed packed[] = {
+            { L"rar4_filters_made_by_winrar.rar", L"picture.bmp", 21654u, 0xADD18213u }, { L"rar4_filters_made_by_winrar.rar", L"sound.wav", 18044u, 0xB973B208u },
+            { L"rar4_filters_made_by_winrar.rar", L"table.bin", 30000u, 0x6FFE00F7u },   { L"rar4_filters_made_by_winrar.rar", L"calls.exe", 36008u, 0x25013114u },
+            { L"rar4_text_made_by_winrar.rar", L"table.bin", 30000u, 0x6FFE00F7u },      { L"rar4_text_made_by_winrar.rar", L"words.txt", 30002u, 0x8E552152u },
+            { L"rar20_solid.rar", L"mixed.bin", 8000u, 0x8EAEE3F5u },                    { L"rar20_solid.rar", L"after.bin", 4900u, 0xBC9529F3u },
+            { L"rar20_solid.rar", L"mixed.bin", 8000u, 0x8EAEE3F5u },
+        };
+        for (const Packed& p : packed) {
+            std::vector<uint8_t> got;
+            const bool ok = ArchiveReaders::ExtractSingleEntryToMemory(JoinFsPath(sampleArcDir, p.archive), p.name, got);
+            tc.Record(ok && got.size() == p.size && Checksum::Crc32(got.data(), got.size()) == p.crc,
+                      (std::wstring(L"Stage15.Archives.RarUnpack.") + p.archive + L"." + p.name).c_str(), L"got " + std::to_wstring(got.size()) + L" bytes");
+        }
+
+        // A damaged file fails. The one after it in the solid archive fails too, or is right if it used nothing of the
+        // damaged part (at 180, 280, 380 and 780, as with WinRAR), but it never comes out wrong.
+        std::vector<uint8_t> whole;
+        PathUtils::ReadFileBytes(JoinFsPath(sampleArcDir, L"rar20_solid.rar"), 1u << 20, whole);
+        size_t refused = 0;
+        for (size_t at = 80u; at < 1080u && at < whole.size(); at += 100u) {
+            std::vector<uint8_t> damaged = whole, got;
+            damaged[at] ^= 0x10u;
+            const std::wstring path = writeArcBytes((L"damaged" + std::to_wstring(at) + L".rar").c_str(), damaged);
+            const bool after = ArchiveReaders::ExtractSingleEntryToMemory(path, L"after.bin", got);
+            const bool afterFits = after ? Checksum::Crc32(got.data(), got.size()) == 0xBC9529F3u : got.empty();
+            const bool expectAfter = at == 180u || at == 280u || at == 380u || at == 780u;
+            refused += afterFits && after == expectAfter && !ArchiveReaders::ExtractSingleEntryToMemory(path, L"mixed.bin", got) && got.empty();
+        }
+        tc.Record(refused == 10u, L"Stage15.Archives.Rar4Compressed.DamagedFilesRefused", L"refused " + std::to_wstring(refused) + L" of 10");
+
+        // A file that says it goes on from the one before but is of another version finds no codes to go on with
+        const std::wstring filtersPath = JoinFsPath(sampleArcDir, L"rar4_filters_made_by_winrar.rar");
+        ArchiveSummaryInfo filtersInfo;
+        std::vector<uint8_t> mixedVersions, none;
+        PathUtils::ReadFileBytes(filtersPath, 1u << 20, mixedVersions);
+        ArchiveReaders::InspectArchiveFile(filtersPath, filtersInfo);
+        size_t changed = 0;
+        for (const auto& e : filtersInfo.entries) {
+            for (size_t head = 40u; head < 100u && head < e.rawDataOffset; ++head) {
+                uint8_t* p = mixedVersions.data() + static_cast<size_t>(e.rawDataOffset) - head;
+                if (p[2] != 0x74u || p[5] != head || p[6] != 0u || p[24] != 29u) continue;
+                if (changed++ != 0u) { p[3] |= 0x10u; p[24] = (changed & 1u) ? 29u : 20u; }
+                break;
+            }
+        }
+        const std::wstring mixedPath = writeArcBytes(L"mixedversions.rar", mixedVersions);
+        size_t unpacked = 0;
+        for (const auto& e : filtersInfo.entries) unpacked += ArchiveReaders::ExtractSingleEntryToMemory(mixedPath, e.pathInArchive, none);
+        tc.Record(changed == 4u && unpacked == 1u, L"Stage15.Archives.Rar4Compressed.SolidAcrossVersionsRefused",
+                  std::to_wstring(changed) + L" headers, " + std::to_wstring(unpacked) + L" unpacked");
+
+        // Names without the Unicode flag are in the DOS code page, 82h is an accented e; encrypted files are marked
+        std::vector<uint8_t> dos = { 'R', 'a', 'r', '!', 0x1Au, 0x07u, 0x00u, 0u, 0u, 0x73u, 0u, 0u, 13u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+        for (const uint8_t flags : { uint8_t{ 0u }, uint8_t{ 4u } }) {
+            const uint8_t head[] = { 0u, 0u, 0x74u, flags, 0x80u, 37u, 0u, 1u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0x43u, 0xBEu, 0xB7u, 0xE8u,
+                                     0u, 0u, 0x21u, 0x20u, 20u, 0x30u, 5u, 0u, 0x20u, 0u, 0u, 0u, 'n', 0x82u, '.', flags ? uint8_t{ '2' } : uint8_t{ '1' }, 'x', 'a' };
+            dos.insert(dos.end(), head, head + sizeof(head));
+        }
+        ArchiveSummaryInfo dosInfo;
+        std::vector<uint8_t> plain, secret;
+        const std::wstring dosPath = writeArcBytes(L"dosname.rar", dos);
+        const bool dosOk = ArchiveReaders::InspectArchiveFile(dosPath, dosInfo) && dosInfo.entries.size() == 2u && dosInfo.entries[0].pathInArchive == L"n\u00E9.1x" &&
+                           dosInfo.entries[1].compressionMethod == 99u && ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"n\u00E9.1x", plain) &&
+                           BytesEqualStr(plain, "a") && !ArchiveReaders::ExtractSingleEntryToMemory(dosPath, L"n\u00E9.2x", secret);
+        tc.Record(dosOk, L"Stage15.Archives.Rar4.DosNamesAndEncryptedFiles", dosInfo.entries.empty() ? L"no entries" : dosInfo.entries[0].pathInArchive);
+    }
+
     // 2.3 7-Zip Solid BCJ2 (0x0303011B) 4-Stream x86 Reassembler (.7z)
     {
         const std::wstring bcj2Path = JoinFsPath(sampleArcDir, L"win32_solid_bcj2.7z");

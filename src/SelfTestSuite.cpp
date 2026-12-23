@@ -1255,7 +1255,7 @@ void RunStage7Tests(TestCounter& tc) {
         push32(dataLen);  // PACK_SIZE
         push32(dataLen);  // UNP_SIZE
         rar4.push_back(2);// HOST_OS (Win32)
-        push32(0);        // FILE_CRC
+        push32(Checksum::Crc32(reinterpret_cast<const uint8_t*>(payload), dataLen)); // FILE_CRC
         push32(0);        // FTIME
         rar4.push_back(29);// UNP_VER
         rar4.push_back(0x30); // METHOD = Store

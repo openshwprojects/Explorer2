@@ -82,7 +82,7 @@ A sample of what is covered:
 | 3D models & CAD | OBJ, STL, PLY, 3DS, FBX, GLB/glTF, USD/USDC/USDZ, COLLADA, Blender, Cinema 4D, ZBrush `.ztl`/`.zpr`, Granny2 `.gr2`, STEP/IGES, Parasolid `.x_t`/`.x_b`, ACIS `.sat`/`.sab`, SolidWorks, Inventor, Solid Edge, SpaceClaim, DWG/DXF, Autodesk DWF/DWFx, CLI slices, Abaqus `.inp`, ANSYS `.cdb`/`.cas`, Nastran `.nas`, X-Plane `.obj8`, Minecraft/Minetest schematics, PS1 `.tmd`, Westwood `.w3d`, Halo `.jms` |
 | Electronics & Waveforms | KiCad, Eagle (`.brd`/`.sch`/`.dru`), Altium, OrCAD (`.dsn`/`.olb`), QSPICE `.qsch`, Gerber/ODB++/IPC-2581, Microwind `.msk`, GDSII/OASIS, LEF/DEF, ISPD Bookshelf, Liberty `.lib`, Berkeley `.eqn`/`.pla`, Jam `.jbc`, Xilinx/Lattice/Altera bitstreams, VCD/FST/LXT2/VZT, Yokogawa `.wvf`, DSLogic `.dsl`, Sigrok `.sr`, Rigol/LeCroy/Tektronix scopes, Touchstone `.s1p`–`.s8p`, SigMF |
 | Documents, Data & Security | CSV, XLSX, ODS, DOCX, ODT, RTF, PPTX, ODP, Visio `.vsdx`, Apple iWork, EPUB, FB2, PDF, SQLite, Parquet, Arrow/Feather, Avro, HDF5, NetCDF, SAS/SPSS/Stata, Amazon Ion, UBJSON, Mozilla `.jsonlz4`, Quicken `.qif`, OFX/QFX, Mapbox `.mvt`, WKT/WKB, Core Audio `.caf`, WavPack `.wv`, SPC/VGM/VGZ/NSF/SID, Windows `.evtx`/Registry/Jump Lists, Safari `.binarycookies`, PKCS#12/JKS/X.509 |
-| Archives & Filesystems | ZIP/ZIP64 (Deflate, BZip2, LZMA, Zstd, XZ), TAR, 7z (LZMA/LZMA2/BCJ2), RAR4/RAR5, CAB (Stored/MSZIP/LZX), DMG (Zlib/BZ2/LZFSE/LZMA), WIM, ISO9660/UDF, FAT12/16/32, exFAT, NTFS, ext2/3/4, HFS+, SquashFS, ROMFS, CramFS, QCOW2/VMDK/VDI/VHDX, ALZ, ZOO, ARC, StuffIt `.sit` |
+| Archives & Filesystems | ZIP/ZIP64 (Deflate, Deflate64, BZip2, LZMA, PPMd, Zstd, XZ), TAR, 7z (LZMA/LZMA2/PPMd/BCJ2), RAR 2.x to RAR5, CAB (Stored/MSZIP/LZX), DMG (Zlib/BZ2/LZFSE/LZMA), WIM, ISO9660/UDF, FAT12/16/32, exFAT, NTFS, ext2/3/4, HFS+, SquashFS, ROMFS, CramFS, QCOW2/VMDK/VDI/VHDX, ALZ, ZOO, ARC, StuffIt `.sit` |
 | Game archives | PK3 / PK4 / IWD, Quake/SiN PAK, GTA IMG, Silkroad PK2, Valve VPK & Steam GCF, Blizzard MPQ, Bethesda BSA/BA2, Nintendo SARC/SZS & NARC, BioWare ERF/RIM/KEY+BIF, Doom/Quake/Half-Life WAD, Ensemble BAR/DRS, Heroes III LOD |
 
 Depth varies. The common formats get a full viewer, while many of the rarer ones are inspectors
@@ -141,8 +141,9 @@ Windows itself decodes is left out on Linux, and those files are turned down:
   intra decoders hand off to Media Foundation / WIC
 - EMF / WMF metafiles (GDI)
 - Windows 10 compressed Prefetch files (the decompressor is in `ntdll.dll`)
-- RAR4 (`unpack29`) entries and exotic 7z codecs that need 7-Zip or UnRAR (ZIP/ZIP64, CAB, RAR5,
-  7z LZMA/LZMA2/BCJ2, DMG LZFSE/LZMA/Zlib/BZip2, WOFF2/Brotli and PNG unpack natively in pure C++).
+- Encrypted or multi-volume RAR and 7z files, RAR 1.5, and exotic 7z codecs, which need 7-Zip or UnRAR
+  (ZIP/ZIP64, CAB, RAR 2.x to RAR5, 7z LZMA/LZMA2/PPMd/BCJ2, DMG LZFSE/LZMA/Zlib/BZip2, WOFF2/Brotli and PNG
+  unpack natively in pure C++).
 
 Certificates are shown as their ASN.1 structure instead of CryptoAPI's decoded fields. Legacy
 8-bit text that Windows decodes with the system code page is decoded as Windows-1252.
@@ -186,7 +187,7 @@ Explorer2 uses these when they are installed, and works without them:
   paths, a summary of the local diff, and what the repository has that the working copy has not. svn and git
   run without prompts, so a server that needs a password the client has not stored is reported as an error.
 - **rclone**: cloud backup targets
-- **7-Zip or WinRAR** (default install location): extracting compressed entries from RAR and 7z archives. The
+- **7-Zip or WinRAR** (default install location): extracting encrypted or multi-volume RAR and 7z archives. The
   "ZIP" button and "Wyślij do" / "Send to" > "Folder skompresowany (zip)" use 7-Zip when it is installed and
   Windows' own compressed folders otherwise (on Linux they need `7z`); "Wyodrębnij" / "Extract" without 7-Zip
   unpacks with Explorer2's own reader.

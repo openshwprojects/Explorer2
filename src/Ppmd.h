@@ -348,7 +348,7 @@ private:
         if (m_low != m_high) At<Node>(m_low)->stamp = 0u;
         std::memset(m_freeCount, 0, sizeof(m_freeCount));
         uint32_t head = 0;
-        uint32_t* tail = &head;
+        [[maybe_unused]] uint32_t* tail = &head; // variant I keeps the order of the lists, H turns it round
         for (uint32_t& list : m_free) {
             for (uint32_t ref = std::exchange(list, 0u); ref != 0u;) {
                 Node* n = At<Node>(ref);
@@ -605,9 +605,12 @@ private:
 
     uint16_t& BinaryChance(const State& s) {
         const uint32_t common = m_success + m_suffixClass[ContextAt(m_min->Suffix())->last] + ((m_runLength >> 26) & 0x20);
-        if constexpr (kVariantI) return m_binary[m_level[s.freq - 1u]][common + m_min->flags];
-        m_highBits = HighBits(m_found->symbol);
-        return m_binary[(s.freq - 1u) & 127u][common + m_highBits + 2u * HighBits(s.symbol)];
+        if constexpr (kVariantI) {
+            return m_binary[m_level[s.freq - 1u]][common + m_min->flags];
+        } else {
+            m_highBits = HighBits(m_found->symbol);
+            return m_binary[(s.freq - 1u) & 127u][common + m_highBits + 2u * HighBits(s.symbol)];
+        }
     }
 
     // How likely another escape is, learned per kind of context
