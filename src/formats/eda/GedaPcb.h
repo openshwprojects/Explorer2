@@ -202,11 +202,27 @@ inline bool ParseGedaPcbBoard(std::string_view sv, ParsedEdaBoard& out) {
                         minPx = std::min({ minPx, x1, x2 }); maxPx = std::max({ maxPx, x1, x2 });
                         minPy = std::min({ minPy, y1, y2 }); maxPy = std::max({ maxPy, y1, y2 });
                     } else if (subKw == "ElementArc" && pArgs.size() >= 7) {
+                        // ElementArc [X Y Width Height StartAngle DeltaAngle Thickness]: a full circle only when the
+                        // sweep is 360 degrees; otherwise the arc (0 degrees = -X, 90 = +Y in PCB, i.e. down), like Arc
                         float cx = mx + ParseGedaCoordMm(pArgs[0].text, subHi);
                         float cy = my - ParseGedaCoordMm(pArgs[1].text, subHi);
-                        float r  = std::max(0.2f, ParseGedaCoordMm(pArgs[2].text, subHi));
+                        float rx = std::max(0.2f, ParseGedaCoordMm(pArgs[2].text, subHi));
+                        float ry = std::max(0.2f, ParseGedaCoordMm(pArgs[3].text, subHi));
+                        float startDeg = std::strtof(pArgs[4].text.c_str(), nullptr);
+                        float deltaDeg = std::strtof(pArgs[5].text.c_str(), nullptr);
                         float w  = std::max(0.12f, ParseGedaCoordMm(pArgs[6].text, subHi));
-                        out.circles.push_back({ cx, cy, r, w, false, onBottom ? EdaLayerId::BottomSilk : EdaLayerId::TopSilk });
+                        const EdaLayerId silk = onBottom ? EdaLayerId::BottomSilk : EdaLayerId::TopSilk;
+                        if (std::fabs(deltaDeg) >= 359.9f && std::fabs(rx - ry) < 1e-4f) {
+                            out.circles.push_back({ cx, cy, rx, w, false, silk });
+                        } else if (std::isfinite(startDeg) && std::isfinite(deltaDeg)) {
+                            int segs = std::clamp(static_cast<int>(std::fabs(deltaDeg) / 12.0f), 4, 32);
+                            for (int s = 0; s < segs; ++s) {
+                                float a0 = (180.0f + startDeg + deltaDeg * (static_cast<float>(s) / segs)) * (3.14159265358979323846f / 180.0f);
+                                float a1 = (180.0f + startDeg + deltaDeg * (static_cast<float>(s + 1) / segs)) * (3.14159265358979323846f / 180.0f);
+                                out.traces.push_back({ cx + rx * std::cos(a0), cy + ry * std::sin(a0),
+                                                       cx + rx * std::cos(a1), cy + ry * std::sin(a1), w, silk, 0 });
+                            }
+                        }
                     }
                 }
             }

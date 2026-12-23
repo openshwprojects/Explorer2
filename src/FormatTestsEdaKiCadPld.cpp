@@ -305,6 +305,24 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L"sheet=" + std::to_wstring(sheetOk) + L" nc=" + std::to_wstring(ncOk) + L" bus=" + std::to_wstring(busOk));
     }
 
+    // 9. gEDA PCB ElementArc of 90 degrees is an arc on the silk, not a full circle
+    {
+        const char* geda =
+            "FileVersion[20091103]\n"
+            "PCB[\"arc test\" 50.0mm 40.0mm]\n"
+            "Element[\"\" \"SOT23\" \"Q1\" \"BC847\" 10.0mm 10.0mm 0.0mm 0.0mm 0 100 \"\"]\n"
+            "(\n"
+            "\tPad[-1.0mm 0.0mm -1.0mm 0.0mm 0.6mm 0.2mm 0.8mm \"1\" \"1\" \"square\"]\n"
+            "\tElementArc[0.0mm 0.0mm 1.5mm 1.5mm 0 90 0.2mm]\n"
+            ")\n";
+        ParsedEdaBoard gb;
+        const bool okG = EdaViewer::InspectEdaFile(writeText(L"arc_test.pcb", geda), gb) && gb.valid;
+        size_t silkSegs = 0;
+        for (const auto& t : gb.traces) if (t.layer == EdaLayerId::TopSilk) ++silkSegs;
+        tc.Record(okG && gb.circles.empty() && silkSegs >= 7, L"Stage15.EDA.GedaPcb_ElementArcIsAnArc",
+                  L"ok=" + std::to_wstring(okG) + L" circles=" + std::to_wstring(gb.circles.size()) + L" segs=" + std::to_wstring(silkSegs));
+    }
+
     // 7. VCD past the events kept per signal: a clock with 20000 changes ends the time axis where its first change was
     //    left out (and says so), instead of drawing it flat over the rest of the simulation
     {
