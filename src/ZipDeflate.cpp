@@ -2,6 +2,7 @@
 #include "PathUtils.h"
 #include "ByteIO.h"
 #include "StreamCodecs.h"
+#include "PkwareDcl.h"
 #include "formats/common/ArchiveFormatCommon.h"
 #include <algorithm>
 #include <cstring>
@@ -331,6 +332,9 @@ bool DecompressZipPayloadBuffer(
     }
     if (method == 8u) { // Deflate
         return InflateRaw(payload, compSz, outBytes, maxOutputBytes);
+    }
+    if (method == 10u) { // PKWARE Data Compression Library "implode"
+        return PkwareDcl::Explode(payload, compSz, outBytes, static_cast<size_t>(expectedUncompSz));
     }
     if (method == 12u) { // BZip2
         return StreamCodecs::DecompressBzip2Stream(payload, compSz, outBytes, maxOutputBytes);

@@ -20,6 +20,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
  16. ntfs_large_mft.ntfs          - Raw NTFS volume with fragmented $MFT runlist & file at MFT record 2060
  17. zip64_multicodec.zip         - ZIP64 archive (EOCD64 + 0x0001 extra) with BZip2 (12), LZMA (14), Deflate (8), 0-byte file
  18. hybrid_udf_bridge.iso        - Hybrid ISO 9660 bridge stub + full UDF 1.02 optical disc image
+ 19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files
 
 Usage:
     python tools/generate_samples_archives.py [output_dir]
@@ -2785,6 +2786,173 @@ def _run_consolidated_domain_samples(td_root: Path) -> None:
         fn(router)
 
 
+def encode_pkware_dcl(data: bytes, coded_literals: bool, dict_bits: int = 4) -> bytes:
+    """PKWARE Data Compression Library "implode"; code lengths as in zlib's contrib/blast."""
+    lit = [11, 124, 8, 7, 28, 7, 188, 13, 76, 4, 10, 8, 12, 10, 12, 10, 8, 23, 8, 9, 7, 6, 7, 8, 7, 6, 55, 8, 23, 24, 12, 11,
+           7, 9, 11, 12, 6, 7, 22, 5, 7, 24, 6, 11, 9, 6, 7, 22, 7, 11, 38, 7, 9, 8, 25, 11, 8, 11, 9, 12, 8, 12, 5, 38, 5,
+           38, 5, 11, 7, 5, 6, 21, 6, 10, 53, 8, 7, 24, 10, 27, 44, 253, 253, 253, 252, 252, 252, 13, 12, 45, 12, 45, 12,
+           61, 12, 45, 44, 173]
+
+    def codes(packed: list[int]) -> list[tuple[int, int]]:
+        lens = [b & 15 for b in packed for _ in range((b >> 4) + 1)]
+        out, code = [(0, 0)] * len(lens), 0
+        for n in range(1, 16):
+            for s, k in enumerate(lens):
+                if k == n:
+                    out[s] = (code, n)
+                    code += 1
+            code <<= 1
+        return out
+
+    lits, lengths, dists = codes(lit), codes([2, 35, 36, 53, 38, 23]), codes([2, 20, 53, 230, 247, 151, 248])
+    base = [3, 2, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 40, 72, 136, 264]
+    extra = [0] * 8 + list(range(1, 9))
+    bits: list[int] = []
+
+    def raw(v: int, n: int) -> None:
+        bits.extend((v >> k) & 1 for k in range(n))
+
+    def sym(c: tuple[int, int]) -> None:  # first bit of the code first, inverted
+        bits.extend(((c[0] >> k) & 1) ^ 1 for k in range(c[1] - 1, -1, -1))
+
+    def length(n: int) -> None:
+        s = max((k for k in range(16) if base[k] <= n < base[k] + (1 << extra[k])), key=lambda k: base[k])
+        sym(lengths[s])
+        raw(n - base[s], extra[s])
+
+    i = 0
+    while i < len(data):
+        best, at = 0, 0
+        for d in range(1, min(i, 64 << dict_bits) + 1):
+            n = 0
+            while n < 500 and i + n < len(data) and data[i + n - d] == data[i + n]:
+                n += 1
+            if n > best:
+                best, at = n, d
+        if best >= 3 or (best == 2 and at <= 256):
+            low = 2 if best == 2 else dict_bits
+            bits.append(1)
+            length(best)
+            sym(dists[(at - 1) >> low])
+            raw((at - 1) & ((1 << low) - 1), low)
+            i += best
+        else:
+            bits.append(0)
+            sym(lits[data[i]]) if coded_literals else raw(data[i], 8)
+            i += 1
+    bits.append(1)
+    length(519)
+    bits += [0] * (-len(bits) % 8)
+    return bytes([int(coded_literals), dict_bits]) + bytes(
+        sum(bits[k + j] << j for j in range(8)) for k in range(0, len(bits), 8))
+
+
+def gen_19_warcraft_map(out_dir: Path) -> str:
+    """A Warcraft III map: MPQ archive behind a 512-byte "HM3W" header, one file per compression method, two encrypted
+    files that the (listfile) does not name, and a made-up block entry as map protectors leave behind."""
+    fname = "war3_map_methods.w3x"
+    table, seed = [0] * 0x500, 0x00100001
+    for i in range(0x100):
+        for j in range(5):
+            seed = (seed * 125 + 3) % 0x2AAAAB
+            hi = (seed & 0xFFFF) << 16
+            seed = (seed * 125 + 3) % 0x2AAAAB
+            table[i + j * 0x100] = hi | (seed & 0xFFFF)
+
+    def name_hash(name: str, kind: int) -> int:
+        s1, s2 = 0x7FED7FED, 0xEEEEEEEE
+        for ch in name.upper().encode("ascii"):
+            s1 = table[kind + ch] ^ ((s1 + s2) & 0xFFFFFFFF)
+            s2 = (ch + s1 + s2 + (s2 << 5) + 3) & 0xFFFFFFFF
+        return s1
+
+    def encrypt(data: bytes, k1: int) -> bytes:
+        out, k2 = bytearray(data), 0xEEEEEEEE
+        for p in range(0, len(data) & ~3, 4):
+            k2 = (k2 + table[0x400 + (k1 & 0xFF)]) & 0xFFFFFFFF
+            v = struct.unpack_from("<I", data, p)[0]
+            struct.pack_into("<I", out, p, v ^ ((k1 + k2) & 0xFFFFFFFF))
+            k1 = ((((~k1 & 0xFFFFFFFF) << 0x15) + 0x11111111) & 0xFFFFFFFF) | (k1 >> 0x0B)
+            k2 = (v + k2 + (k2 << 5) + 3) & 0xFFFFFFFF
+        return bytes(out)
+
+    def lzma_sector(b: bytes) -> bytes:
+        z = lzma.compress(b, lzma.FORMAT_ALONE, filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16}])
+        return b"\x12\x00" + z[:5] + struct.pack("<Q", len(b)) + z[13:]
+
+    def sparse(b: bytes) -> bytes:
+        out, p = bytearray(struct.pack(">I", len(b))), 0
+        while p < len(b):
+            q = p
+            while q < len(b) and b[q] == 0 and q - p < 130:
+                q += 1
+            if q - p >= 3:
+                out.append(q - p - 3)
+            else:
+                q = p
+                while q < len(b) and q - p < 128 and b[q:q + 3] != b"\0\0\0":
+                    q += 1
+                out.append(0x80 | (q - p - 1))
+                out += b[p:q]
+            p = q
+        return bytes(out)
+
+    def lines(what: str, n: int) -> bytes:
+        return b"".join(b"%s %04d\r\n" % (what.encode("ascii"), k) for k in range(n))
+
+    EXISTS, IMPLODE, COMPRESS, ENCRYPTED, FIX_KEY = 0x80000000, 0x100, 0x200, 0x10000, 0x20000
+    wave = b"RIFF" + struct.pack("<I", 1192) + b"WAVEfmt " + bytes((k * 7) & 0xFF for k in range(1184))
+    holes = b"head" + bytes(700) + b"middle" + bytes(500) + b"tail"
+    files = [  # name, listed, contents, flags, sector packer
+        ("scripts\\war3map.j", True, lines("function main takes nothing returns nothing // line", 24), IMPLODE,
+         lambda b: encode_pkware_dcl(b, True)),
+        ("war3map.w3i", True, lines("imploded with raw literals", 40), COMPRESS, lambda b: b"\x08" + encode_pkware_dcl(b, False, 6)),
+        ("war3map.w3e", True, lines("terrain packed with LZMA", 50), COMPRESS, lzma_sector),
+        ("war3map.shd", True, holes, COMPRESS, lambda b: b"\x22" + zlib.compress(sparse(b), 9)),
+        ("war3map.wts", True, lines("bzip2 string table", 60), COMPRESS | ENCRYPTED | FIX_KEY, lambda b: b"\x10" + bz2.compress(b)),
+        ("secret\\units.slk", False, lines("no name, but the key can be found", 40), COMPRESS | ENCRYPTED,
+         lambda b: b"\x02" + zlib.compress(b, 9)),
+        ("secret\\horn.wav", False, wave, ENCRYPTED, None),
+        ("sound\\step.wav", True, wave, COMPRESS, lambda b: b"\x41" + bytes(100)),  # Huffman + ADPCM: not read
+    ]
+    listing = "".join(n + "\r\n" for n, listed, *_ in files if listed).encode("ascii")
+    files.append(("(listfile)", False, listing, 0, None))
+
+    body, blocks = bytearray(32), []
+    for name, _, data, flags, pack in files:
+        pos = len(body)
+        key = name_hash(name.rsplit("\\", 1)[-1], 0x300)
+        if flags & FIX_KEY:
+            key = ((key + pos) & 0xFFFFFFFF) ^ len(data)
+        secs = [data[p:p + 512] for p in range(0, len(data), 512)]
+        if pack:
+            secs = [min(pack(s), s, key=len) for s in secs]
+            offs = [4 * (len(secs) + 1)]
+            for s in secs:
+                offs.append(offs[-1] + len(s))
+            head = struct.pack("<%dI" % len(offs), *offs)
+            body += encrypt(head, (key - 1) & 0xFFFFFFFF) if flags & ENCRYPTED else head
+        for k, s in enumerate(secs):
+            body += encrypt(s, (key + k) & 0xFFFFFFFF) if flags & ENCRYPTED else s
+        blocks.append((pos, len(body) - pos, len(data), EXISTS | flags))
+    blocks.append((0x7FFFFFF0, 0x7FFFFFF0, 100, EXISTS))
+    count = 32
+    hashes = [(0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF)] * count
+    for k, (name, *_) in enumerate(files):
+        h = name_hash(name, 0) % count
+        while hashes[h][3] != 0xFFFFFFFF:
+            h = (h + 1) % count
+        hashes[h] = (name_hash(name, 0x100), name_hash(name, 0x200), 0, k)
+    hash_pos = len(body)
+    body += encrypt(b"".join(struct.pack("<4I", *h) for h in hashes), name_hash("(hash table)", 0x300))
+    block_pos = len(body)
+    body += encrypt(b"".join(struct.pack("<4I", *b) for b in blocks), name_hash("(block table)", 0x300))
+    body[:32] = b"MPQ\x1A" + struct.pack("<IIHHIIII", 32, len(body), 0, 0, hash_pos, block_pos, count, len(blocks))
+    head = b"HM3W" + struct.pack("<I", 0) + b"Methods\0" + struct.pack("<II", 0, 2)
+    (out_dir / fname).write_bytes(head + bytes(512 - len(head)) + bytes(body))
+    return fname
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "testdata" / "archives")
@@ -2807,6 +2975,7 @@ def main() -> int:
     generated.append(gen_16_ntfs_large_mft(out_dir))
     generated.append(gen_17_zip64_multicodec(out_dir))
     generated.append(gen_18_hybrid_udf_iso(out_dir))
+    generated.append(gen_19_warcraft_map(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:

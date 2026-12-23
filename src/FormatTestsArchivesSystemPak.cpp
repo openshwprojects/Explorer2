@@ -6,6 +6,7 @@
 #include "Crc32.h"
 #include "ReaderGuard.h"
 #include "PathUtils.h"
+#include "PkwareDcl.h"
 #include "ZipDeflate.h"
 #include "StreamCodecs.h"
 #include <algorithm>
@@ -2033,6 +2034,49 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         std::vector<uint8_t> badOut;
         tc.Record(!ArchiveReaders::ExtractSingleEntryToMemory(badPath, L"packed.txt", badOut) && badOut.empty(),
                   L"Stage15.Archives.Ntfs.RejectDamagedCompressedUnit");
+    }
+
+    // 2.5c MPQ in a Warcraft III map: a file per compression method, two encrypted files without a name, a broken entry
+    {
+        const std::wstring mapPath = JoinFsPath(sampleArcDir, L"war3_map_methods.w3x");
+        auto lines = [](const char* what, int n) {
+            std::string s;
+            char num[16];
+            for (int k = 0; k < n; ++k) { std::snprintf(num, sizeof(num), " %04d\r\n", k); s += what; s += num; }
+            return s;
+        };
+        std::string wave = std::string("RIFF\xA8\x04\0\0WAVEfmt ", 16);
+        for (int k = 0; k < 1184; ++k) wave.push_back(static_cast<char>((k * 7) & 0xFF));
+        const std::string holes = "head" + std::string(700, '\0') + "middle" + std::string(500, '\0') + "tail";
+        const std::pair<const wchar_t*, std::string> want[] = {
+            { L"scripts/war3map.j",    lines("function main takes nothing returns nothing // line", 24) }, // imploded
+            { L"war3map.w3i",          lines("imploded with raw literals", 40) },
+            { L"war3map.w3e",          lines("terrain packed with LZMA", 50) },
+            { L"war3map.shd",          holes },                                                            // sparse + zlib
+            { L"war3map.wts",          lines("bzip2 string table", 60) },
+            { L"Files/Block_0005.dat", lines("no name, but the key can be found", 40) },
+            { L"Files/Block_0006.dat", wave } };
+        ArchiveSummaryInfo mapInfo;
+        const bool listed = ArchiveReaders::IsArchiveExtension(L".w3x") && ArchiveReaders::InspectArchiveFile(mapPath, mapInfo) &&
+                            mapInfo.entries.size() == 8u;
+        std::wstring failed;
+        for (const auto& [name, text] : want) {
+            std::vector<uint8_t> got;
+            if (!ArchiveReaders::ExtractSingleEntryToMemory(mapPath, name, got) || !BytesEqualStr(got, text)) failed += std::wstring(L" ") + name;
+        }
+        std::vector<uint8_t> sound;
+        const bool soundRefused = FindEntryCaseInsensitive(mapInfo, L"sound/step.wav") != nullptr &&
+                                  !ArchiveReaders::ExtractSingleEntryToMemory(mapPath, L"sound/step.wav", sound);
+        tc.Record(listed && failed.empty() && soundRefused, L"Stage15.Archives.BlizzardMpq.MapMethodsAndNamelessKeys",
+                  L"entries=" + std::to_wstring(mapInfo.entries.size()) + L" sound=" + std::to_wstring(soundRefused) + L" failed:" + failed);
+
+        // The example published with zlib's contrib/blast, and a distance that points before the start
+        const uint8_t example[] = { 0x00, 0x04, 0x82, 0x24, 0x25, 0x8F, 0x80, 0x7F };
+        const uint8_t tooFar[]  = { 0x00, 0x04, 0x01, 0x00, 0x00, 0x00 };
+        std::vector<uint8_t> plain, none;
+        tc.Record(PkwareDcl::Explode(example, sizeof(example), plain, 1000u) && BytesEqualStr(plain, "AIAIAIAIAIAIA") &&
+                      !PkwareDcl::Explode(tooFar, sizeof(tooFar), none, 1000u) && !PkwareDcl::Explode(example, 5u, none, 1000u),
+                  L"Stage15.Archives.PkwareDcl.PublishedExample");
     }
 
     // 2.6 Raw FAT Superfloppy (.img — Sample VFAT/FAT16 + Synthetic FAT12 12-Bit Cluster Chain)

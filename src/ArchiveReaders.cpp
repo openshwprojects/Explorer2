@@ -294,6 +294,7 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
            extLower == L".bundle"|| extLower == L".unity3d" || extLower == L".pck" ||
            extLower == L".rgss3a"|| extLower == L".rgss2a"  || extLower == L".rgssad" ||
            extLower == L".xp3"   || extLower == L".mpq" || extLower == L".big" ||
+           extLower == L".w3x"   || extLower == L".w3m" || extLower == L".w3n" || extLower == L".scx" ||
            extLower == L".grp"   || extLower == L".pbo" || extLower == L".scs" ||
            extLower == L".squashfs" || extLower == L".snap" || extLower == L".appimage" ||
            extLower == L".erofs" || extLower == L".cpio"|| extLower == L".ar"  ||
@@ -1153,7 +1154,7 @@ try {
         if (size >= 28 && std::memcmp(data, kXp3Sig, 11) == 0) {
             return Formats::ExtractKiriKiriXp3Entry(data, size, normTarget, outBytes);
         }
-        if (size >= 32 && (std::memcmp(data, "MPQ\x1A", 4) == 0 || std::memcmp(data, "MPQ\x1B", 4) == 0)) {
+        if (size >= 32 && (std::memcmp(data, "MPQ\x1A", 4) == 0 || std::memcmp(data, "MPQ\x1B", 4) == 0 || std::memcmp(data, "HM3W", 4) == 0)) {
             return Formats::ExtractBlizzardMpqEntry(data, size, normTarget, outBytes);
         }
         if (size >= 20 && std::memcmp(data, "SCS#", 4) == 0) {
