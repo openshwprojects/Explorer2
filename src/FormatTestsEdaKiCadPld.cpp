@@ -274,6 +274,22 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L" nets=" + std::to_wstring(zb.netCount));
     }
 
+    // 7. VCD past the events kept per signal: a clock with 20000 changes ends the time axis where its first change was
+    //    left out (and says so), instead of drawing it flat over the rest of the simulation
+    {
+        std::string vcd = "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! clk $end\n$var wire 1 \" done $end\n"
+                          "$upscope $end\n$enddefinitions $end\n";
+        for (int t = 0; t < 20000; ++t) {
+            vcd += "#" + std::to_string(t) + "\n" + ((t & 1) ? "1!\n" : "0!\n");
+            if (t == 0) vcd += "0\"\n";
+        }
+        vcd += "#19999\n1\"\n";
+        ParsedEdaBoard vb;
+        const bool okV = EdaViewer::InspectEdaFile(writeText(L"long_clock.vcd", vcd), vb) && vb.valid;
+        tc.Record(okV && vb.formatTitle.find(L"shown up to #16384 of #19999") != std::wstring::npos,
+                  L"Stage15.EDA.Vcd_TimeAxisEndsWhereEventsWereLeftOut", vb.formatTitle);
+    }
+
     // 5. Excellon zero suppression: ",TZ" keeps trailing zeros (EAGLE: METRIC,TZ 3.3, X7620 = 7.620 mm), ",LZ"
     //    keeps leading zeros (INCH,LZ 2.4, X0125 = 01.2500 in = 31.75 mm)
     {

@@ -100,6 +100,21 @@ inline bool ParseVerilogVcdWaveforms(std::string_view sv, ParsedEdaBoard& out) {
     double tMax = 0.0;
     bool seenTime = false;
     size_t totalValueChanges = 0;
+    // Events kept per signal and in all: past either limit nothing more is stored, and the time axis ends at the first
+    // event left out, so every signal is shown complete over the time shown (a clock does not stop half-way)
+    constexpr size_t kMaxEventsPerSignal = 16384, kMaxEventsTotal = 2000000;
+    size_t storedEvents = 0;
+    double truncateAt = std::numeric_limits<double>::infinity();
+    auto storeEvent = [&](std::vector<VcdEvent>& evs, VcdEvent&& ev) {
+        if (!evs.empty() && evs.back().time == ev.time) {
+            evs.back() = std::move(ev);
+        } else if (evs.size() < kMaxEventsPerSignal && storedEvents < kMaxEventsTotal) {
+            evs.push_back(std::move(ev));
+            ++storedEvents;
+        } else if (ev.time < truncateAt) {
+            truncateAt = ev.time;
+        }
+    };
 
     auto pushSigEvent = [&](std::string_view idSv, const VcdEvent& ev) {
         auto it = idToSigs.find(std::string(idSv));
@@ -110,12 +125,7 @@ inline bool ParseVerilogVcdWaveforms(std::string_view sv, ParsedEdaBoard& out) {
             tMax = curTime;
         }
         for (size_t idx : it->second) {
-            auto& evs = sigs[idx].events;
-            if (!evs.empty() && evs.back().time == ev.time) {
-                evs.back() = ev;
-            } else if (evs.size() < 4096) {
-                evs.push_back(ev);
-            }
+            storeEvent(sigs[idx].events, VcdEvent(ev));
             ++totalValueChanges;
         }
     };
@@ -238,9 +248,7 @@ inline bool ParseVerilogVcdWaveforms(std::string_view sv, ParsedEdaBoard& out) {
                                 : (c == 'z') ? VcdValKind::ScalarZ
                                              : VcdValKind::ScalarX;
                     }
-                    auto& evs = sigs[idx].events;
-                    if (!evs.empty() && evs.back().time == ev.time) evs.back() = std::move(ev);
-                    else if (evs.size() < 4096) evs.push_back(std::move(ev));
+                    storeEvent(sigs[idx].events, std::move(ev));
                     ++totalValueChanges;
                 }
                 if (!seenTime) { seenTime = true; tMin = curTime; tMax = curTime; }
@@ -265,9 +273,7 @@ inline bool ParseVerilogVcdWaveforms(std::string_view sv, ParsedEdaBoard& out) {
                             ev.busLabel = formatBitsToHex(bitSv, sigs[idx].width, allZ);
                             ev.kind = allZ ? VcdValKind::ScalarZ : VcdValKind::Bus;
                         }
-                        auto& evs = sigs[idx].events;
-                        if (!evs.empty() && evs.back().time == ev.time) evs.back() = std::move(ev);
-                        else if (evs.size() < 4096) evs.push_back(std::move(ev));
+                        storeEvent(sigs[idx].events, std::move(ev));
                         ++totalValueChanges;
                     }
                     if (!seenTime) { seenTime = true; tMin = curTime; tMax = curTime; }
@@ -295,6 +301,12 @@ inline bool ParseVerilogVcdWaveforms(std::string_view sv, ParsedEdaBoard& out) {
     std::wstring tsWide = timescaleStr.empty() ? L"" : (L" [" + PathUtils::Utf8ToWide(timescaleStr) + L"]");
     out.formatTitle = L"IEEE 1364 Verilog VCD Logic Waveforms (" + std::to_wstring(sigs.size()) + L" signals" + tsWide + L")";
 
+    if (truncateAt < tMax && truncateAt > tMin) {
+        wchar_t cut[96] = {};
+        swprintf_s(cut, L" - shown up to #%.0f of #%.0f", truncateAt, tMax);
+        out.formatTitle += cut;
+        tMax = truncateAt;
+    }
     if (tMax <= tMin) {
         tMax = tMin + 10.0;
     }
