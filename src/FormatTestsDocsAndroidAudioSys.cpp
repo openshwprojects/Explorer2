@@ -272,6 +272,37 @@ void RunFormatTestsDocsAndroidAudioSys(TestCounter& tc) {
         ParsedOfficeDocument badDoc;
         tc.Record(!SpreadsheetDocViewer::InspectOfficeFile(writeBytes(L"bad.journal", bad), badDoc),
                   L"Stage15.Docs.SystemdJournal_RejectUnalignedHeader");
+
+        // Compact journal (systemd 252+): DATA payloads at +72, 4-byte entry items, one DATA object LZ4-compressed
+        // (le64 size, then a raw LZ4 block: here one literal run of 21 bytes, token 0xF0 + 6)
+        std::vector<uint8_t> jc(512u, 0u);
+        std::memcpy(jc.data(), "LPKSHHRH", 8);
+        PutU32LE(jc.data() + 12, 16u | 2u); // HEADER_INCOMPATIBLE_COMPACT | COMPRESSED_LZ4
+        jc[16] = 1u;
+        PutU64LE(jc.data() + 88, 240ULL);
+        PutU64LE(jc.data() + 96, 264ULL);
+        PutU64LE(jc.data() + 144, 3ULL);
+        PutU64LE(jc.data() + 152, 1ULL);
+        jc[240] = 1u;
+        PutU64LE(jc.data() + 248, 82ULL);
+        std::memcpy(jc.data() + 240 + 72, "_COMM=sshd", 10);
+        jc[328] = 1u;
+        jc[329] = 2u; // OBJECT_COMPRESSED_LZ4
+        PutU64LE(jc.data() + 336, 103ULL);
+        PutU64LE(jc.data() + 328 + 72, 21ULL);
+        jc[328 + 80] = 0xF0u;
+        jc[328 + 81] = 6u;
+        std::memcpy(jc.data() + 328 + 82, "MESSAGE=Packed by LZ4", 21);
+        jc[432] = 3u;
+        PutU64LE(jc.data() + 440, 72ULL);
+        PutU64LE(jc.data() + 448, 9ULL);
+        PutU64LE(jc.data() + 456, 1700000000000000ULL);
+        PutU32LE(jc.data() + 432 + 64, 240u);
+        PutU32LE(jc.data() + 432 + 68, 328u);
+        ParsedOfficeDocument docC;
+        tc.Record(SpreadsheetDocViewer::InspectOfficeFile(writeBytes(L"compact.journal", jc), docC) &&
+                  docC.valid && DocContains(docC, L"Packed by LZ4") && DocContains(docC, L"sshd"),
+                  L"Stage15.Docs.SystemdJournal_CompactLayoutAndLz4Data");
     }
 
     // 35. PuTTY Private Key v3 (.ppk)

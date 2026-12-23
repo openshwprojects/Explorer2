@@ -13,19 +13,21 @@ inline std::wstring FormatId128Hex(const uint8_t* p16) {
     return buf;
 }
 
-inline bool ReadJournalDataPayload(const std::vector<uint8_t>& raw, uint64_t objOff, std::string& outStr) {
+// The payload of an OBJECT_DATA: at +64, or at +72 in a compact journal (HEADER_INCOMPATIBLE_COMPACT, systemd 252+:
+// le32 tail_entry_array_offset and le32 tail_entry_array_n_entries come first). Compressed payloads: XZ (flag 1),
+// LZ4 (flag 2: le64 decompressed size, then one raw LZ4 block) and zstd (flag 4).
+inline bool ReadJournalDataPayload(const std::vector<uint8_t>& raw, uint64_t objOff, bool isCompact, std::string& outStr) {
     outStr.clear();
-    if (objOff == 0ULL || objOff > raw.size() - 64u) return false;
+    if (raw.size() < 64u || objOff == 0ULL || objOff > raw.size() - 64u) return false;
     const size_t o = static_cast<size_t>(objOff);
     const uint8_t objType  = raw[o + 0u];
     const uint8_t objFlags = raw[o + 1u];
     const uint64_t objSize = ByteIO::RdU64LE(raw.data() + o + 8u);
-    // OBJECT_DATA == 1; standard payload starts at +64 (compact mode may add +8 tail if >= 72, check printable key=)
-    if (objType != 1u || objSize < 64u || objSize > raw.size() - o) return false;
+    if (objType != 1u || objSize < (isCompact ? 72u : 64u) || objSize > raw.size() - o) return false;
 
-    size_t payOff = 64u;
-    if (objSize > 72u && objFlags == 0u) {
-        // Detect HEADER_INCOMPATIBLE_COMPACT extra 8-byte entry_array fields (payload at +72 vs +64)
+    size_t payOff = isCompact ? 72u : 64u;
+    if (!isCompact && objSize > 72u && objFlags == 0u) {
+        // A journal written as compact without the header flag: payload at +72 instead of +64
         auto hasKeyEq = [&](size_t start) {
             const size_t lim = std::min<size_t>(static_cast<size_t>(objSize), start + 48u);
             for (size_t k = start; k < lim; ++k) {
@@ -51,6 +53,16 @@ inline bool ReadJournalDataPayload(const std::vector<uint8_t>& raw, uint64_t obj
     }
     if ((objFlags & 4u) != 0u && StreamCodecs::DecompressZstdFrame(src, srcLen, dec, 65536u)) {
         outStr.assign(reinterpret_cast<const char*>(dec.data()), std::min<size_t>(dec.size(), 2048u));
+        return true;
+    }
+    if ((objFlags & 2u) != 0u && srcLen > 8u) {
+        const uint64_t rawSize = ByteIO::RdU64LE(src);
+        if (rawSize == 0u || rawSize > (64ULL << 20)) return false;
+        // Only the start is shown: stop once 2048 bytes are out
+        dec.clear();
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(rawSize, 2048u));
+        if (!::Explorer2::Lz4::DecodeBlockAppend(src + 8, srcLen - 8, dec, 0, want, /*stopWhenFull=*/true) || dec.empty()) return false;
+        outStr.assign(reinterpret_cast<const char*>(dec.data()), dec.size());
         return true;
     }
     return false;
@@ -94,7 +106,7 @@ inline bool ParseSystemdJournalLog(const std::vector<uint8_t>& raw, ParsedOffice
                 const uint8_t* ip = raw.data() + pos + 64u + i * itemStride;
                 const uint64_t dOff = isCompact ? ByteIO::RdU32LE(ip) : ByteIO::RdU64LE(ip);
                 std::string kv;
-                if (!DetailSystemdJournal::ReadJournalDataPayload(raw, dOff, kv)) continue;
+                if (!DetailSystemdJournal::ReadJournalDataPayload(raw, dOff, isCompact, kv)) continue;
                 if (kv.rfind("MESSAGE=", 0) == 0)            msg  = kv.substr(8);
                 else if (kv.rfind("_COMM=", 0) == 0)         comm = kv.substr(6);
                 else if (kv.rfind("SYSLOG_IDENTIFIER=", 0) == 0 && comm.empty()) comm = kv.substr(18);
