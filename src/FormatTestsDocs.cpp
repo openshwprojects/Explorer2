@@ -4621,7 +4621,7 @@ void RunFormatTestsDocs(TestCounter& tc) {
             AppendStr(g, "GGUF");
             AppendU32LE(g, 3); // v3
             AppendU64LE(g, 2); // 2 tensors
-            AppendU64LE(g, 6); // 6 KV entries
+            AppendU64LE(g, 7); // 7 KV entries
 
             // KV 1: general.architecture = "llama" (STRING=8)
             putGgufStr("general.architecture"); AppendU32LE(g, 8); putGgufStr("llama");
@@ -4636,6 +4636,11 @@ void RunFormatTestsDocs(TestCounter& tc) {
             // KV 6: tokenizer.ggml.tokens = ["<unk>", "<s>", "</s>", "hello"] (ARRAY=9 of STRING=8)
             putGgufStr("tokenizer.ggml.tokens"); AppendU32LE(g, 9); AppendU32LE(g, 8); AppendU64LE(g, 4);
             putGgufStr("<unk>"); putGgufStr("<s>"); putGgufStr("</s>"); putGgufStr("hello");
+            // KV 7: tokenizer.chat_template, a long string (real templates run to kilobytes)
+            std::string tmpl = "{% for message in messages %}";
+            while (tmpl.size() < 1500) tmpl += "{{ message['role'] }}: {{ message['content'] }} ";
+            tmpl += "END_OF_TEMPLATE_MARKER";
+            putGgufStr("tokenizer.chat_template"); AppendU32LE(g, 8); putGgufStr(tmpl);
 
             // Tensor 0: blk.0.attn_q.weight, 2D [64, 64] = 4096 params, Q4_K (12) -> 4096/256 * 144 = 2304 B
             putGgufStr("blk.0.attn_q.weight");
@@ -4729,6 +4734,7 @@ void RunFormatTestsDocs(TestCounter& tc) {
             !ggufCheatInfo.valid && InspectFails(ggufCheatPath) &&
             ggufOfficeOk && ggufDoc.valid &&
             SheetContains(ggufDoc, L"GGUF_Metadata", L"TinyLlama-Stage15") &&
+            SheetContains(ggufDoc, L"GGUF_Metadata", L"END_OF_TEMPLATE_MARKER") &&
             SheetContains(ggufDoc, L"GGUF_Tensors", L"blk.0.attn_q.weight") &&
             stInfo.valid && stInfo.modelTitle == L"FluxAdapterV2" &&
             stInfo.tensorCount == 2 && stInfo.totalParameters == 6 && stInfo.tensors.size() == 2 &&

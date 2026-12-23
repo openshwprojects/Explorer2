@@ -127,7 +127,9 @@ inline bool ReadGgufMetadataValue(AiModelStream& st, uint32_t version, uint32_t 
     }
     case 8: {
         std::string s;
-        if (!ReadGgufString(st, version, s, captureText ? 300 : 0)) return false;
+        // A metadata value is kept whole up to 64K characters (chat templates run to kilobytes); array elements
+        // (vocabulary previews) to 300
+        if (!ReadGgufString(st, version, s, captureText ? (depth == 0 ? 65536u : 300u) : 0u)) return false;
         if (captureText) outVal = PathUtils::Utf8ToWide(s);
         return true;
     }
