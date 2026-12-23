@@ -148,15 +148,26 @@ inline void ParseOdbFeaturesStreamV2(
                 ++validRecords;
             }
         } else if (geomLn[0] == 'A' && geomLn.size() > 8 && (geomLn[1] == ' ' || geomLn[1] == '\t')) {
+            // A <xs> <ys> <xe> <ye> <xc> <yc> <sym_num> <polarity> <dcode> <cw> [;attributes]: the direction is the
+            // 10th field (some writers leave out the dcode, making it the 9th)
             float xs = 0, ys = 0, xe = 0, ye = 0, xc = 0, yc = 0;
             int symIdx = 0;
-            char pol = 'P', cwCh = 'Y';
             std::string tmp(geomLn.substr(2));
-            int n = sscanf_s(tmp.c_str(), "%f %f %f %f %f %f %d %c %c",
-                             &xs, &ys, &xe, &ye, &xc, &yc, &symIdx, &pol, 1, &cwCh, 1);
+            const size_t semi = tmp.find(';');
+            if (semi != std::string::npos) tmp.resize(semi);
+            int n = sscanf_s(tmp.c_str(), "%f %f %f %f %f %f %d", &xs, &ys, &xe, &ye, &xc, &yc, &symIdx);
+            std::vector<std::string_view> toks;
+            {
+                std::string_view rest(tmp);
+                std::string_view tok;
+                while (ReaderText::NextTokenSv(rest, tok) && toks.size() < 16) toks.push_back(tok);
+            }
+            char cwCh = 'Y';
+            if (toks.size() >= 10) cwCh = toks[9].empty() ? 'Y' : toks[9][0];
+            else if (toks.size() == 9) cwCh = toks[8].empty() ? 'Y' : toks[8][0];
             if (n >= 6) {
                 float w = (n >= 7 && symTable.count(symIdx)) ? symTable[symIdx].wMm : 0.25f;
-                bool cw = (cwCh == 'Y' || cwCh == 'y' || cwCh == '1');
+                bool cw = (cwCh == 'Y' || cwCh == 'y');
                 EdaLayerId lid = isProfile ? EdaLayerId::EdgeCuts : layerId;
                 DetailSiliconAndBusEda::AddTessellatedArc(out, xs * uScale, ys * uScale, xe * uScale, ye * uScale,
                                                 xc * uScale, yc * uScale, cw, w, lid, 1);

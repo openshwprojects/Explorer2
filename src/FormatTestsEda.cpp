@@ -1289,6 +1289,27 @@ void RunFormatTestsEda(TestCounter& tc) {
         tc.Record(pass, L"Stage15.Eda.Ipc2581AndOdbPlusPlus",
             L"ipc=" + std::to_wstring(iA.components.size()) + L"/" + std::to_wstring(iB.components.size()) +
             L" odb=" + std::to_wstring(oA.components.size()) + L"/" + std::to_wstring(oB.components.size()));
+
+        // ODB++ arc record in full: A xs ys xe ye xc yc sym pol dcode cw. Clockwise (Y) from (0, -1) up to (0, 1) around
+        // the origin goes round the left side (x = -1); the dcode "0" in front of it is not the direction
+        auto odbArcRaw = BuildUstarTar({
+            { "odb_c/matrix/matrix", "LAYER {\n ROW=1\n CONTEXT=BOARD\n TYPE=SIGNAL\n NAME=top\n}\n" },
+            { "odb_c/steps/pcb/profile", "UNITS=MM\nOB -3 -3\nOS 3 -3\nOS 3 3\nOS -3 3\nOS -3 -3\nOE\n" },
+            { "odb_c/steps/pcb/layers/top/features", "UNITS=MM\n$0 r100\nA 0 -1 0 1 0 0 0 P 0 Y\nL 2 0 2.5 0 0 P 0\n" }
+        });
+        auto odbArcTgz = WrapGzipStored(odbArcRaw);
+        ParsedEdaBoard oC;
+        const bool okOC = WriteAndInspect(dir + L"\\arc.odb", odbArcTgz.data(), odbArcTgz.size(), oC);
+        bool leftSide = false, rightSide = false;
+        for (const auto& t : oC.traces) {
+            if (t.layer == EdaLayerId::EdgeCuts) continue;
+            for (float px : { t.x1, t.x2 }) {
+                if (px < -0.95f) leftSide = true;
+                if (px > 0.95f && px < 1.05f) rightSide = true;
+            }
+        }
+        tc.Record(okOC && leftSide && !rightSide, L"Stage15.Eda.OdbPlusPlus_ArcDirectionAfterDcode",
+                  L"ok=" + std::to_wstring(okOC) + L" left=" + std::to_wstring(leftSide) + L" right=" + std::to_wstring(rightSide));
     }
 
     // ------------------------------------------------------------------------
