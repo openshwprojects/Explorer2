@@ -144,6 +144,92 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L"Stage15.EDA.JedecPld_RejectPlainTextAndBinaryNul");
     }
 
+    // 4. AutoCAD DXF in the 2D view: Y up, blocks / inserts, bulges, R12 POLYLINE, partial ELLIPSE, OCS-mirrored
+    //    CIRCLE, MTEXT codes, $DWGCODEPAGE text, frozen layer and paper space left out
+    {
+        std::string dxf;
+        auto g = [&](int code, std::string_view val) { dxf += std::to_string(code); dxf += '\n'; dxf.append(val); dxf += '\n'; };
+        g(0, "SECTION"); g(2, "HEADER");
+        g(9, "$ACADVER"); g(1, "AC1015");
+        g(9, "$DWGCODEPAGE"); g(3, "ANSI_1250");
+        g(0, "ENDSEC");
+        g(0, "SECTION"); g(2, "TABLES");
+        g(0, "TABLE"); g(2, "LAYER"); g(70, "2");
+        g(0, "LAYER"); g(2, "WALLS"); g(70, "0"); g(62, "7");
+        g(0, "LAYER"); g(2, "HIDDEN"); g(70, "1"); g(62, "1");
+        g(0, "ENDTAB");
+        g(0, "ENDSEC");
+        g(0, "SECTION"); g(2, "BLOCKS");
+        g(0, "BLOCK"); g(8, "0"); g(2, "PEG"); g(70, "0"); g(10, "5.0"); g(20, "5.0"); g(30, "0.0");
+        g(0, "CIRCLE"); g(8, "0"); g(10, "5.0"); g(20, "5.0"); g(40, "1.0");
+        g(0, "LINE"); g(8, "0"); g(10, "5.0"); g(20, "5.0"); g(11, "7.0"); g(21, "5.0");
+        g(0, "ENDBLK"); g(8, "0");
+        g(0, "ENDSEC");
+        g(0, "SECTION"); g(2, "ENTITIES");
+        // square with a bulge 1 (half circle, CCW) on its first side: dips to y = -5 below (5, 0)
+        g(0, "LWPOLYLINE"); g(8, "WALLS"); g(90, "4"); g(70, "1");
+        g(10, "0.0"); g(20, "0.0"); g(42, "1.0");
+        g(10, "10.0"); g(20, "0.0");
+        g(10, "10.0"); g(20, "10.0");
+        g(10, "0.0"); g(20, "10.0");
+        // R12 polyline: its own 10/20 is a dummy (0, 0), and each VERTEX's 70 must not reset the closed flag
+        g(0, "POLYLINE"); g(8, "WALLS"); g(66, "1"); g(10, "0.0"); g(20, "0.0"); g(30, "0.0"); g(70, "1");
+        g(0, "VERTEX"); g(8, "WALLS"); g(10, "20.0"); g(20, "20.0"); g(70, "0");
+        g(0, "VERTEX"); g(8, "WALLS"); g(10, "30.0"); g(20, "20.0"); g(70, "0");
+        g(0, "VERTEX"); g(8, "WALLS"); g(10, "30.0"); g(20, "30.0"); g(70, "0");
+        g(0, "SEQEND"); g(8, "WALLS");
+        // the block at (50, 50), twice the size, turned 90 degrees: circle r = 2 at (50, 50), line up to (50, 54)
+        g(0, "INSERT"); g(8, "WALLS"); g(2, "PEG"); g(10, "50.0"); g(20, "50.0"); g(41, "2.0"); g(42, "2.0"); g(50, "90.0");
+        // upper half of an ellipse around (100, 0): 10 wide, 5 high
+        g(0, "ELLIPSE"); g(8, "WALLS"); g(10, "100.0"); g(20, "0.0"); g(11, "10.0"); g(21, "0.0"); g(40, "0.5"); g(41, "0.0"); g(42, "3.14159265358979");
+        // extrusion 0,0,-1: OCS x = 10 is world x = -10
+        g(0, "CIRCLE"); g(8, "WALLS"); g(10, "10.0"); g(20, "0.0"); g(40, "1.5"); g(210, "0.0"); g(220, "0.0"); g(230, "-1.0");
+        g(0, "LINE"); g(8, "HIDDEN"); g(10, "1000.0"); g(20, "1000.0"); g(11, "1001.0"); g(21, "1000.0");
+        g(0, "LINE"); g(8, "WALLS"); g(67, "1"); g(10, "-1000.0"); g(20, "0.0"); g(11, "-999.0"); g(21, "0.0");
+        g(0, "TEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "40.0"); g(40, "2.5"); g(1, "\xA3\xF3" "d\x9F %%c8");
+        g(0, "MTEXT"); g(8, "WALLS"); g(10, "0.0"); g(20, "60.0"); g(40, "2.0"); g(1, "{\\fArial|b1|i0;FIRST}\\PSECOND");
+        g(0, "ENDSEC");
+        g(0, "EOF");
+
+        ParsedEdaBoard dx;
+        const bool parsed = EdaViewer::InspectEdaFile(writeText(L"plan.dxf", dxf), dx) && dx.valid;
+        auto close2 = [](float a, float b) { return std::fabs(a - b) < 0.02f; };
+        bool dip = false, upperEllipse = false, lowerEllipse = false, dummySeg = false, closingSeg = false, blockLine = false;
+        for (const auto& t : dx.traces) {
+            for (const auto& [x, y] : { std::make_pair(t.x1, t.y1), std::make_pair(t.x2, t.y2) }) {
+                if (std::fabs(x - 5.0f) < 0.3f && y < -4.9f) dip = true;
+                if (std::fabs(x - 100.0f) < 0.3f && y > 4.9f) upperEllipse = true;
+                if (std::fabs(x - 100.0f) < 0.3f && y < -0.1f) lowerEllipse = true;
+            }
+            auto is = [&](float ax, float ay, float bx, float by) {
+                return (close2(t.x1, ax) && close2(t.y1, ay) && close2(t.x2, bx) && close2(t.y2, by)) ||
+                       (close2(t.x1, bx) && close2(t.y1, by) && close2(t.x2, ax) && close2(t.y2, ay));
+            };
+            if (is(0, 0, 20, 20)) dummySeg = true;
+            if (is(30, 30, 20, 20)) closingSeg = true;
+            if (is(50, 50, 50, 54)) blockLine = true;
+        }
+        bool blockCircle = false, mirroredCircle = false;
+        for (const auto& c : dx.circles) {
+            if (close2(c.cx, 50) && close2(c.cy, 50) && close2(c.radius, 2)) blockCircle = true;
+            if (close2(c.cx, -10) && close2(c.cy, 0) && close2(c.radius, 1.5f)) mirroredCircle = true;
+        }
+        const bool textOk = BoardHasLabel(dx, L"Łódź ⌀8") && BoardHasLabel(dx, L"FIRST") &&
+                            BoardHasLabel(dx, L"SECOND") && !BoardHasLabel(dx, L"Arial");
+        const bool leftOut = dx.maxX < 500.0f && dx.minX > -500.0f;
+        const bool shapes = dip && upperEllipse && !lowerEllipse && !dummySeg && closingSeg;
+        const bool blocks = blockLine && blockCircle && mirroredCircle;
+        tc.Record(parsed && shapes && blocks && textOk && leftOut, L"Stage15.EDA.AutoCadDxf2D_BlocksBulgesOcsTextAndHiddenLayers",
+                  L"parsed=" + std::to_wstring(parsed) + L" dip=" + std::to_wstring(dip) + L" ellipse=" + std::to_wstring(upperEllipse) +
+                  std::to_wstring(lowerEllipse) + L" dummy=" + std::to_wstring(dummySeg) + L" closing=" + std::to_wstring(closingSeg) +
+                  L" blockLine=" + std::to_wstring(blockLine) + L" blockCircle=" + std::to_wstring(blockCircle) +
+                  L" ocs=" + std::to_wstring(mirroredCircle) + L" text=" + std::to_wstring(textOk) + L" leftOut=" + std::to_wstring(leftOut));
+
+        ParsedEdaBoard badDxf;
+        tc.Record(!EdaViewer::InspectEdaFile(writeText(L"notes.dxf", "This is not a drawing\nat all\n"), badDxf),
+                  L"Stage15.EDA.AutoCadDxf2D_RejectPlainText");
+    }
+
     const uint64_t guardAfter = ReaderGuard::StoppedCount();
     tc.Record(guardAfter == guardBefore, L"Stage15.EDA.KiCadPld_ZeroReaderFaults");
 
