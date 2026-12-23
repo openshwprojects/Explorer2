@@ -1689,6 +1689,27 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                       (std::wstring(L"Stage15.Archives.Deflate64.") + (name + 23)).c_str());
         }
 
+        // A 7z header that announces dates and attributes (properties 14h and 15h: "all defined", then "elsewhere")
+        // but does not hold them, once with the right checksums
+        std::vector<uint8_t> hollow;
+        const std::vector<uint8_t> hollowHeader = { 0x01u, 0x05u, 0x01u, 0x0Eu, 0x01u, 0x80u, 0x11u, 0x05u, 0x00u, 'a', 0u, 0u, 0u,
+                                                    0x14u, 0x02u, 0x01u, 0x01u, 0x15u, 0x02u, 0x01u, 0x01u, 0x00u, 0x00u };
+        const uint8_t magic7z[] = { '7', 'z', 0xBCu, 0xAFu, 0x27u, 0x1Cu, 0u, 4u };
+        hollow.assign(magic7z, magic7z + 8);
+        std::vector<uint8_t> start;
+        AppendU32LE(start, 0u);
+        AppendU32LE(start, 0u);
+        AppendU32LE(start, static_cast<uint32_t>(hollowHeader.size()));
+        AppendU32LE(start, 0u);
+        AppendU32LE(start, Checksum::Crc32(hollowHeader.data(), hollowHeader.size()));
+        AppendU32LE(hollow, Checksum::Crc32(start.data(), start.size()));
+        hollow.insert(hollow.end(), start.begin(), start.end());
+        hollow.insert(hollow.end(), hollowHeader.begin(), hollowHeader.end());
+        ArchiveSummaryInfo hollowInfo;
+        tc.Record(ArchiveReaders::InspectArchiveFile(writeArcBytes(L"hollow.7z", hollow), hollowInfo) && hollowInfo.entries.size() == 1u &&
+                      hollowInfo.entries[0].pathInArchive == L"a",
+                  L"Stage15.Archives.SevenZip.AnnouncedDatesAndAttributesMissing", L"entries=" + std::to_wstring(hollowInfo.entries.size()));
+
         // A name in the DOS code page, the same byte as one of UTF-8 without its flag, and the flag itself
         std::vector<uint8_t> named, directory;
         auto addNamed = [&](uint8_t madeBy, uint16_t flags, const std::string& name) {

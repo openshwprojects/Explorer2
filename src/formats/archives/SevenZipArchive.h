@@ -830,6 +830,8 @@ inline bool Parse7zHeaderBlock(
                                 bp += 8;
                             }
                         }
+                    } else {
+                        hasMTime.clear(); // no times, so nobody may look for them
                     }
                 } else if (propId == 0x15u && numFiles > 0) { // kWinAttributes
                     size_t bp = pStart;
@@ -843,6 +845,8 @@ inline bool Parse7zHeaderBlock(
                                 bp += 4;
                             }
                         }
+                    } else {
+                        hasWinAttr.clear();
                     }
                 }
             }
