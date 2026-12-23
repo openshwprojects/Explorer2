@@ -1682,6 +1682,78 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
                   L" title=" + dMb.formatTitle);
     }
 
+    // ID3v2 everywhere it lives: an unsynchronised ID3v2.3 tag (UTF-16 title whose BOM FF FE was written FF 00 FE,
+    // genre "(17)") in a WAV "id3 " chunk; an ID3v2.4 tag with a two-value artist in front of a FLAC stream; an MP3
+    // ID3v2.4 frame unsynchronised on its own
+    {
+        auto frame = [](const char* id, const std::vector<uint8_t>& body, bool v24, uint16_t flags = 0) {
+            std::vector<uint8_t> f(id, id + 4);
+            const uint32_t n = static_cast<uint32_t>(body.size());
+            if (v24) { f.push_back((n >> 21) & 0x7F); f.push_back((n >> 14) & 0x7F); f.push_back((n >> 7) & 0x7F); f.push_back(n & 0x7F); }
+            else AppendU32BE(f, n);
+            AppendU16BE(f, flags);
+            f.insert(f.end(), body.begin(), body.end());
+            return f;
+        };
+        auto unsync = [](const std::vector<uint8_t>& in) {
+            std::vector<uint8_t> o;
+            for (uint8_t b : in) { o.push_back(b); if (b == 0xFF) o.push_back(0x00); }
+            return o;
+        };
+        auto tag = [](uint8_t major, uint8_t flags, const std::vector<uint8_t>& body) {
+            std::vector<uint8_t> t = { 'I', 'D', '3', major, 0, flags };
+            const uint32_t n = static_cast<uint32_t>(body.size());
+            t.push_back((n >> 21) & 0x7F); t.push_back((n >> 14) & 0x7F); t.push_back((n >> 7) & 0x7F); t.push_back(n & 0x7F);
+            t.insert(t.end(), body.begin(), body.end());
+            return t;
+        };
+        std::vector<uint8_t> title16 = { 0x01, 0xFF, 0xFE };
+        for (const char* c = "Night Drive"; *c; ++c) { title16.push_back(static_cast<uint8_t>(*c)); title16.push_back(0); }
+        const std::vector<uint8_t> genre = { 0x00, '(', '1', '7', ')' };
+        std::vector<uint8_t> body23 = frame("TIT2", title16, false);
+        const auto g = frame("TCON", genre, false);
+        body23.insert(body23.end(), g.begin(), g.end());
+        const auto tag23 = tag(3, 0x80, unsync(body23));
+
+        // WAV: fmt (PCM, mono, 8 kHz, 8 bit), 8 bytes of data, then the tag in an "id3 " chunk
+        std::vector<uint8_t> wav = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
+                                     1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0,
+                                     'd', 'a', 't', 'a', 8, 0, 0, 0, 128, 128, 128, 128, 128, 128, 128, 128, 'i', 'd', '3', ' ' };
+        AppendU32LE(wav, static_cast<uint32_t>(tag23.size()));
+        wav.insert(wav.end(), tag23.begin(), tag23.end());
+        if (wav.size() & 1u) wav.push_back(0);
+        PutU32LE(wav.data() + 4, static_cast<uint32_t>(wav.size() - 8));
+
+        // FLAC: ID3v2.4 tag, "fLaC", STREAMINFO (last block): 44100 Hz, 2 channels, 16 bit, 44100 samples
+        const std::vector<uint8_t> artists = { 0x03, 'A', 'l', 'p', 'h', 'a', 0x00, 'B', 'e', 't', 'a' };
+        auto flac = tag(4, 0x00, frame("TPE1", artists, true));
+        const uint8_t info[38] = { 'f', 'L', 'a', 'C', 0x80, 0, 0, 34, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0,
+                                   0x0A, 0xC4, 0x42, 0xF0, 0x00, 0x00, 0xAC, 0x44 };
+        flac.insert(flac.end(), info, info + sizeof(info));
+        flac.resize(flac.size() + 16, 0); // MD5
+
+        // MP3: ID3v2.4 with TIT2 unsynchronised as a frame (flag 0x0002)
+        std::vector<uint8_t> title16b = { 0x01, 0xFF, 0xFE };
+        for (const char* c = "Frame Sync"; *c; ++c) { title16b.push_back(static_cast<uint8_t>(*c)); title16b.push_back(0); }
+        const auto mp3 = tag(4, 0x00, frame("TIT2", unsync(title16b), true, 0x0002));
+
+        std::wstring wp = dir + L"\\tagged.wav", fp = dir + L"\\prefixed.flac", mp = dir + L"\\unsync.mp3";
+        PathUtils::WriteFileBytes(wp, wav.data(), wav.size());
+        PathUtils::WriteFileBytes(fp, flac.data(), flac.size());
+        PathUtils::WriteFileBytes(mp, mp3.data(), mp3.size());
+        ParsedOfficeDocument dW, dF, dM;
+        const bool okW = SpreadsheetDocViewer::InspectOfficeFile(wp, dW) && dW.valid && DocContainsToken(dW, L"Night Drive") &&
+                         DocContainsToken(dW, L"Rock");
+        const bool okF = SpreadsheetDocViewer::InspectOfficeFile(fp, dF) && dF.valid && DocContainsToken(dF, L"Alpha / Beta") &&
+                         DocContainsToken(dF, L"44100 Hz");
+        const bool okM = SpreadsheetDocViewer::InspectOfficeFile(mp, dM) && dM.valid && DocContainsToken(dM, L"Frame Sync");
+        DeleteFileW(wp.c_str());
+        DeleteFileW(fp.c_str());
+        DeleteFileW(mp.c_str());
+        tc.Record(okW && okF && okM, L"DocsSystem.Audio.Id3UnsyncMultiValueGenreInWavFlacMp3",
+                  L"wav=" + std::to_wstring(okW) + L" flac=" + std::to_wstring(okF) + L" mp3=" + std::to_wstring(okM));
+    }
+
     // .msg whose body exists only as compressed RTF (MS-OXRTFCP "LZFu": literal runs, a back reference into the
     // preset dictionary preamble, the end marker)
     {

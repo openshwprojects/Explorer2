@@ -32,10 +32,10 @@ namespace Explorer2 {
 #include "formats/audio/PlaylistM3u.h"
 #include "formats/audio/PlaylistPls.h"
 #include "formats/audio/MidiFile.h"
+#include "formats/audio/Mp3Audio.h"   // first: its ID3v2 tag parser also reads WAV / AIFF "id3 " chunks and FLAC prefixes
 #include "formats/audio/WavAudio.h"
 #include "formats/audio/FlacAudio.h"
 #include "formats/audio/AiffAudio.h"
-#include "formats/audio/Mp3Audio.h"
 #include "formats/audio/OggVorbisAudio.h"
 #include "formats/audio/OpusAudio.h"
 #include "formats/audio/SpeexAudio.h"

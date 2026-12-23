@@ -43,8 +43,16 @@ inline bool ParseAiffAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                                 std::memcmp(c, "ANNO", 4) == 0;
             size_t avail = 0;
             const uint8_t* b = nullptr;
+            const bool isId3 = std::memcmp(c, "ID3 ", 4) == 0 || std::memcmp(c, "id3 ", 4) == 0;
             if (std::memcmp(c, "COMM", 4) == 0 || isText) b = src.ReadSome(body, len, 1u << 20, bodyBuf, avail);
-            if (std::memcmp(c, "COMM", 4) == 0 && len >= 18 && avail >= 18) {
+            if (isId3) b = src.ReadSome(body, len, 16u << 20, bodyBuf, avail);
+            if (isId3 && avail >= 10) {
+                // The ID3v2 tag iTunes and Apple Music keep AIFF titles, artists and covers in
+                std::vector<DetailMediaAndScoreDoc::Id3TagRow> id3Rows;
+                const uint8_t major = DetailMediaAndScoreDoc::ParseId3v2Tag(b, avail, id3Rows);
+                add(L"Chunk [" + FourCC(c) + L"]", L"ID3v2." + std::to_wstring(major) + L" tag, " + std::to_wstring(len) + L" B");
+                for (const auto& r : id3Rows) add(r.label, r.value);
+            } else if (std::memcmp(c, "COMM", 4) == 0 && len >= 18 && avail >= 18) {
                 haveComm = true;
                 uint16_t ch = Be16(b);
                 uint32_t frames = Be32(b + 2);

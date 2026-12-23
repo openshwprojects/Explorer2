@@ -10,7 +10,14 @@ inline bool ParseFlacAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocum
     const uint64_t fileSize = std::max<uint64_t>(out.sourceFileSize, n); // the reader may hold only the file's start
     if (n < 12) return false;
 
-    if (std::memcmp(d, "fLaC", 4) != 0) return false;
+    // Some taggers put an ID3v2 tag in front of "fLaC" (the FLAC format allows none, decoders skip it)
+    std::vector<DetailMediaAndScoreDoc::Id3TagRow> id3Rows;
+    const uint64_t id3Bytes = DetailMediaAndScoreDoc::Id3v2TagTotalSize(d, n);
+    if (id3Bytes) DetailMediaAndScoreDoc::ParseId3v2Tag(d, n, id3Rows);
+    SourceBytes magicSrc(raw, out);
+    std::vector<uint8_t> magicBuf;
+    const uint8_t* magic = magicSrc.Read(id3Bytes, 4, magicBuf);
+    if (!magic || std::memcmp(magic, "fLaC", 4) != 0) return false;
     SpreadsheetSheet sheet;
     sheet.name = L"Audio_Properties";
     sheet.rows.push_back({ L"Property / Chunk", L"Value / Details" });
@@ -21,10 +28,16 @@ inline bool ParseFlacAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocum
         out.formatTitle = L"Free Lossless Audio Codec (.flac)";
         add(L"Container Format", out.formatTitle);
         add(L"File Size", std::to_wstring(fileSize) + L" B");
+        if (id3Bytes) {
+            add(L"ID3v2 tag before the FLAC stream", std::to_wstring(id3Bytes) + L" B");
+            for (const auto& r : id3Rows) add(L"ID3 " + r.label, r.value);
+        }
         SourceBytes src(raw, out);
         std::vector<uint8_t> headBuf, bodyBuf;
-        uint64_t pos = 4;
+        uint64_t pos = id3Bytes + 4;
         bool haveInfo = false, last = false, sawLast = false;
+        uint64_t totalSamples = 0;
+        uint32_t sampleRate = 0;
         while (!last && pos + 4 <= src.Size() && chunks < kMaxChunks) {
             ++chunks;
             const uint8_t* hp = src.Read(pos, 4, headBuf);
@@ -51,8 +64,8 @@ inline bool ParseFlacAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                 if (total > 0 && sr > 0) {
                     add(L"Total samples", std::to_wstring(total));
                     add(L"Duration", Duration(static_cast<double>(total) / sr));
-                    double seconds = static_cast<double>(total) / sr;
-                    if (seconds > 0.0) add(L"Average bitrate", std::to_wstring(static_cast<long long>(fileSize * 8 / seconds / 1000.0)) + L" kbit/s");
+                    totalSamples = total;
+                    sampleRate = sr;
                 }
                 std::wstring md5;
                 for (int i = 0; i < 16; ++i) { wchar_t hx[4]; swprintf_s(hx, L"%02x", b[18 + i]); md5 += hx; }
@@ -96,6 +109,12 @@ inline bool ParseFlacAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocum
         }
         if (!haveInfo) return false;
         if (sawLast) out.sourceReadFully = true; // every metadata block was read; what follows is audio frames
+        // Average bitrate of the audio frames alone (not the tags, cover art and padding before them)
+        if (totalSamples > 0 && sampleRate > 0) {
+            const double seconds = static_cast<double>(totalSamples) / sampleRate;
+            const uint64_t audioBytes = (sawLast && fileSize > pos) ? fileSize - pos : fileSize;
+            if (seconds > 0.0) add(L"Average bitrate", std::to_wstring(static_cast<long long>(audioBytes * 8 / seconds / 1000.0)) + L" kbit/s");
+        }
 
     out.kind = OfficeFileKind::SqliteDb;
     out.isSpreadsheet = true;

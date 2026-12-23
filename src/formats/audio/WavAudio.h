@@ -44,8 +44,9 @@ inline bool ParseWavAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocume
             // only the bodies shown are read (fmt, ds64, LIST), never the audio
             size_t avail = 0;
             const uint8_t* b = nullptr;
-            if (std::memcmp(c, "ds64", 4) == 0 || std::memcmp(c, "fmt ", 4) == 0 || std::memcmp(c, "LIST", 4) == 0) {
-                b = src.ReadSome(body, len, 1u << 20, bodyBuf, avail);
+            const bool isId3 = std::memcmp(c, "id3 ", 4) == 0 || std::memcmp(c, "ID3 ", 4) == 0;
+            if (std::memcmp(c, "ds64", 4) == 0 || std::memcmp(c, "fmt ", 4) == 0 || std::memcmp(c, "LIST", 4) == 0 || isId3) {
+                b = src.ReadSome(body, len, isId3 ? (16u << 20) : (1u << 20), bodyBuf, avail);
             }
             if (std::memcmp(c, "ds64", 4) == 0 && len >= 16 && avail >= 16) {
                 ds64Data = static_cast<uint64_t>(Le32(b + 8)) | (static_cast<uint64_t>(Le32(b + 12)) << 32);
@@ -93,6 +94,12 @@ inline bool ParseWavAudioDoc(const std::vector<uint8_t>& raw, ParsedOfficeDocume
                     break;
                 }
                 len = dataBytes;
+            } else if (isId3 && avail >= 10) {
+                // An ID3v2 tag in a chunk of its own (iTunes, foobar2000, Mp3tag write one into WAV files)
+                std::vector<DetailMediaAndScoreDoc::Id3TagRow> id3Rows;
+                const uint8_t major = DetailMediaAndScoreDoc::ParseId3v2Tag(b, avail, id3Rows);
+                add(L"Chunk [" + FourCC(c) + L"]", L"ID3v2." + std::to_wstring(major) + L" tag, " + std::to_wstring(len) + L" B");
+                for (const auto& r : id3Rows) add(r.label, r.value);
             } else if (std::memcmp(c, "LIST", 4) == 0 && len >= 4 && avail >= 4 && std::memcmp(b, "INFO", 4) == 0) {
                 static const struct { const char* id; const wchar_t* name; } kInfo[] = {
                     { "INAM", L"Title" }, { "IART", L"Artist" }, { "IPRD", L"Album" }, { "ICRD", L"Date" }, { "IGNR", L"Genre" },
