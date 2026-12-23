@@ -527,8 +527,8 @@ public:
             const size_t dist = ((static_cast<size_t>(value) << 6) | br.ReadBits(6u)) + 1u;
             if (br.overread) { out.clear(); return false; }
             for (int k = c - 256 + 3; k > 0 && out.size() < uncompSize; --k) {
-                const uint8_t outside = before ? before[4096u + out.size() - std::min<size_t>(dist, 4096u + out.size())] : static_cast<uint8_t>(0x20u);
-                out.push_back(out.size() < dist ? outside : out[out.size() - dist]);
+                if (out.size() >= dist) out.push_back(out[out.size() - dist]);
+                else out.push_back(before ? before[4096u + out.size() - dist] : static_cast<uint8_t>(0x20u)); // dist <= 4096
             }
         }
         return true;
