@@ -2643,6 +2643,49 @@ std::vector<uint8_t> BuildSegmentedMultiPartBPredWebP(bool withAlpha, int colorV
     return riff;
 }
 
+// A 16 x 16 lossy WebP whose one macroblock is DC-predicted with nothing above or left of it (Y = U = V = 128) and has
+// no residuals (skipped): limited-range BT.601, as libwebp decodes VP8, makes that grey 130 (full range gave 128)
+std::vector<uint8_t> BuildFlatPredictedWebP() {
+    TestVp8BoolEncoder bd0;
+    bd0.WriteBool(128u, 0); // color_space
+    bd0.WriteBool(128u, 0); // clamping_type
+    bd0.WriteBool(128u, 0); // segmentation_enabled = 0
+    bd0.WriteBool(128u, 0); // filter_type
+    bd0.WriteLit(0u, 6);    // loop_filter_level
+    bd0.WriteLit(0u, 3);    // sharpness_level
+    bd0.WriteBool(128u, 0); // loop_filter_adj_enable
+    bd0.WriteLit(0u, 2);    // one token partition
+    bd0.WriteLit(10u, 7);   // y_ac_qi
+    for (int d = 0; d < 5; ++d) bd0.WriteBool(128u, 0);
+    bd0.WriteBool(128u, 0); // refresh_entropy_probs
+    for (int i = 0; i < 4 * 8 * 3 * 11; ++i) bd0.WriteBool(252u, 0);
+    bd0.WriteBool(128u, 1); // mb_no_skip_coeff = 1
+    bd0.WriteLit(1u, 8);    // prob_skip_false
+    bd0.WriteBool(1u, 1);   // the macroblock is skipped (no coefficients)
+    bd0.WriteBool(145u, 1); // y mode: not B_PRED,
+    bd0.WriteBool(156u, 0); //   then DC_PRED
+    bd0.WriteBool(163u, 0);
+    bd0.WriteBool(142u, 0); // uv mode DC_PRED
+    bd0.Flush();
+    TestVp8BoolEncoder part;
+    part.Flush();
+
+    std::vector<uint8_t> vp8;
+    PushU24LE(vp8, (static_cast<uint32_t>(bd0.buf.size()) << 5u) | (1u << 4u));
+    vp8.insert(vp8.end(), { 0x9Du, 0x01u, 0x2Au });
+    PushU16LE(vp8, 16u);
+    PushU16LE(vp8, 16u);
+    vp8.insert(vp8.end(), bd0.buf.begin(), bd0.buf.end());
+    vp8.insert(vp8.end(), part.buf.begin(), part.buf.end());
+    std::vector<uint8_t> riff = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ' };
+    PushU32LE(riff, static_cast<uint32_t>(vp8.size()));
+    riff.insert(riff.end(), vp8.begin(), vp8.end());
+    if (vp8.size() & 1u) riff.push_back(0u);
+    const uint32_t riffLen = static_cast<uint32_t>(riff.size() - 8u);
+    std::memcpy(riff.data() + 4, &riffLen, 4);
+    return riff;
+}
+
 // Build a 16x8 1/3/4-channel Baseline DCT JPEG (SOF0, DQT all 8s so quantized DC = val - 128 exact!)
 std::vector<uint8_t> BuildExactFlatBlocksJpeg(
     uint32_t width, uint32_t height, uint8_t numComps,
@@ -5047,6 +5090,15 @@ void RunFormatTestsImages(TestCounter& tc) {
         tc.Record(segOk && alphOk && vp8ColorsOk,
                   L"Stage15.Images.WebP_PureCppSegMultiPartBPredAndAlphaExact",
                   segOk ? (iSeg.formatName + L" + " + iAlph.formatName) : L"pure-C++ VP8 decode failed");
+
+        // Limited-range colour, as libwebp: Y = U = V = 128 is RGB 130, 130, 130
+        auto flat = BuildFlatPredictedWebP();
+        ExtendedImageInfo iFlat;
+        const bool flatOk = ImageFormatLoader::DecodeImageMemory(flat.data(), flat.size(), L".webp", 0, iFlat) && iFlat.valid &&
+                            iFlat.width == 16 && iFlat.height == 16 && iFlat.formatName == L"WebP Lossy VP8 (.webp)";
+        const uint8_t* fp = flatOk ? &iFlat.bgraPixels[(8u * 16u + 8u) * 4u] : nullptr;
+        tc.Record(flatOk && fp[0] == 130 && fp[1] == 130 && fp[2] == 130, L"Stage15.Images.WebP_Vp8LimitedRangeBt601LikeLibwebp",
+                  flatOk ? (L"rgb=" + std::to_wstring(fp[2]) + L"," + std::to_wstring(fp[1]) + L"," + std::to_wstring(fp[0])) : iFlat.formatName);
     }
 
     // 26. Pure-C++ Windows Metafile (.wmf Aldus Placeable) & Enhanced Metafile (.emf Paths/Transforms/4x4 AA)

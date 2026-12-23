@@ -1155,19 +1155,35 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
         }
     }
 
+    // VP8 is limited-range ITU-R BT.601 (Y 16..235): libwebp's integer conversion (src/dsp/yuv.h, 14-bit fixed
+    // point) and its default "fancy" chroma upsampling, each chroma sample centred between two luma samples and
+    // mixed 9:3:3:1 with its neighbours (edges repeated)
+    auto multHi = [](int v, int coeff) { return (v * coeff) >> 8; };
+    auto clip8 = [](int v) { return ((v & ~16383) == 0) ? (v >> 6) : (v < 0) ? 0 : 255; };
+    const int cw = static_cast<int>((outW + 1u) / 2u), ch = static_cast<int>((outH + 1u) / 2u);
+    auto chromaAt = [&](const uint8_t* plane, int x, int y) {
+        // nearest chroma sample and the one on the far side in x and in y
+        const int cx = x >> 1, cy = y >> 1;
+        const int nx = std::clamp((x & 1) ? cx + 1 : cx - 1, 0, cw - 1);
+        const int ny = std::clamp((y & 1) ? cy + 1 : cy - 1, 0, ch - 1);
+        const int a = plane[static_cast<size_t>(cy) * cStride + static_cast<size_t>(cx)];
+        const int b = plane[static_cast<size_t>(cy) * cStride + static_cast<size_t>(nx)];
+        const int c = plane[static_cast<size_t>(ny) * cStride + static_cast<size_t>(cx)];
+        const int d = plane[static_cast<size_t>(ny) * cStride + static_cast<size_t>(nx)];
+        return (9 * a + 3 * b + 3 * c + d + 8) >> 4;
+    };
     outRgb.resize(static_cast<size_t>(outW) * outH * 3u);
     for (uint32_t y = 0; y < outH; ++y) {
         for (uint32_t x = 0; x < outW; ++x) {
-            int yv = yPlane[y * yStride + x];
-            int u  = static_cast<int>(uPlane[(y >> 1u) * cStride + (x >> 1u)]) - 128;
-            int v  = static_cast<int>(vPlane[(y >> 1u) * cStride + (x >> 1u)]) - 128;
-            // ITU-R BT.601 full/video WebP YUV -> RGB
-            int r = yv + ((1436 * v) >> 10);
-            int g = yv - ((352 * u + 731 * v) >> 10);
-            int b = yv + ((1815 * u) >> 10);
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 0u] = static_cast<uint8_t>(std::clamp(r, 0, 255));
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 1u] = static_cast<uint8_t>(std::clamp(g, 0, 255));
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 2u] = static_cast<uint8_t>(std::clamp(b, 0, 255));
+            const int yv = yPlane[y * yStride + x];
+            const int u = chromaAt(uPlane.data(), static_cast<int>(x), static_cast<int>(y));
+            const int v = chromaAt(vPlane.data(), static_cast<int>(x), static_cast<int>(y));
+            const int r = clip8(multHi(yv, 19077) + multHi(v, 26149) - 14234);
+            const int g = clip8(multHi(yv, 19077) - multHi(u, 6419) - multHi(v, 13320) + 8708);
+            const int b = clip8(multHi(yv, 19077) + multHi(u, 33050) - 17685);
+            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 0u] = static_cast<uint8_t>(r);
+            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 1u] = static_cast<uint8_t>(g);
+            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 2u] = static_cast<uint8_t>(b);
         }
     }
     return true;
