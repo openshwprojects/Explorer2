@@ -951,10 +951,81 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   L"Stage15.EDA.MentorPADS_DecalsPartsRoutesAndViaParsed");
 
         const char* padsMetric =
-            "*PADS-PCB*\nMETRIC\n*PART*\nJ1 CONN2 10.0 8.0 0 U N\n*LINES*\nBRD BOARD 3 0.2\n0 0\n20 0\n20 16\n*END*\n";
+            "!PADS-POWERPCB-V9.5-METRIC! DESIGN DATABASE ASCII FILE 1.0\n*PART*       ITEMS\nJ1 CONN2 10.0 8.0 0.000 U N 0 -1 0 -1 0\n"
+            "*LINES*      ITEMS\nBRD BOARD 0 0 1 0\nCLOSED 3 0.2 0\n0 0\n20 0\n20 16\n*END*\n";
         bool ok2 = EdaViewer::InspectEdaFile(writeEdaText(L"metric.pads", padsMetric), b2);
         tc.Record(ok2 && b2.valid && b2.components.size() == 1 && HashEdaBoard(b1) != HashEdaBoard(b2),
                   L"Stage15.EDA.MentorPADS_MetricModeAndDistinctHash");
+
+        // The real layout: decal pieces, finger pads (RF), part types naming the decal, label entries that are not parts,
+        // LINES corners relative to the item, a route as one corner per line with the segment on its start corner's
+        // layer, a via by name, a CW arc centre that is no corner, layer 65 ending the track; BASIC units = 1/38100 mil
+        {
+            auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.01f && std::fabs(ay - by) < 0.01f; };
+            auto padAt = [&](const ParsedEdaBoard& b, float x, float y) -> const EdaPadPrim* {
+                for (const auto& pd : b.pads) if (at(pd.x, pd.y, x, y)) return &pd;
+                return nullptr;
+            };
+            auto segAt = [&](const ParsedEdaBoard& b, float x1, float y1, float x2, float y2, EdaLayerId l) {
+                for (const auto& t : b.traces)
+                    if (t.layer == l && ((at(t.x1, t.y1, x1, y1) && at(t.x2, t.y2, x2, y2)) || (at(t.x1, t.y1, x2, y2) && at(t.x2, t.y2, x1, y1)))) return true;
+                return false;
+            };
+            const EdaPadPrim* u1p1 = padAt(b1, 12.7f, 14.605f);
+            const EdaPadPrim* c1p1 = padAt(b1, 14.224f, 5.588f);
+            const EdaPadPrim* r2p1 = padAt(b1, 24.13f, 11.811f);
+            const bool padsOk = u1p1 && u1p1->shape == 1 && std::fabs(u1p1->w - 1.524f) < 0.01f && std::fabs(u1p1->h - 0.6096f) < 0.01f &&
+                                c1p1 && c1p1->shape == 1 && std::fabs(c1p1->w - 1.2192f) < 0.01f &&
+                                r2p1 && r2p1->layer == EdaLayerId::BottomCopper;
+            bool noLabelParts = true;
+            for (const auto& c : b1.components) if (c.refDes == L"VALUE" || c.refDes == L"Regular") noLabelParts = false;
+            const bool viaOk = b1.vias.size() == 1 && at(b1.vias[0].x, b1.vias[0].y, 20.828f, 10.795f) &&
+                               std::fabs(b1.vias[0].diameter - 0.6096f) < 0.01f && std::fabs(b1.vias[0].drill - 0.3048f) < 0.01f;
+            const bool routesOk = segAt(b1, 7.366f, 14.605f, 12.7f, 14.605f, EdaLayerId::TopCopper) &&
+                                  segAt(b1, 17.78f, 10.795f, 20.828f, 10.795f, EdaLayerId::TopCopper) &&
+                                  segAt(b1, 20.828f, 10.795f, 22.86f, 10.795f, EdaLayerId::BottomCopper) &&
+                                  segAt(b1, 15.24f, 14.605f, 15.24f, 19.812f, EdaLayerId::TopCopper);
+            // the arc (900,425) -> (940,385) mil around (900,385): every corner 1.016 mm from the centre, none at it
+            int arcSegs = 0;
+            bool arcOnCircle = true;
+            for (const auto& t : b1.traces) {
+                if (t.layer != EdaLayerId::BottomCopper || std::fabs(t.x1 - 22.86f) > 1.2f || t.y1 > 10.9f || t.y1 < 9.0f) continue;
+                if (at(t.x1, t.y1, 20.828f, 10.795f)) continue;
+                ++arcSegs;
+                for (int k = 0; k < 2; ++k) {
+                    const float px = k ? t.x2 : t.x1, py = k ? t.y2 : t.y1;
+                    if (std::fabs(std::hypot(px - 22.86f, py - 9.779f) - 1.016f) > 0.01f) arcOnCircle = false;
+                }
+            }
+            const bool arcOk = arcSegs >= 4 && arcOnCircle;
+            int edges = 0;
+            for (const auto& t : b1.traces) if (t.layer == EdaLayerId::EdgeCuts) ++edges;
+            bool stageLabel = false;
+            for (const auto& l : b1.labels) if (l.text == L"RF STAGE" && at(l.x, l.y, 5.08f, 5.588f)) stageLabel = true;
+            const bool linesOk = edges == 4 && segAt(b1, 2.54f, 2.54f, 3.81f, 2.54f, EdaLayerId::TopSilk) && stageLabel &&
+                                 segAt(b1, 12.192f, 15.24f, 18.288f, 15.24f, EdaLayerId::TopSilk); // U1's decal outline
+
+            const char* padsBasic =
+                "!PADS-POWERPCB-V9.0-BASIC! DESIGN DATABASE ASCII FILE 1.0\n"
+                "*VIA*  ITEMS\nSTANDARDVIA      685800 3\n-2 1371600 R\n-1 1371600 R\n0  1371600 R\n"
+                "*PARTDECAL*  ITEMS\nR0805 I 0 0 0 2 1 0 0\nT-1524000 0 -1524000 0 1\nT1524000 0 1524000 0 2\nPAD 0 1\n-2 1828800 S\n"
+                "*PART*       ITEMS\nR1 RES@R0805 38100000 38100000 0.000 U N 0 -1 0 -1 0\n"
+                "*ROUTE*\n*SIGNAL* N1 0 -2\nR1.1 R1.2\n0 0 1 381000 1536\n38100000 0 1 381000 1536 STANDARDVIA\n*END*\n";
+            ParsedEdaBoard b3;
+            const bool ok3 = EdaViewer::InspectEdaFile(writeEdaText(L"basic.pads", padsBasic), b3);
+            const EdaPadPrim* bp = padAt(b3, 24.384f, 25.4f);
+            bool basicTrack = false;
+            for (const auto& t : b3.traces)
+                if (at(t.x1, t.y1, 0.0f, 0.0f) && at(t.x2, t.y2, 25.4f, 0.0f) && std::fabs(t.width - 0.254f) < 0.005f) basicTrack = true;
+            const bool basicOk = ok3 && b3.components.size() == 1 && bp && std::fabs(bp->w - 1.2192f) < 0.01f && basicTrack &&
+                                 b3.vias.size() == 1 && std::fabs(b3.vias[0].drill - 0.4572f) < 0.005f && std::fabs(b3.vias[0].diameter - 0.9144f) < 0.005f;
+
+            tc.Record(ok1 && padsOk && noLabelParts && viaOk && routesOk && arcOk && linesOk && basicOk,
+                      L"Stage15.EDA.MentorPADS_RealLayoutRoutesArcsDecalsLinesAndBasicUnits",
+                      L"pads=" + std::to_wstring(padsOk) + L" labels=" + std::to_wstring(noLabelParts) + L" via=" + std::to_wstring(viaOk) +
+                      L" routes=" + std::to_wstring(routesOk) + L" arc=" + std::to_wstring(arcOk) + L"(" + std::to_wstring(arcSegs) + L")" +
+                      L" lines=" + std::to_wstring(linesOk) + L"(" + std::to_wstring(edges) + L")" + L" basic=" + std::to_wstring(basicOk));
+        }
 
         assertEdaRejected(L"Stage15.EDA.MentorPADS_RejectMissingBanner",
                           writeEdaText(L"not_pads.pads", "RANDOM TEXT WITHOUT PADS HEADER\n1 2 3 4\n"));
