@@ -1837,6 +1837,125 @@ def gen_domain_cadstar_cpa(out_dir: Path):
 """
     (out_dir / "zuken_motor_ctrl.cpa").write_bytes(text.encode("utf-8"))
 
+def gen_domain_fritzing(out_dir: Path):
+    """A Fritzing sketch as the program saves it: places in 1/90 inch, a turned part with its <transform>, traces told by
+    wireFlags (4 = PCB trace, 64 = breadboard wire kept in every view), a part on the bottom, a library part without drawing."""
+    u = 90.0 / 25.4  # 1/90 inch per mm
+    svg = """<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="13.0mm" height="10.5mm" viewBox="0 0 130 105">
+  <g id="silkscreen">
+    <rect x="2" y="2" width="126" height="101" fill="none" stroke="#ffffff" stroke-width="2"/>
+  </g>
+  <g id="copper1">
+    <g id="copper0" transform="translate(10,8)">
+      <rect id="connector0pad" x="2" y="72" width="16" height="16" fill="none" stroke="#F7BD13" stroke-width="4"/>
+      <circle id="connector0pin" cx="10" cy="80" r="7" fill="none" stroke="#F7BD13" stroke-width="4"/>
+      <circle id="connector1pin" cx="36" cy="80" r="7" fill="none" stroke="#F7BD13" stroke-width="4"/>
+      <circle id="connector2pin" cx="62" cy="80" r="7" fill="none" stroke="#F7BD13" stroke-width="4"/>
+      <circle id="connector3pin" cx="88" cy="80" r="7" fill="none" stroke="#F7BD13" stroke-width="4"/>
+    </g>
+  </g>
+</svg>
+"""
+    fzp = """<?xml version="1.0" encoding="UTF-8"?>
+<module fritzingVersion="0.9.9" moduleId="BME280_Breakout_v1">
+  <version>1</version>
+  <title>BME280 Environmental Sensor</title>
+  <label>U</label>
+  <views>
+    <breadboardView><layers image="breadboard/bme280_v1.svg"><layer layerId="breadboard"/></layers></breadboardView>
+    <pcbView><layers image="pcb/bme280_v1.svg"><layer layerId="copper0"/><layer layerId="silkscreen"/><layer layerId="copper1"/></layers></pcbView>
+  </views>
+  <connectors>
+    <connector id="connector0" type="male" name="VIN"><description>3.3V Supply</description></connector>
+    <connector id="connector1" type="male" name="GND"><description>Ground</description></connector>
+    <connector id="connector2" type="male" name="SCL"><description>I2C Clock</description></connector>
+    <connector id="connector3" type="male" name="SDA"><description>I2C Data</description></connector>
+  </connectors>
+</module>
+"""
+    w, h = 13.0 * u, 10.5 * u
+    px, py = 2.0 * u, 8.8 * u          # pin 1 from the drawing's corner
+    m31, m32 = (w + h) / 2, (h - w) / 2  # a quarter turn about the middle: x' = -y + m31, y' = x + m32
+    u1 = (100 - py + m31, 50 + px + m32)
+    u2 = (100 + w - px, 120 + py)      # mirrored on the bottom
+    r1a, r1b, via = (180.0, 60.0), (210.0, 60.0), (210.0, 90.0)
+    r = (0.4 / 2 + 0.3) * u
+
+    def conn(cid, layer, to):
+        joined = "".join(f'<connect connectorId="{c}" modelIndex="{m}" layer="{l}"/>' for c, m, l in to)
+        return f'<connector connectorId="{cid}" layer="{layer}"><geometry x="0" y="0"/><connects>{joined}</connects></connector>'
+
+    def wire(model, a, b, layer, flags, mils, ends, views=("pcbView",)):
+        body = "".join(
+            f'<{v} layer="{layer}"><geometry z="5" x="{a[0]:.5f}" y="{a[1]:.5f}" x1="0" y1="0" x2="{b[0] - a[0]:.5f}" y2="{b[1] - a[1]:.5f}" wireFlags="{flags}"/>'
+            f'<wireExtras mils="{mils}" color="#f28a00" opacity="1" banded="0"/><connectors>{ends}</connectors></{v}>' for v in views)
+        return f'<instance moduleIdRef="WireModuleID" modelIndex="{model}" path="wire.fzp"><title>Wire{model}</title><views>{body}</views></instance>'
+
+    fz = f"""<?xml version="1.0" encoding="UTF-8"?>
+<module fritzingVersion="0.9.9b.2016-06-24.CD-0-0-32bit">
+  <views>
+    <view name="breadboardView" backgroundColor="#ffffff" gridSize="0.1in" showGrid="1" alignToGrid="1" viewFromBelow="0"/>
+    <view name="pcbView" backgroundColor="#333333" gridSize="0.1in" showGrid="1" alignToGrid="1" viewFromBelow="0"/>
+  </views>
+  <instances>
+    <instance moduleIdRef="TwoLayerRectanglePCBModuleID" modelIndex="100" path="rectangle_pcb_two_layers.fzp">
+      <property name="layers" value="2"/><property name="width" value="80.0"/><property name="height" value="50.0"/>
+      <title>PCB1</title>
+      <views><pcbView layer="board"><geometry z="1.5" x="45" y="27"/></pcbView></views>
+    </instance>
+    <instance moduleIdRef="BME280_Breakout_v1" modelIndex="101" path="part.bme280_v1.fzp">
+      <property name="chip label" value="BME280"/>
+      <title>U1</title>
+      <views>
+        <breadboardView layer="breadboard"><geometry z="2.5" x="300" y="200"/></breadboardView>
+        <pcbView layer="copper0"><geometry z="5.5" x="100" y="50"><transform m11="0" m12="1" m13="0" m21="-1" m22="0" m23="0" m31="{m31:.5f}" m32="{m32:.5f}" m33="1"/></geometry>
+          <titleGeometry visible="true" x="100" y="40" z="7.5"/>
+          <connectors>{conn("connector0", "copper0", [("connector0", 105, "copper1trace"), ("connector0", 107, "breadboardWire")])}</connectors></pcbView>
+      </views>
+    </instance>
+    <instance moduleIdRef="ResistorModuleID" modelIndex="102" path="resistor.fzp">
+      <property name="resistance" value="4.7k&#937;"/><property name="package" value="THT"/>
+      <title>R1</title>
+      <views>
+        <breadboardView layer="breadboard"><geometry z="2.5" x="250" y="260"/></breadboardView>
+        <pcbView layer="copper0"><geometry z="5.5" x="172" y="52"/>
+          <connectors>{conn("connector0", "copper0", [("connector1", 105, "copper1trace")])}{conn("connector1", "copper0", [("connector0", 106, "copper0trace")])}</connectors></pcbView>
+      </views>
+    </instance>
+    <instance moduleIdRef="ViaModuleID" modelIndex="103" path="via.fzp">
+      <property name="hole size" value="0.4mm,0.3mm"/>
+      <title>Via1</title>
+      <views><pcbView layer="copper0"><geometry z="6.0" x="{via[0] - r:.5f}" y="{via[1] - r:.5f}"/>
+        <connectors>{conn("connector0", "copper0", [("connector1", 106, "copper0trace"), ("connector0", 108, "copper1trace")])}</connectors></pcbView></views>
+    </instance>
+    <instance moduleIdRef="BME280_Breakout_v1" modelIndex="104" path="part.bme280_v1.fzp">
+      <property name="chip label" value="BME280"/>
+      <title>U2</title>
+      <views><pcbView layer="copper0" bottom="true"><geometry z="5.5" x="100" y="120"/>
+        <connectors>{conn("connector0", "copper0", [("connector1", 108, "copper1trace")])}</connectors></pcbView></views>
+    </instance>
+    {wire(105, u1, r1a, "copper1trace", 4, 20, conn("connector0", "copper1trace", [("connector0", 101, "copper0")]) + conn("connector1", "copper1trace", [("connector0", 102, "copper0")]))}
+    {wire(106, r1b, via, "copper0trace", 4, 16, conn("connector0", "copper0trace", [("connector1", 102, "copper0")]) + conn("connector1", "copper0trace", [("connector0", 103, "copper0")]))}
+    {wire(107, (300, 200), (400, 300), "breadboardWire", 64, 22, conn("connector0", "breadboardWire", [("connector0", 101, "breadboard")]), ("breadboardView", "pcbView"))}
+    {wire(108, via, u2, "copper1trace", 4, 24, conn("connector0", "copper1trace", [("connector0", 103, "copper0")]) + conn("connector1", "copper1trace", [("connector0", 104, "copper0")]))}
+  </instances>
+</module>
+"""
+
+    def write_zip(name, entries):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for entry, payload in entries:
+                zi = zipfile.ZipInfo(entry, date_time=(2026, 12, 23, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, payload.encode("utf-8"))
+        (out_dir / name).write_bytes(buf.getvalue())
+
+    part = [("part.bme280_v1.fzp", fzp), ("svg.breadboard.bme280_v1.svg", svg.replace("connector", "hole")), ("svg.pcb.bme280_v1.svg", svg)]
+    write_zip("fritzing_sensor_shield.fzz", part + [("sensor_shield.fz", fz)])
+    write_zip("fritzing_bme280_part.fzpz", part)
+
 def gen_domain_easyeda_pro(out_dir: Path):
     """EasyEDA Pro: one JSON array per line; files in the .epro ZIP are found by uuid through project.json's devices."""
     def doc(recs):
@@ -3025,9 +3144,9 @@ def gen_domain_ols(out_dir: _DomainSampleRouter) -> None:
 
 def _run_consolidated_domain_samples(td_root: Path) -> None:
 
-    router = _DomainSampleRouter(td_root, {'msp430_bootloader.titxt': 'eda', 'vivado_fir_lut.coe': 'eda', 'cyclone_sine_rom.mif': 'eda', 'mentor_rf_board.pads': 'eda', 'protel99_psu.protel': 'eda', 'zuken_motor_ctrl.cpa': 'eda', 'jlcpcb_pro_project.epro': 'eda', 'jlcpcb_pro_sheets.epro': 'eda', 'jlcpcb_pro_board.epcb': 'eda', 'jlcpcb_pro_sheet.esch': 'eda', 'sky130_nand2_cell.mag': 'eda', 'alu_decoder.pla': 'eda', 'iscas85_c17_adder.bench': 'eda', 'ev_powertrain_bus.kcd': 'eda', 'obd2_drive_cycle.candump': 'waveforms', 'keysight_bandpass.cti': 'waveforms', 'substation_fault_110kv.cff': 'waveforms', 'riscv_pipeline.lxt2': 'waveforms', 'asic_clock_tree.spef': 'eda', 'soc_power_islands.upf': 'eda', 'z80_monitor_rom.tek': 'eda', 'riscv_bootrom.mem': 'eda', 'microblaze_lmb.bmm': 'eda', 'icebreaker_up5k.pcf': 'eda', 'ulx3s_ecp5.lpf': 'eda', 'spartan6_atlys.ucf': 'eda', 'sky130_cmos_inv.xsch': 'eda', 'audio_preamp_pcb.fcd': 'eda', 'cern_ohl_a4.kicad_wks': 'eda', 'ddr4_hv_stackup.kicad_dru': 'eda', 'can_fd_transceiver.gencad': 'eda', 'i2c_bidirectional.evcd': 'waveforms', 'ev_traction_inverter.a2l': 'eda', 'axi_lite_ctrl.kiss2': 'eda', 'polarfire_soc_io.pdc': 'eda', 'tang_nano_9k.cst': 'eda', 'max10_jtag_prog.jam': 'eda', 'sensor_breakout.lht': 'eda', 'panel_rout_drill.xnc': 'eda', 'cmos_nand2_lvs.cdl': 'eda', 'finfet_7nm_rc.itf': 'eda', 'alu_power_toggle.saif': 'waveforms', 'ddr4_sodimm_rank.ebd': 'eda', 'uds_powertrain_ecu.odx': 'eda', 'bms_canfd_bus.sym': 'eda', 'spi_flash_capture.ols': 'waveforms'})
+    router = _DomainSampleRouter(td_root, {'msp430_bootloader.titxt': 'eda', 'vivado_fir_lut.coe': 'eda', 'cyclone_sine_rom.mif': 'eda', 'mentor_rf_board.pads': 'eda', 'protel99_psu.protel': 'eda', 'zuken_motor_ctrl.cpa': 'eda', 'jlcpcb_pro_project.epro': 'eda', 'fritzing_sensor_shield.fzz': 'eda', 'fritzing_bme280_part.fzpz': 'eda', 'jlcpcb_pro_sheets.epro': 'eda', 'jlcpcb_pro_board.epcb': 'eda', 'jlcpcb_pro_sheet.esch': 'eda', 'sky130_nand2_cell.mag': 'eda', 'alu_decoder.pla': 'eda', 'iscas85_c17_adder.bench': 'eda', 'ev_powertrain_bus.kcd': 'eda', 'obd2_drive_cycle.candump': 'waveforms', 'keysight_bandpass.cti': 'waveforms', 'substation_fault_110kv.cff': 'waveforms', 'riscv_pipeline.lxt2': 'waveforms', 'asic_clock_tree.spef': 'eda', 'soc_power_islands.upf': 'eda', 'z80_monitor_rom.tek': 'eda', 'riscv_bootrom.mem': 'eda', 'microblaze_lmb.bmm': 'eda', 'icebreaker_up5k.pcf': 'eda', 'ulx3s_ecp5.lpf': 'eda', 'spartan6_atlys.ucf': 'eda', 'sky130_cmos_inv.xsch': 'eda', 'audio_preamp_pcb.fcd': 'eda', 'cern_ohl_a4.kicad_wks': 'eda', 'ddr4_hv_stackup.kicad_dru': 'eda', 'can_fd_transceiver.gencad': 'eda', 'i2c_bidirectional.evcd': 'waveforms', 'ev_traction_inverter.a2l': 'eda', 'axi_lite_ctrl.kiss2': 'eda', 'polarfire_soc_io.pdc': 'eda', 'tang_nano_9k.cst': 'eda', 'max10_jtag_prog.jam': 'eda', 'sensor_breakout.lht': 'eda', 'panel_rout_drill.xnc': 'eda', 'cmos_nand2_lvs.cdl': 'eda', 'finfet_7nm_rc.itf': 'eda', 'alu_power_toggle.saif': 'waveforms', 'ddr4_sodimm_rank.ebd': 'eda', 'uds_powertrain_ecu.odx': 'eda', 'bms_canfd_bus.sym': 'eda', 'spi_flash_capture.ols': 'waveforms'})
 
-    for fn in [gen_domain_ti_txt, gen_domain_xilinx_coe, gen_domain_quartus_mif, gen_domain_mentor_pads, gen_domain_protel_pcb, gen_domain_cadstar_cpa, gen_domain_easyeda_pro, gen_domain_magic_mag, gen_domain_espresso_pla, gen_domain_iscas_bench, gen_domain_kayak_kcd, gen_domain_socketcan_candump, gen_domain_agilent_cti, gen_domain_comtrade_cff, gen_domain_gtkwave_lxt2, gen_domain_ieee_spef, gen_domain_ieee_upf, gen_domain_tektronix_tek, gen_domain_verilog_mem, gen_domain_xilinx_bmm, gen_domain_icestorm_pcf, gen_domain_lattice_lpf, gen_domain_xilinx_ucf, gen_domain_xschem_xsch, gen_domain_fidocadj_fcd, gen_domain_kicad_wks, gen_domain_kicad_dru, gen_domain_gencad, gen_domain_verilog_evcd, gen_domain_asam_a2l, gen_domain_berkeley_kiss2, gen_domain_pdc, gen_domain_cst, gen_domain_jam, gen_domain_lht, gen_domain_xnc, gen_domain_cdl, gen_domain_itf, gen_domain_saif, gen_domain_ebd, gen_domain_odx, gen_domain_sym, gen_domain_ols]:
+    for fn in [gen_domain_ti_txt, gen_domain_xilinx_coe, gen_domain_quartus_mif, gen_domain_mentor_pads, gen_domain_protel_pcb, gen_domain_cadstar_cpa, gen_domain_easyeda_pro, gen_domain_fritzing, gen_domain_magic_mag, gen_domain_espresso_pla, gen_domain_iscas_bench, gen_domain_kayak_kcd, gen_domain_socketcan_candump, gen_domain_agilent_cti, gen_domain_comtrade_cff, gen_domain_gtkwave_lxt2, gen_domain_ieee_spef, gen_domain_ieee_upf, gen_domain_tektronix_tek, gen_domain_verilog_mem, gen_domain_xilinx_bmm, gen_domain_icestorm_pcf, gen_domain_lattice_lpf, gen_domain_xilinx_ucf, gen_domain_xschem_xsch, gen_domain_fidocadj_fcd, gen_domain_kicad_wks, gen_domain_kicad_dru, gen_domain_gencad, gen_domain_verilog_evcd, gen_domain_asam_a2l, gen_domain_berkeley_kiss2, gen_domain_pdc, gen_domain_cst, gen_domain_jam, gen_domain_lht, gen_domain_xnc, gen_domain_cdl, gen_domain_itf, gen_domain_saif, gen_domain_ebd, gen_domain_odx, gen_domain_sym, gen_domain_ols]:
 
         fn(router)
 

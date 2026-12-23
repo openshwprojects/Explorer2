@@ -883,10 +883,65 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   L"Stage15.Eda.MfgFritzingGeda.OdbPlusPlusTgzArchiveWithGzipFeatures");
 
         tc.Record(okFzz && fzzBrd.valid && fzzBrd.components.size() == 3 &&
-                  fzzBrd.vias.size() == 1 && fzzBrd.pads.size() >= 8 &&
-                  okFzpz && fzpzBrd.valid && fzpzBrd.components.size() == 1 && fzpzBrd.pads.size() == 5 &&
+                  fzzBrd.vias.size() == 1 && fzzBrd.pads.size() == 10 &&
+                  okFzpz && fzpzBrd.valid && fzpzBrd.components.size() == 1 && fzpzBrd.pads.size() == 4 &&
                   HashEdaBoard(fzzBrd) != HashEdaBoard(fzpzBrd),
                   L"Stage15.Eda.MfgFritzingGeda.FritzingFzzSketchAndFzpzPart");
+
+        // Fritzing places: a turned part goes through its whole <transform>, one on the bottom is mirrored, a library part
+        // (no drawing in the file) has its pins where its traces end; breadboard wires kept in the PCB view are left out,
+        // a sketch without traces shows its breadboard; a square pad with a ring inside is one pad with a hole
+        {
+            auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.01f && std::fabs(ay - by) < 0.01f; };
+            auto padAt = [&](float x, float y) -> const EdaPadPrim* {
+                for (const auto& pd : fzzBrd.pads) if (at(pd.x, pd.y, x, y)) return &pd;
+                return nullptr;
+            };
+            constexpr float u = 25.4f / 90.0f;
+            const EdaPadPrim* u1p1 = padAt(100 * u - 8.8f + 11.75f, -(50 * u + 2.0f - 1.25f)); // VIN of U1, a quarter turn about its middle
+            const EdaPadPrim* u1p4 = padAt(100 * u - 8.8f + 11.75f, -(50 * u + 9.8f - 1.25f));
+            const EdaPadPrim* u2p1 = padAt(100 * u + 13.0f - 2.0f, -(120 * u + 8.8f));
+            const EdaPadPrim* r1p2 = padAt(210 * u, -60 * u);
+            const bool padsOk = fzzBrd.pads.size() == 10 && u1p1 && u1p1->pinName == L"VIN" && u1p1->shape == 1 && std::fabs(u1p1->w - 2.0f) < 0.01f &&
+                                std::fabs(u1p1->drill - 1.0f) < 0.01f && u1p4 && u1p4->pinName == L"SDA" && u1p4->shape == 0 && u2p1 && u2p1->pinName == L"VIN" &&
+                                r1p2 && r1p2->pinName == L"2" && padAt(180 * u, -60 * u) && u1p1->netName == padAt(180 * u, -60 * u)->netName && r1p2->netName == u2p1->netName && u1p1->netName != u2p1->netName;
+            size_t copperTop = 0, copperBottom = 0, edges = 0;
+            bool noBreadboard = true;
+            for (const auto& t : fzzBrd.traces) {
+                copperTop += t.layer == EdaLayerId::TopCopper;
+                copperBottom += t.layer == EdaLayerId::BottomCopper;
+                edges += t.layer == EdaLayerId::EdgeCuts;
+                if (at(t.x2, t.y2, 400 * u, -300 * u)) noBreadboard = false;
+            }
+            const bool copperOk = copperTop == 2 && copperBottom == 1 && edges == 4 && noBreadboard &&
+                                  fzzBrd.vias.size() == 1 && at(fzzBrd.vias[0].x, fzzBrd.vias[0].y, 210 * u, -90 * u) &&
+                                  std::fabs(fzzBrd.vias[0].diameter - 1.0f) < 0.001f && std::fabs(fzzBrd.vias[0].drill - 0.4f) < 0.001f;
+            bool sidesOk = false;
+            for (const auto& c : fzzBrd.components) {
+                if (c.refDes == L"U1" && c.bottomSide) { sidesOk = false; break; }
+                if (c.refDes == L"U2") sidesOk = c.bottomSide;
+            }
+
+            const char* bread =
+                "<?xml version=\"1.0\"?>\n<module fritzingVersion=\"0.9.9\"><instances>\n"
+                "<instance moduleIdRef=\"RectanglePCBModuleID\" modelIndex=\"1\" path=\"b.fzp\"><property name=\"width\" value=\"50\"/><property name=\"height\" value=\"40\"/>"
+                "<title>PCB1</title><views><pcbView layer=\"board\"><geometry z=\"1\" x=\"0\" y=\"0\"/></pcbView></views></instance>\n"
+                "<instance moduleIdRef=\"LEDModuleID\" modelIndex=\"2\" path=\"led.fzp\"><title>LED1</title><views>"
+                "<breadboardView layer=\"breadboard\"><geometry z=\"2\" x=\"90\" y=\"90\"/><connectors><connector connectorId=\"connector0\" layer=\"breadboard\"><geometry x=\"0\" y=\"0\"/>"
+                "<connects><connect connectorId=\"connector1\" modelIndex=\"3\" layer=\"breadboardWire\"/></connects></connector></connectors></breadboardView>"
+                "<pcbView layer=\"copper0\"><geometry z=\"2\" x=\"10\" y=\"10\"/></pcbView></views></instance>\n"
+                "<instance moduleIdRef=\"WireModuleID\" modelIndex=\"3\" path=\"wire.fzp\"><title>Wire1</title><views>"
+                "<breadboardView layer=\"breadboardWire\"><geometry z=\"3\" x=\"45\" y=\"45\" x1=\"0\" y1=\"0\" x2=\"54\" y2=\"63\" wireFlags=\"64\"/><wireExtras mils=\"22\"/></breadboardView>"
+                "<pcbView layer=\"copper0trace\"><geometry z=\"3\" x=\"45\" y=\"45\" x1=\"0\" y1=\"0\" x2=\"54\" y2=\"63\" wireFlags=\"64\"/></pcbView></views></instance>\n"
+                "</instances></module>\n";
+            ParsedEdaBoard bb;
+            const bool okBb = EdaViewer::InspectEdaFile(writeEdaText(L"bread.fz", bread), bb);
+            const bool breadOk = okBb && bb.kind == EdaDocKind::KiCadSch && bb.traces.size() == 1 && bb.traces[0].layer == EdaLayerId::SchWire &&
+                                 bb.components.size() == 1 && bb.pads.size() == 1 && at(bb.pads[0].x, bb.pads[0].y, 99 * u, -108 * u);
+            tc.Record(padsOk && copperOk && sidesOk && breadOk, L"Stage15.Eda.MfgFritzingGeda.FritzingTransformsWireFlagsAndViews",
+                      L"pads=" + std::to_wstring(padsOk) + L"(" + std::to_wstring(fzzBrd.pads.size()) + L") copper=" + std::to_wstring(copperTop) + L"/" + std::to_wstring(copperBottom) +
+                      L"/" + std::to_wstring(edges) + std::to_wstring(copperOk) + L" sides=" + std::to_wstring(sidesOk) + L" bread=" + std::to_wstring(breadOk));
+        }
 
         tc.Record(okGeda && gedaBrd.valid && gedaBrd.components.size() == 3 &&
                   gedaBrd.pads.size() == 10 && gedaBrd.vias.size() == 2 && gedaBrd.netCount == 4 &&
