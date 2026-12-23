@@ -2500,6 +2500,20 @@ void RunFormatTests3D(TestCounter& tc) {
                    mC.rawTriangleCount == 3u * 4u;
         tc.Record(okG && okC, L"Stage15.3D.Gcode.ExtrusionOnlyModesArcs",
                   L"printTris=" + std::to_wstring(mG.rawTriangleCount) + L" cncTris=" + std::to_wstring(mC.rawTriangleCount));
+
+        // Radius-format arc (Fanuc / Haas / LinuxCNC CAM output): G2 from (0, 0) to (20, 0) with R10 is the upper
+        // half circle, 10 high; a G18 arc (ZX plane, I / K offsets) rises in Z, not in Y. Viewer axes: Y = G-code Z,
+        // Z = -G-code Y
+        const char* cncR = "G21 G90\nG0 X0 Y0 Z0\nG1 Z-0.5 F100\nG2 X20 Y0 R10\n";
+        const char* cncZx = "G21 G90\nG0 X0 Y0 Z0\nG18\nG1 X0.5 F100\nG3 X20.5 Z0 I10 K0\n";
+        LoadedMesh3D mR, mZx;
+        const bool okR = Model3DViewer::InspectMeshFile(writeText(L"radius.nc", cncR), mR) && mR.loadedOk &&
+                         mR.bboxSize.x > 19.5f && mR.bboxSize.z > 9.5f && mR.bboxSize.z < 11.0f;
+        const bool okZx = Model3DViewer::InspectMeshFile(writeText(L"zx_plane.nc", cncZx), mZx) && mZx.loadedOk &&
+                          mZx.bboxSize.y > 9.5f && mZx.bboxSize.z < 1.0f;
+        tc.Record(okR && okZx, L"Stage15.3D.Gcode.RadiusFormatAndPlaneSelectArcs",
+                  L"r=" + std::to_wstring(mR.bboxSize.x) + L"," + std::to_wstring(mR.bboxSize.z) +
+                  L" zx=" + std::to_wstring(mZx.bboxSize.y) + L"," + std::to_wstring(mZx.bboxSize.z));
     }
 
     // ========================================================================

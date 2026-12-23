@@ -3,7 +3,7 @@
 // Gcode3D.h — 3D printer / CNC G-code (.gcode / .nc) toolpaths. Words are parsed per line (";" and "( )"
 // comments removed) with exact command numbers (G1 is not G10), absolute / relative positioning (G90 / G91,
 // M82 / M83 for the extruder), millimetres / inches (G21 / G20), position resets (G92) and arcs (G2 / G3 with
-// I / J centre offsets). In printer files only extruding moves form the part (travel moves are left out);
+// I / J / K centre offsets or an R radius, in the G17 / G18 / G19 plane, helical with the third axis). In printer files only extruding moves form the part (travel moves are left out);
 // files without any E word are CNC programs, where every feed move (G1 / G2 / G3) cuts. Long programs are
 // sampled evenly over the whole job instead of being cut off after the first layers.
 
@@ -20,6 +20,7 @@ inline bool ParseGcodeToolpathMesh(std::string_view sv, LoadedMesh3D& mesh) {
     double unit = 1.0; // mm per program unit
     bool anyE = false;
     int lastMotion = -1;
+    int plane = 17;  // G17 XY, G18 ZX, G19 YZ
     size_t moveCommands = 0;
     std::vector<Seg> feedSegs; // CNC: all feed moves, used when the file has no E words at all
 
@@ -55,8 +56,8 @@ inline bool ParseGcodeToolpathMesh(std::string_view sv, LoadedMesh3D& mesh) {
         // Motion (G0-G3) is modal: a line with coordinates only repeats the last motion command.
         int motion = -1;
         bool setPos = false, home = false;
-        bool hasX = false, hasY = false, hasZ = false, hasE = false, hasI = false, hasJ = false;
-        double vx = 0, vy = 0, vz = 0, ve = 0, vi = 0, vj = 0;
+        bool hasX = false, hasY = false, hasZ = false, hasE = false, hasI = false, hasJ = false, hasK = false, hasR = false;
+        double vx = 0, vy = 0, vz = 0, ve = 0, vi = 0, vj = 0, vk = 0, vr = 0;
         for (size_t i = 0; i < ln.size();) {
             char c = ln[i];
             if (c == '(') { size_t close = ln.find(')', i); i = (close == std::string_view::npos) ? ln.size() : close + 1; continue; }
@@ -77,6 +78,7 @@ inline bool ParseGcodeToolpathMesh(std::string_view sv, LoadedMesh3D& mesh) {
                 else if (g == 21) unit = 1.0;
                 else if (g == 92) setPos = true;
                 else if (g == 28) home = true;
+                else if (g >= 17 && g <= 19) plane = g;
             } else if (up == 'M') {
                 if (v == 82) absE = true;
                 else if (v == 83) absE = false;
@@ -87,6 +89,8 @@ inline bool ParseGcodeToolpathMesh(std::string_view sv, LoadedMesh3D& mesh) {
             else if (up == 'E') { hasE = true; ve = v; }
             else if (up == 'I') { hasI = true; vi = v; }
             else if (up == 'J') { hasJ = true; vj = v; }
+            else if (up == 'K') { hasK = true; vk = v; }
+            else if (up == 'R') { hasR = true; vr = v; }
         }
         if (setPos) {
             // G92: set the current position (no move)
@@ -119,28 +123,52 @@ inline bool ParseGcodeToolpathMesh(std::string_view sv, LoadedMesh3D& mesh) {
             extruding = ne > e + 1e-9;
             e = ne;
         }
-        // A G2 / G3 whose end point is its start point is a full circle
-        bool moved = (nx != x || ny != y || nz != z) || ((gCode == 2 || gCode == 3) && (hasI || hasJ));
+        // Arc plane (G17 XY, G18 ZX, G19 YZ): its two axes u, v and their centre-offset words, w the helix axis
+        const int iu = (plane == 18) ? 2 : (plane == 19) ? 1 : 0;
+        const int iv = (plane == 18) ? 0 : (plane == 19) ? 2 : 1;
+        const int iw = 3 - iu - iv;
+        const bool hasOff3[3] = { hasI, hasJ, hasK };
+        const double off3[3] = { hasI ? vi * unit : 0.0, hasJ ? vj * unit : 0.0, hasK ? vk * unit : 0.0 };
+        const bool hasCentre = hasOff3[iu] || hasOff3[iv];
+        // A G2 / G3 whose end point is its start point is a full circle (centre format only)
+        bool moved = (nx != x || ny != y || nz != z) || ((gCode == 2 || gCode == 3) && hasCentre);
         if (moved) {
-            if (gCode == 2 || gCode == 3) {
-                // Arc in the XY plane around (x+I, y+J); clockwise for G2
-                double cx = x + (hasI ? vi * unit : 0.0), cy = y + (hasJ ? vj * unit : 0.0);
-                double r = std::hypot(x - cx, y - cy);
-                double a0 = std::atan2(y - cy, x - cx), a1 = std::atan2(ny - cy, nx - cx);
+            if ((gCode == 2 || gCode == 3) && (hasCentre || hasR)) {
+                // Arc in the selected plane, clockwise for G2 seen from the plane's normal, around the centre given
+                // by the offset words or, in radius format, by R: R > 0 the short way, R < 0 the long way round
+                const double s3[3] = { x, y, z }, e3[3] = { nx, ny, nz };
+                const double su = s3[iu], sv0 = s3[iv], eu = e3[iu], ev = e3[iv];
+                double cu = su + off3[iu], cv = sv0 + off3[iv];
+                if (!hasCentre) {
+                    const double rr = vr * unit, du = eu - su, dv = ev - sv0, d = std::hypot(du, dv);
+                    if (!(d > 1e-12)) { x = nx; y = ny; z = nz; continue; }
+                    const double h = std::sqrt(std::max(0.0, rr * rr - d * d / 4.0));
+                    const double side = ((gCode == 3) == (rr > 0.0)) ? 1.0 : -1.0; // + : left of the chord
+                    cu = (su + eu) / 2.0 - side * h * dv / d;
+                    cv = (sv0 + ev) / 2.0 + side * h * du / d;
+                }
+                double r = std::hypot(su - cu, sv0 - cv);
+                double a0 = std::atan2(sv0 - cv, su - cu), a1 = std::atan2(ev - cv, eu - cu);
                 double sweep = a1 - a0;
                 if (gCode == 2) { if (sweep >= 0) sweep -= 2 * 3.14159265358979; }
                 else { if (sweep <= 0) sweep += 2 * 3.14159265358979; }
                 int steps = std::clamp(static_cast<int>(std::fabs(sweep) / (3.14159265358979 / 18.0)) + 1, 1, 72);
-                double px = x, py = y, pz = z;
+                double p3[3] = { x, y, z };
                 for (int s = 1; s <= steps && r > 1e-9; ++s) {
                     double t = static_cast<double>(s) / steps;
-                    double qx = (s == steps) ? nx : cx + r * std::cos(a0 + sweep * t);
-                    double qy = (s == steps) ? ny : cy + r * std::sin(a0 + sweep * t);
-                    double qz = z + (nz - z) * t;
-                    if (extruding) addSeg(segs, px, py, pz, qx, qy, qz);
-                    addSeg(feedSegs, px, py, pz, qx, qy, qz);
-                    px = qx; py = qy; pz = qz;
+                    double q3[3];
+                    q3[iu] = cu + r * std::cos(a0 + sweep * t);
+                    q3[iv] = cv + r * std::sin(a0 + sweep * t);
+                    q3[iw] = s3[iw] + (e3[iw] - s3[iw]) * t;
+                    if (s == steps) { q3[0] = nx; q3[1] = ny; q3[2] = nz; }
+                    if (extruding) addSeg(segs, p3[0], p3[1], p3[2], q3[0], q3[1], q3[2]);
+                    addSeg(feedSegs, p3[0], p3[1], p3[2], q3[0], q3[1], q3[2]);
+                    p3[0] = q3[0]; p3[1] = q3[1]; p3[2] = q3[2];
                 }
+            } else if (gCode == 2 || gCode == 3) {
+                // Neither centre nor radius: drawn as a straight feed move
+                if (extruding) addSeg(segs, x, y, z, nx, ny, nz);
+                addSeg(feedSegs, x, y, z, nx, ny, nz);
             } else {
                 if (extruding) addSeg(segs, x, y, z, nx, ny, nz);
                 if (gCode != 0) addSeg(feedSegs, x, y, z, nx, ny, nz);
