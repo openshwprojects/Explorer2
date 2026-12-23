@@ -992,6 +992,25 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         }
         tc.Record(jp2Ok, L"Stage15.Images.Jpeg2000_SampleLossless53RctAlphaJP2");
 
+        // An .icns whose only icon (ic09) is that JPEG 2000 file, as macOS 10.5 wrote them: decoded by the own
+        // JPEG 2000 decoder (WIC has no codec for it), the same pixels as the .jp2
+        {
+            std::vector<uint8_t> jp2Bytes;
+            bool icnsOk = false;
+            if (okJp2 && PathUtils::ReadFileBytes(imagesDir + L"\\jp2_lossless_rct_alpha.jp2", 1u << 20, jp2Bytes) && !jp2Bytes.empty()) {
+                std::vector<uint8_t> icns = { 'i', 'c', 'n', 's', 0, 0, 0, 0, 'i', 'c', '0', '9', 0, 0, 0, 0 };
+                icns.insert(icns.end(), jp2Bytes.begin(), jp2Bytes.end());
+                auto putBe = [&](size_t off, uint32_t v) { icns[off] = uint8_t(v >> 24); icns[off + 1] = uint8_t(v >> 16); icns[off + 2] = uint8_t(v >> 8); icns[off + 3] = uint8_t(v); };
+                putBe(4, static_cast<uint32_t>(icns.size()));
+                putBe(12, static_cast<uint32_t>(8 + jp2Bytes.size()));
+                ExtendedImageInfo icnsInfo;
+                icnsOk = ImageFormatLoader::DecodeImageMemory(icns.data(), icns.size(), L".icns", 0, icnsInfo) && icnsInfo.valid &&
+                         icnsInfo.width == jp2Info.width && icnsInfo.height == jp2Info.height &&
+                         icnsInfo.bgraPixels == jp2Info.bgraPixels;
+            }
+            tc.Record(icnsOk, L"Stage15.Images.Icns_Jpeg2000IconChunkOwnDecoder");
+        }
+
         bool j2kOk = okJ2k && j2kInfo.valid && j2kInfo.width == 8 && j2kInfo.height == 8;
         if (j2kOk) {
             const uint8_t* pT = &j2kInfo.bgraPixels[(1 * 8 + 4) * 4];

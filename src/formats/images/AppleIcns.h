@@ -3,6 +3,9 @@
 
 namespace Formats {
 
+// Jpeg2000.h (included after this file) decodes the JPEG 2000 icon chunks
+inline bool DecodeJpeg2000(const uint8_t* data, size_t size, const std::wstring& extLower, ExtendedImageInfo& outInfo);
+
 // ============================================================================
 // 8. Apple Icon Image (.icns) — Magic "icns"
 //    Supports WIC PNG/JP2 (ic07..ic14, icp4..icp6), classic 24-bit RGB RLE
@@ -146,7 +149,15 @@ inline bool DecodeAppleICNS(const uint8_t* data, size_t size, ExtendedImageInfo&
             (ch.len >= 4 && ch.payload[0] == 0xFF && ch.payload[1] == 0xD8 && ch.payload[2] == 0xFF);
         if (looksCompressedImg) {
             ExtendedImageInfo wicInfo;
-            if (DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(ch.payload, ch.len, L"Apple macOS Icon (.icns)", wicInfo)) {
+            // ic08 / ic09 / ic10 of macOS 10.5-era icons are JPEG 2000, which WIC has no codec for: the own decoder first
+            const bool isJ2k = ch.payload[0] != 0x89 && !(ch.payload[0] == 0xFF && ch.payload[1] == 0xD8);
+            bool decoded = isJ2k && DecodeJpeg2000(ch.payload, ch.len, (ch.payload[0] == 0xFF) ? L".j2k" : L".jp2", wicInfo) && wicInfo.valid;
+            if (decoded) wicInfo.formatName = L"Apple macOS Icon (.icns)";
+            if (!decoded) {
+                wicInfo = ExtendedImageInfo{};
+                decoded = DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(ch.payload, ch.len, L"Apple macOS Icon (.icns)", wicInfo);
+            }
+            if (decoded) {
                 uint32_t area = wicInfo.width * wicInfo.height;
                 if (area > best.area) {
                     best.area = area;
