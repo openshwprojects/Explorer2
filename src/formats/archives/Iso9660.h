@@ -103,6 +103,7 @@ inline void WalkIsoDirectoryReader(
         if (!wname.empty()) {
             std::wstring fullRel = ArchivePath::Normalize(parentDir.empty() ? wname : (parentDir + L"/" + wname));
             bool isDir = (flags & 0x02u) != 0;
+            if (!isDir && dataLen == 0) childLba = 0; // an empty file has no place; some writers put anything here
             const uint64_t childRel = static_cast<uint64_t>(childLba) * 2048ULL;
             const bool validExtent = (childRel <= reader.virtualSize - partBase) &&
                                      (isDir || dataLen <= reader.virtualSize - partBase - childRel);

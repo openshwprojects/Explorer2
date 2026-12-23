@@ -1821,6 +1821,7 @@ std::vector<uint8_t> BuildIsoRockRidgeMultiExtent() {
     std::vector<uint8_t> nm = { 'N', 'M', static_cast<uint8_t>(5 + std::strlen(rrName)), 1, 0 };
     nm.insert(nm.end(), rrName, rrName + std::strlen(rrName));
     dirRec(prim, 24, 11, 0x00, ascii("LONGNA_1.TXT;1"), date, nm);
+    dirRec(prim, 0xFFFFFFF0u, 0, 0x00, ascii("ZERO.TXT;1"), date, {}); // as Windows' tar.exe places an empty file
     std::memcpy(iso.data() + 20 * 2048, prim.data(), prim.size());
 
     std::vector<uint8_t> jol;
@@ -4806,7 +4807,9 @@ void RunFormatTestsArchives(TestCounter& tc) {
             const uint16_t wantDate = static_cast<uint16_t>(((2024 - 1980) << 9) | (5 << 5) | 6);
             std::string bigWant(2048, 'A');
             bigWant.append(100, 'B');
-            const bool okIso = listed && bigCount == 1 && bigSize == 2148 && rr != nullptr && rr->dosDate == wantDate &&
+            std::vector<uint8_t> none(1u);
+            const bool okEmpty = FindEntryCI(is, L"ZERO.TXT") != nullptr && ArchiveExplorer::ExtractSingleEntryToMemory(ip, L"ZERO.TXT", none) && none.empty();
+            const bool okIso = listed && okEmpty && bigCount == 1 && bigSize == 2148 && rr != nullptr && rr->dosDate == wantDate &&
                                FindEntryCI(is, L"JOLIET_ONLY.TXT") == nullptr &&
                                ArchiveExplorer::ExtractSingleEntryToMemory(ip, L"BIGFILE.BIN", big) && BytesMatchStr(big, bigWant);
             tc.Record(okIso, L"Stage15.Archives.Iso9660_MultiExtentRockRidgeOverJolietAndDates",
