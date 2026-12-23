@@ -667,6 +667,63 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         PutU32LE(badBif.data() + 8, 1u);
         PutU32LE(badBif.data() + 16, 20u);
         AssertArcRejected(tc, L"Stage15.Archives.BioWareAurora.RejectTruncatedBIF", writeArcBytes(L"bad.bif", badBif));
+
+        // Infinity Engine chitin.key: 14-byte resource entries (8-character resref), names taken only from this BIF's
+        // entries (locator bits 31-20 = BIF 1, "data\\area.bif"), and the tileset table listed as a .tis
+        {
+            std::vector<uint8_t> key(24, 0);
+            std::memcpy(key.data(), "KEY V1  ", 8);
+            PutU32LE(key.data() + 8, 2u);   // BIFs
+            PutU32LE(key.data() + 12, 3u);  // resources
+            PutU32LE(key.data() + 16, 24u); // BIF table
+            const char* n0 = "data\\other.bif";
+            const char* n1 = "data\\area.bif";
+            const uint32_t names = 24u + 2u * 12u;
+            const uint32_t len0 = static_cast<uint32_t>(std::strlen(n0) + 1), len1 = static_cast<uint32_t>(std::strlen(n1) + 1);
+            auto bifEntry = [&](uint32_t nameOff, uint32_t nameLen) {
+                AppendU32LE(key, 1000u); AppendU32LE(key, nameOff); AppendU16LE(key, static_cast<uint16_t>(nameLen)); AppendU16LE(key, 1u);
+            };
+            bifEntry(names, len0);
+            bifEntry(names + len0, len1);
+            key.insert(key.end(), n0, n0 + len0);
+            key.insert(key.end(), n1, n1 + len1);
+            PutU32LE(key.data() + 20, static_cast<uint32_t>(key.size())); // resource table
+            auto res = [&](const char* name, uint16_t type, uint32_t locator) {
+                uint8_t ref[8] = {};
+                std::memcpy(ref, name, std::min<size_t>(8, std::strlen(name)));
+                key.insert(key.end(), ref, ref + 8);
+                AppendU16LE(key, type);
+                AppendU32LE(key, locator);
+            };
+            res("WRONG", 0x03F2, 0u << 20);                // file 0 of the other BIF
+            res("RIGHTONE", 0x03F2, (1u << 20) | 0u);       // file 0 of area.bif
+            res("TILES", 0x03EB, (1u << 20) | (1u << 14));  // tileset 1 of area.bif
+
+            std::vector<uint8_t> bif(20, 0);
+            std::memcpy(bif.data(), "BIFFV1  ", 8);
+            PutU32LE(bif.data() + 8, 1u);   // files
+            PutU32LE(bif.data() + 12, 1u);  // tilesets
+            PutU32LE(bif.data() + 16, 20u); // file table
+            AppendU32LE(bif, 0u); AppendU32LE(bif, 56u); AppendU32LE(bif, 5u); AppendU16LE(bif, 0x03F2); AppendU16LE(bif, 0);
+            AppendU32LE(bif, 1u << 14); AppendU32LE(bif, 61u); AppendU32LE(bif, 2u); AppendU32LE(bif, 8u);
+            AppendU16LE(bif, 0x03EB); AppendU16LE(bif, 0);
+            const char* fileData = "AREA!";
+            bif.insert(bif.end(), fileData, fileData + 5);
+            bif.resize(bif.size() + 16, 0x7E);
+            writeArcBytes(L"chitin.key", key);
+            const std::wstring areaBif = writeArcBytes(L"area.bif", bif);
+            ArchiveSummaryInfo ie;
+            const bool okIe = ArchiveReaders::InspectArchiveFile(areaBif, ie) && ie.valid;
+            bool right = false, wrong = false, tis = false;
+            for (const auto& e : ie.entries) {
+                if (e.name.rfind(L"rightone.", 0) == 0) right = true;
+                if (e.name.rfind(L"wrong.", 0) == 0) wrong = true;
+                if (e.name == L"tiles.tis" && e.uncompressedSize == 16) tis = true;
+            }
+            tc.Record(okIe && right && !wrong && tis, L"Stage15.Archives.BioWareInfinity.ChitinKey14ByteEntriesAndTilesets",
+                      L"ok=" + std::to_wstring(okIe) + L" right=" + std::to_wstring(right) + L" wrong=" + std::to_wstring(wrong) +
+                      L" tis=" + std::to_wstring(tis) + L" n=" + std::to_wstring(ie.entries.size()));
+        }
     }
 
     // 1.2 Quake WAD2, Half-Life WAD3 & DOOM IWAD/PWAD Map-Scoped Lump Archives (.wad)
