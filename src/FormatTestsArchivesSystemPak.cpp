@@ -1846,6 +1846,8 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
             { L"rar4_text_made_by_winrar.rar", L"table.bin", 30000u, 0x6FFE00F7u },      { L"rar4_text_made_by_winrar.rar", L"words.txt", 30002u, 0x8E552152u },
             { L"rar20_solid.rar", L"mixed.bin", 8000u, 0x8EAEE3F5u },                    { L"rar20_solid.rar", L"after.bin", 4900u, 0xBC9529F3u },
             { L"rar20_solid.rar", L"mixed.bin", 8000u, 0x8EAEE3F5u },
+            { L"rar5_solid_made_by_winrar.rar", L"words.txt", 30002u, 0x8E552152u },     { L"rar5_solid_made_by_winrar.rar", L"calls.exe", 36008u, 0x25013114u },
+            { L"rar5_solid_made_by_winrar.rar", L"table.bin", 30000u, 0x6FFE00F7u },     { L"rar5_solid_made_by_winrar.rar", L"calls.exe", 36008u, 0x25013114u },
         };
         for (const Packed& p : packed) {
             std::vector<uint8_t> got;

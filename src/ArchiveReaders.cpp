@@ -1040,7 +1040,7 @@ try {
 
     // 2. RAR5 and RAR 2.0 to 4.x
     if (size >= 8 && std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) == 0) {
-        return Formats::ExtractRar5EntryInProcess(data, size, normTarget, outBytes);
+        return Formats::ExtractRar5EntryInProcess(archivePath, data, size, normTarget, outBytes);
     }
     if (size >= 7 && std::memcmp(data, "Rar!\x1A\x07\x00", 7) == 0) {
         return Formats::ExtractRar4EntryInProcess(archivePath, data, size, normTarget, outBytes);

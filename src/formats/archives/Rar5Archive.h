@@ -1,6 +1,7 @@
 #pragma once
 // Rar5Archive.h — RAR 5.0 ('Rar!\x1A\x07\x01\x00') variable-int block header reader & pure-C++ v5 LZ+Huffman+Filter decompressor.
 #include "../common/ArchiveFormatCommon.h"
+#include "SolidProgress.h"
 #include <array>
 
 namespace Explorer2::Formats {
@@ -648,6 +649,7 @@ inline bool ParseRar5Headers(const uint8_t* data, size_t size, ArchiveSummaryInf
 }
 
 inline bool ExtractRar5EntryInProcess(
+    const std::wstring& archivePath,
     const uint8_t* data,
     size_t size,
     const std::wstring& normTarget,
@@ -699,29 +701,44 @@ inline bool ExtractRar5EntryInProcess(
         maxDict = std::max<size_t>(maxDict, entries[startIdx].dictSize);
     }
 
-    DetailRar5::Rar5UnpackState state;
-    state.ResetForNewSolidChain(maxDict);
+    auto progress = SolidProgress<DetailRar5::Rar5UnpackState>::Take(archivePath, size, startIdx, hitIdx);
+    auto unpackFrom = [&](size_t from) {
+        DetailRar5::Rar5UnpackState& state = *progress.unpacker;
+        for (size_t i = from; i <= hitIdx; ++i) {
+            const auto& cur = entries[i];
+            if (cur.isDirectory || cur.method == 0u) continue;
+            if (cur.rawDataOffset > size || cur.packSize > size - cur.rawDataOffset) return false;
+            if (!cur.isSolid && i > startIdx) {
+                state.ResetForNewSolidChain(cur.dictSize);
+            } else {
+                state.EnsureDictCapacity(cur.dictSize);
+            }
+            std::vector<uint8_t>* dst = (i == hitIdx) ? &outBytes : nullptr;
+            if (!DetailRar5::DecompressRar5FileStream(
+                    data + static_cast<size_t>(cur.rawDataOffset),
+                    static_cast<size_t>(cur.packSize),
+                    cur,
+                    state,
+                    dst))
+            {
+                outBytes.clear();
+                return false;
+            }
+        }
+        return true;
+    };
+    // Goes on from the last extraction, or starts over if the archive has been replaced since
+    if (!progress.unpacker || !unpackFrom(progress.next)) {
+        progress.unpacker = std::make_unique<DetailRar5::Rar5UnpackState>();
+        progress.unpacker->ResetForNewSolidChain(maxDict);
+        if (!unpackFrom(startIdx)) return false;
+    }
 
-    for (size_t i = startIdx; i <= hitIdx; ++i) {
-        const auto& cur = entries[i];
-        if (cur.isDirectory || cur.method == 0u) continue;
-        if (cur.rawDataOffset > size || cur.packSize > size - cur.rawDataOffset) return false;
-        if (!cur.isSolid && i > startIdx) {
-            state.ResetForNewSolidChain(cur.dictSize);
-        } else {
-            state.EnsureDictCapacity(cur.dictSize);
-        }
-        std::vector<uint8_t>* dst = (i == hitIdx) ? &outBytes : nullptr;
-        if (!DetailRar5::DecompressRar5FileStream(
-                data + static_cast<size_t>(cur.rawDataOffset),
-                static_cast<size_t>(cur.packSize),
-                cur,
-                state,
-                dst))
-        {
-            outBytes.clear();
-            return false;
-        }
+    size_t after = hitIdx + 1u;
+    while (after < entries.size() && (entries[after].isDirectory || entries[after].method == 0u)) ++after;
+    if (after < entries.size() && entries[after].isSolid && progress.unpacker->window.size() <= 64u * 1024u * 1024u) {
+        progress.next = after;
+        progress.Keep(archivePath, size);
     }
     return true;
 }
