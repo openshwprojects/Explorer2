@@ -63,7 +63,8 @@ inline void WalkIsoDirectoryReader(
     std::vector<uint8_t>* outExtracted = nullptr,
     bool* outFoundExtract = nullptr)
 {
-    if (depth > 12 || extentLba == 0 || extentBytes == 0 || outInfo.entries.size() >= 25000) return;
+    // Rock Ridge trees nest deeper than ISO 9660's 8 levels; the visited set stops loops
+    if (depth > 64 || extentLba == 0 || extentBytes == 0 || outInfo.entries.size() >= 25000) return;
     if (outFoundExtract && *outFoundExtract) return;
     if (!visitedExtents.insert(extentLba).second) return;
 
@@ -79,6 +80,11 @@ inline void WalkIsoDirectoryReader(
 
     std::vector<uint8_t> dirBuf(clampedBytes);
     if (!reader.readBytes(startOff, dirBuf.data(), clampedBytes)) return;
+
+    // A file over 4 GB (ISO level 3) is several records of the same name, all but the last flagged 0x80 ("not the
+    // final extent"); they are one file, its extents in order
+    std::wstring pendingName;
+    std::vector<std::pair<uint64_t, uint32_t>> pendingExtents; // disk offset, length
 
     size_t pos = 0;
     while (pos < clampedBytes && outInfo.entries.size() < 25000) {
@@ -101,13 +107,33 @@ inline void WalkIsoDirectoryReader(
             const bool validExtent = (childRel <= reader.virtualSize - partBase) &&
                                      (isDir || dataLen <= reader.virtualSize - partBase - childRel);
 
+            if (!isDir && (flags & 0x80u) != 0) {
+                if (pendingName != fullRel) { pendingName = fullRel; pendingExtents.clear(); }
+                if (validExtent && pendingExtents.size() < 4096) pendingExtents.push_back({ partBase + childRel, dataLen });
+                pos += recLen;
+                continue;
+            }
+            std::vector<std::pair<uint64_t, uint32_t>> extents;
+            if (!isDir && pendingName == fullRel) extents.swap(pendingExtents);
+            pendingName.clear();
+            pendingExtents.clear();
+
             if (validExtent) {
                 const uint64_t childDiskOff = partBase + childRel;
+                extents.push_back({ childDiskOff, isDir ? 0u : dataLen });
+                uint64_t fileLen = 0;
+                for (const auto& ex : extents) fileLen += ex.second;
                 if (extractTarget && outExtracted && outFoundExtract) {
                     if (!isDir && PathEqualsCI(fullRel, *extractTarget)) {
-                        if (dataLen <= 128 * 1024 * 1024) {
-                            outExtracted->resize(dataLen);
-                            if (dataLen == 0 || reader.readBytes(childDiskOff, outExtracted->data(), dataLen)) {
+                        if (fileLen <= 128 * 1024 * 1024) {
+                            outExtracted->resize(static_cast<size_t>(fileLen));
+                            size_t at = 0;
+                            bool ok = true;
+                            for (const auto& ex : extents) {
+                                if (ex.second != 0 && !reader.readBytes(ex.first, outExtracted->data() + at, ex.second)) { ok = false; break; }
+                                at += ex.second;
+                            }
+                            if (ok) {
                                 *outFoundExtract = true;
                                 return;
                             }
@@ -120,10 +146,16 @@ inline void WalkIsoDirectoryReader(
                     item.pathInArchive = fullRel;
                     item.name = ArchivePath::BaseName(fullRel);
                     item.isDirectory = isDir;
-                    item.uncompressedSize = isDir ? 0 : dataLen;
-                    item.compressedSize   = isDir ? 0 : dataLen;
-                    item.rawDataOffset    = childDiskOff;
-                    item.compressionMethod = reader.directRawBuffer ? 0 : 1;
+                    item.uncompressedSize = isDir ? 0 : fileLen;
+                    item.compressedSize   = isDir ? 0 : fileLen;
+                    item.rawDataOffset    = extents.front().first;
+                    // One extent can be copied straight from the image; several go through the reader
+                    item.compressionMethod = (reader.directRawBuffer && extents.size() == 1) ? 0 : 1;
+                    // Recording date: years since 1900, month, day, hour, minute, second (local time of the writer)
+                    if (rec[19] >= 1 && rec[19] <= 12 && rec[20] >= 1 && rec[20] <= 31) {
+                        ::Explorer2::ReaderText::CalendarToDosDateTime(1900 + rec[18], rec[19], rec[20], rec[21], rec[22], rec[23],
+                                                                     item.dosDate, item.dosTime);
+                    }
                     outInfo.entries.push_back(std::move(item));
                 }
 
@@ -155,8 +187,24 @@ inline bool InspectOrExtractIsoOnReader(
     uint32_t rootLen = RdU32LE(vd + 156 + 10);
     bool useJoliet = false;
 
+    // Rock Ridge (POSIX names: long, case-sensitive) wins over Joliet when the primary tree has it: SUSP marks it with
+    // an "SP" entry (check bytes BE EF) in the system use area of the root's "." record
+    bool primaryRockRidge = false;
+    {
+        const uint64_t rootRel = static_cast<uint64_t>(rootLba) * 2048ULL;
+        uint8_t first[256] = {};
+        if (rootLba != 0 && rootRel <= reader.virtualSize - partBase && 256ULL <= reader.virtualSize - partBase - rootRel &&
+            reader.readBytes(partBase + rootRel, first, sizeof(first)))
+        {
+            const uint8_t recLen = first[0], nameLen = first[32];
+            const size_t sua = 33u + nameLen + ((nameLen & 1u) == 0 ? 1u : 0u);
+            primaryRockRidge = recLen >= sua + 7 && first[sua] == 'S' && first[sua + 1] == 'P' &&
+                               first[sua + 4] == 0xBE && first[sua + 5] == 0xEF;
+        }
+    }
+
     // Scan subsequent volume descriptors for Joliet UTF-16BE SVD (type 2)
-    for (uint32_t sec = 17; sec < 32; ++sec) {
+    for (uint32_t sec = 17; sec < 32 && !primaryRockRidge; ++sec) {
         const uint64_t rel = static_cast<uint64_t>(sec) * 2048ULL;
         if (rel > reader.virtualSize - partBase || 2048ULL > reader.virtualSize - partBase - rel) break;
         uint8_t svd[2048] = {};

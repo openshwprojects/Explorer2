@@ -1775,6 +1775,68 @@ std::vector<uint8_t> WrapAsStreamOptimizedVmdk(const std::vector<uint8_t>& rawDi
     return v;
 }
 
+// ISO 9660 image: primary tree with Rock Ridge (SUSP "SP" on the root's "." record, an "NM" long name), a file in two
+// extents (the first flagged 0x80), and a Joliet tree that only names "JOLIET_ONLY.TXT"
+std::vector<uint8_t> BuildIsoRockRidgeMultiExtent() {
+    std::vector<uint8_t> iso(25 * 2048, 0);
+    auto dirRec = [](std::vector<uint8_t>& dst, uint32_t lba, uint32_t len, uint8_t flags, const std::vector<uint8_t>& name,
+                     const uint8_t* date6, const std::vector<uint8_t>& sysUse) {
+        size_t recLen = 33 + name.size() + ((name.size() & 1u) == 0 ? 1u : 0u) + sysUse.size();
+        recLen += recLen & 1u;
+        std::vector<uint8_t> r(recLen, 0);
+        r[0] = static_cast<uint8_t>(recLen);
+        PutU32LE(r.data() + 2, lba); PutU32BE(r.data() + 6, lba);
+        PutU32LE(r.data() + 10, len); PutU32BE(r.data() + 14, len);
+        if (date6) std::memcpy(r.data() + 18, date6, 6);
+        r[25] = flags;
+        r[28] = 1; r[31] = 1;
+        r[32] = static_cast<uint8_t>(name.size());
+        std::memcpy(r.data() + 33, name.data(), name.size());
+        std::memcpy(r.data() + 33 + name.size() + ((name.size() & 1u) == 0 ? 1u : 0u), sysUse.data(), sysUse.size());
+        dst.insert(dst.end(), r.begin(), r.end());
+    };
+    auto ascii = [](const char* t) { return std::vector<uint8_t>(t, t + std::strlen(t)); };
+    auto volDesc = [&](size_t sector, uint8_t type, uint32_t rootLba) {
+        uint8_t* vd = iso.data() + sector * 2048;
+        vd[0] = type;
+        std::memcpy(vd + 1, "CD001", 5);
+        vd[6] = 1;
+        if (type == 2) { vd[88] = 0x25; vd[89] = 0x2F; vd[90] = 0x45; }
+        std::vector<uint8_t> root;
+        dirRec(root, rootLba, 2048, 0x02, { 0x00 }, nullptr, {});
+        std::memcpy(vd + 156, root.data(), 34);
+    };
+    volDesc(16, 1, 20);
+    volDesc(17, 2, 21);
+    iso[18 * 2048] = 255;
+    std::memcpy(iso.data() + 18 * 2048 + 1, "CD001", 5);
+
+    const uint8_t date[6] = { 124, 5, 6, 7, 8, 9 }; // 2024-05-06 07:08:09
+    std::vector<uint8_t> prim;
+    dirRec(prim, 20, 2048, 0x02, { 0x00 }, nullptr, { 'S', 'P', 7, 1, 0xBE, 0xEF, 0 });
+    dirRec(prim, 20, 2048, 0x02, { 0x01 }, nullptr, {});
+    dirRec(prim, 22, 2048, 0x80, ascii("BIGFILE.BIN;1"), date, {});
+    dirRec(prim, 23, 100, 0x00, ascii("BIGFILE.BIN;1"), date, {});
+    const char* rrName = "Long Name With Case.txt";
+    std::vector<uint8_t> nm = { 'N', 'M', static_cast<uint8_t>(5 + std::strlen(rrName)), 1, 0 };
+    nm.insert(nm.end(), rrName, rrName + std::strlen(rrName));
+    dirRec(prim, 24, 11, 0x00, ascii("LONGNA_1.TXT;1"), date, nm);
+    std::memcpy(iso.data() + 20 * 2048, prim.data(), prim.size());
+
+    std::vector<uint8_t> jol;
+    dirRec(jol, 21, 2048, 0x02, { 0x00 }, nullptr, {});
+    dirRec(jol, 21, 2048, 0x02, { 0x01 }, nullptr, {});
+    std::vector<uint8_t> jName;
+    for (const char* c = "JOLIET_ONLY.TXT"; *c; ++c) { jName.push_back(0); jName.push_back(static_cast<uint8_t>(*c)); }
+    dirRec(jol, 24, 11, 0x00, jName, date, {});
+    std::memcpy(iso.data() + 21 * 2048, jol.data(), jol.size());
+
+    std::memset(iso.data() + 22 * 2048, 'A', 2048);
+    std::memset(iso.data() + 23 * 2048, 'B', 100);
+    std::memcpy(iso.data() + 24 * 2048, "hello world", 11);
+    return iso;
+}
+
 std::vector<uint8_t> WrapAsQcow2(const std::vector<uint8_t>& rawDisk) {
     // Cluster 0: Header, Cluster 1: L1 table, Cluster 2: L2 table, Cluster 3+: Data clusters (clusterBits=12 => 4096B)
     const size_t clusSz = 4096;
@@ -4714,6 +4776,32 @@ void RunFormatTestsArchives(TestCounter& tc) {
                                ArchiveExplorer::ExtractSingleEntryToMemory(ep, L"DOCS/Architecture_Guide_2026.md", eo) && BytesMatchStr(eo, f2Long);
             tc.Record(okExt, L"Stage15.Archives.MbrExtendedPartitionLogicalVolume", L"entries=" + std::to_wstring(es.entries.size()));
             DeleteFileW(ep.c_str());
+        }
+
+        // ISO 9660: a two-extent file listed once with its whole size and extracted whole, the Rock Ridge name (not the
+        // Joliet tree) and the recording date
+        {
+            auto isoImg = BuildIsoRockRidgeMultiExtent();
+            std::wstring ip = baseDir + L"\\rr_multi.iso";
+            PathUtils::WriteFileBytes(ip, isoImg.data(), isoImg.size());
+            ArchiveSummaryInfo is;
+            std::vector<uint8_t> big;
+            const bool listed = ArchiveExplorer::InspectArchiveFile(ip, is) && is.valid;
+            size_t bigCount = 0;
+            uint64_t bigSize = 0;
+            for (const auto& e : is.entries) if (e.pathInArchive == L"BIGFILE.BIN") { ++bigCount; bigSize = e.uncompressedSize; }
+            const ArchiveItemEntry* rr = FindEntryCI(is, L"Long Name With Case.txt");
+            const uint16_t wantDate = static_cast<uint16_t>(((2024 - 1980) << 9) | (5 << 5) | 6);
+            std::string bigWant(2048, 'A');
+            bigWant.append(100, 'B');
+            const bool okIso = listed && bigCount == 1 && bigSize == 2148 && rr != nullptr && rr->dosDate == wantDate &&
+                               FindEntryCI(is, L"JOLIET_ONLY.TXT") == nullptr &&
+                               ArchiveExplorer::ExtractSingleEntryToMemory(ip, L"BIGFILE.BIN", big) && BytesMatchStr(big, bigWant);
+            tc.Record(okIso, L"Stage15.Archives.Iso9660_MultiExtentRockRidgeOverJolietAndDates",
+                      L"listed=" + std::to_wstring(listed) + L" big=" + std::to_wstring(bigCount) + L"/" + std::to_wstring(bigSize) +
+                      L" rr=" + std::to_wstring(rr != nullptr) + L" date=" + std::to_wstring(rr ? rr->dosDate : 0) +
+                      L" extract=" + std::to_wstring(big.size()));
+            DeleteFileW(ip.c_str());
         }
 
         // Stream-optimized VMDK: the grain directory is found through the footer, GTE 1 grains read as zeros
