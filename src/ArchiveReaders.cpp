@@ -301,7 +301,7 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
             extLower[3] <= L'9') ||                                                  // .r00, .c00 ...: the further parts of a .rar or .ace
            extLower == L".erofs" || extLower == L".cpio"|| extLower == L".ar"  ||
            extLower == L".a"     || extLower == L".lib" || extLower == L".xar" ||
-           extLower == L".pkg"   || extLower == L".lzh" || extLower == L".lha" ||
+           extLower == L".pkg"   || extLower == L".lzh" || extLower == L".lha" || extLower == L".pma" ||
            extLower == L".arj"   || extLower == L".ace" || extLower == L".ipa" ||
            extLower == L".aab"   || extLower == L".xapk"|| extLower == L".ova" ||
            extLower == L".erf"   || extLower == L".mod" || extLower == L".hak" ||

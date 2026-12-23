@@ -82,6 +82,8 @@ as no current program writes RAR 2.0; WinRAR unpacks it to the same files. `arch
 `archives/rar5_parts.*` are one archive each in three parts, made by WinRAR 6.02 from generated texts.
 `archives/ace_modes.ace` and `archives/ace_parts.*` come from a packer written for the test after the
 sources of `acefile`, as WinACE is no longer sold; no file packed by WinACE itself was at hand.
+`archives/lha_rare_methods.lzh` comes from [`tools/generate_samples_lha.py`](../tools/generate_samples_lha.py);
+WinRAR unpacks its `-lh2-` file to the same bytes, but knows none of the other three methods.
 
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.

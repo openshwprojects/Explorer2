@@ -2708,6 +2708,19 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                       std::to_wstring(damagedRefused) + L" dates=" + std::to_wstring(dates) + L" link=" + std::to_wstring(link != nullptr));
     }
 
+    // 3.4c The rare LHA methods -lh2-, -lh3-, -pm1- and -pm2-
+    {
+        const std::wstring path = JoinFsPath(sampleArcDir, L"lha_rare_methods.lzh");
+        struct Rare { const wchar_t* name; size_t size; uint32_t crc; };
+        const Rare rare[] = { { L"DYNAMIC.TXT", 9000u, 0x1E3C3F9Fu }, { L"BLOCKS.TXT", 9000u, 0x1E3C3F9Fu }, { L"CPM.TXT", 9000u, 0x1E3C3F9Fu }, { L"MSX.TXT", 14000u, 0xC7B7ABA0u } };
+        for (const Rare& r : rare) {
+            std::vector<uint8_t> got;
+            const bool ok = ArchiveReaders::ExtractSingleEntryToMemory(path, r.name, got);
+            tc.Record(ok && got.size() == r.size && Checksum::Crc32(got.data(), got.size()) == r.crc,
+                      (std::wstring(L"Stage15.Archives.LhaArchive.RareMethods.") + r.name).c_str(), L"got " + std::to_wstring(got.size()) + L" bytes");
+        }
+    }
+
     // 3.5 Rahul Dhesi ZOO 2.x (.zoo — ZooArchive.h)
     {
         tc.Record(ArchiveReaders::IsArchiveExtension(L".zoo"),

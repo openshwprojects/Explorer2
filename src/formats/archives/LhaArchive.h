@@ -1,8 +1,9 @@
 #pragma once
-// LhaArchive.h — LHArc / LZH archive reader & -lh0-/-lh1-/-lh4..7-/-lzs-/-lz5- extractor (.lzh, .lha), header levels
-// 0 to 3. Extracted data is checked against the CRC-16 in the header. Not read: -lh2-, -lh3- and PMarc's -pm1-, -pm2-.
+// LhaArchive.h — LHArc / LZH archive reader & -lh0-..-lh7-/-lzs-/-lz5-/-pm1-/-pm2- extractor (.lzh, .lha, .pma), header
+// levels 0 to 3. Extracted data is checked against the CRC-16 in the header.
 
 #include "../common/ArchiveFormatCommon.h"
+#include "LhaOldMethods.h"
 
 namespace Explorer2::Formats {
 
@@ -112,12 +113,16 @@ inline std::wstring DecodeLhaName(const std::string& name, uint8_t osId, uint32_
 inline uint16_t MapLhaMethodCode(const std::string& method) {
     if (method == "-lh0-" || method == "-lz4-" || method == "-pm0-" || method == "-lhd-") return 0;
     if (method == "-lh1-") return 1;
+    if (method == "-lh2-") return 2;
+    if (method == "-lh3-") return 3;
     if (method == "-lh4-") return 4;
     if (method == "-lh5-") return 5;
     if (method == "-lh6-") return 6;
     if (method == "-lh7-") return 7;
     if (method == "-lzs-") return 16;
     if (method == "-lz5-") return 17;
+    if (method == "-pm1-") return 18;
+    if (method == "-pm2-") return 19;
     return 99;
 }
 
@@ -280,12 +285,16 @@ inline bool ExtractLhaArchiveEntry(
                         ok = true;
                         break;
                     case 1:  ok = LhaLh1Decoder().Decode(p, cLen, e.uncompressedSize, outBytes); break;
+                    case 2:  ok = LhaLh2Decoder().Decode(p, cLen, e.uncompressedSize, outBytes); break;
+                    case 3:  ok = DecodeLhaLh3(p, cLen, e.uncompressedSize, outBytes); break;
                     case 4:
                     case 5:  ok = DecodeLhaArjBlockHuff(p, cLen, e.uncompressedSize, 14u, 4u, outBytes); break;
                     case 6:  ok = DecodeLhaArjBlockHuff(p, cLen, e.uncompressedSize, 16u, 5u, outBytes); break;
                     case 7:  ok = DecodeLhaArjBlockHuff(p, cLen, e.uncompressedSize, 17u, 5u, outBytes); break;
                     case 16: ok = DecodeLhaLzs(p, cLen, e.uncompressedSize, outBytes); break;
                     case 17: ok = DecodeLhaLz5(p, cLen, e.uncompressedSize, outBytes); break;
+                    case 18: ok = DecodeLhaPm1(p, cLen, e.uncompressedSize, outBytes); break;
+                    case 19: ok = DecodeLhaPm2(p, cLen, e.uncompressedSize, outBytes); break;
                     default: break;
                     }
                     if (ok && Crc16Arc(outBytes.data(), outBytes.size()) == e.crc32) return true;
