@@ -227,14 +227,38 @@ void EdaViewer::Draw2DCanvas(
             else if (p.layer == EdaLayerId::BottomCopper) brush->SetColor(EdaColor(0x3B82F6));
             else brush->SetColor(EdaColor(0xF59E0B));
 
-            // The pad's own rotation (counter-clockwise in board coordinates, so clockwise-negative on screen)
-            D2D1_MATRIX_3X2_F prevXf;
-            const bool turned = std::fabs(p.rotDeg) > 0.01f && std::isfinite(p.rotDeg);
-            if (turned) {
-                rt->GetTransform(&prevXf);
-                rt->SetTransform(D2D1::Matrix3x2F::Rotation(-p.rotDeg, pc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&prevXf));
-            }
-            if (p.shape == 0) {
+            // The pad's own rotation, counter-clockwise on the board: a quarter turn swaps its sides, any other angle
+            // draws an oval as a short track and the rest as a polygon (no render target transform: the Linux drawing
+            // layer has none that rotates)
+            float turn = std::isfinite(p.rotDeg) ? std::fmod(p.rotDeg, 180.0f) : 0.0f;
+            if (turn < 0.0f) turn += 180.0f;
+            if (std::fabs(turn - 90.0f) < 0.05f) std::swap(hw, hh);
+            const bool slanted = turn > 0.05f && turn < 179.95f && std::fabs(turn - 90.0f) >= 0.05f && std::fabs(hw - hh) + (p.shape == 0 ? 0.0f : hw) > 0.5f;
+            const float cs = std::cos(turn * 0.01745329252f), sn = -std::sin(turn * 0.01745329252f); // screen y runs down
+            ID2D1PathGeometry* path = nullptr;
+            if (slanted && p.shape == 3) {
+                const float half = std::fabs(hw - hh);
+                const float ax = (hw >= hh) ? cs * half : -sn * half, ay = (hw >= hh) ? sn * half : cs * half;
+                DrawTrack(rt, brush, D2D1::Point2F(pc.x - ax, pc.y - ay), D2D1::Point2F(pc.x + ax, pc.y + ay), 2.0f * std::min(hw, hh));
+            } else if (slanted && m_d2dFactory && SUCCEEDED(m_d2dFactory->CreatePathGeometry(&path)) && path) {
+                ID2D1GeometrySink* sink = nullptr;
+                if (SUCCEEDED(path->Open(&sink)) && sink) {
+                    const int corners = (p.shape == 0) ? 24 : 4;
+                    for (int k = 0; k < corners; ++k) {
+                        const float a = 6.28318530718f * static_cast<float>(k) / static_cast<float>(corners);
+                        const float lx = (p.shape == 0) ? hw * std::cos(a) : ((k == 1 || k == 2) ? hw : -hw);
+                        const float ly = (p.shape == 0) ? hh * std::sin(a) : ((k >= 2) ? hh : -hh);
+                        const D2D1_POINT_2F q = D2D1::Point2F(pc.x + lx * cs - ly * sn, pc.y + lx * sn + ly * cs);
+                        if (k == 0) sink->BeginFigure(q, D2D1_FIGURE_BEGIN_FILLED);
+                        else sink->AddLine(q);
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    sink->Release();
+                    rt->FillGeometry(path, brush);
+                }
+                path->Release();
+            } else if (p.shape == 0) {
                 rt->FillEllipse(D2D1::Ellipse(pc, hw, hh), brush);
             } else {
                 // 3: oval pad, a stadium (fully rounded ends); 2: rounded rectangle; 1: rectangle
@@ -242,7 +266,6 @@ void EdaViewer::Draw2DCanvas(
                 D2D1_RECT_F pr = D2D1::RectF(pc.x - hw, pc.y - hh, pc.x + hw, pc.y + hh);
                 rt->FillRoundedRectangle(D2D1::RoundedRect(pr, rr, rr), brush);
             }
-            if (turned) rt->SetTransform(prevXf);
             if (p.drill > 0.05f) {
                 float dr = std::max(1.0f, p.drill * scale * 0.5f);
                 brush->SetColor(EdaColor(0x0B1320));

@@ -6,6 +6,10 @@
 #include "ReaderGuard.h"
 #include "PathUtils.h"
 
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -272,6 +276,86 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L"hatch=" + std::to_wstring(bottomHatch) + L" outline=" + std::to_wstring(unfilledOutline) +
                   L" mask=" + std::to_wstring(maskOnBottom) + L" rr=" + std::to_wstring(roundRect) + L" oval=" + std::to_wstring(oval) +
                   L" nets=" + std::to_wstring(zb.netCount));
+    }
+
+    // The 2D view paints a pad at its own angle: measured on the picture as the box around its pixels and how much of
+    // that box they fill (a 4 x 1 mm bar: upright 4:1 and full, at 45 degrees a square a third full)
+    {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<ID2D1Factory> d2d;
+        ComPtr<IDWriteFactory> dwrite;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IDWriteTextFormat> font;
+        const bool ready =
+            SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())) &&
+            SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))) &&
+            SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+            SUCCEEDED(dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-us", &font));
+        constexpr UINT kW = 900, kH = 700;
+        struct Look { float w = 0.0f, h = 0.0f, filled = 0.0f; };
+        auto paint = [&](uint8_t shape, float rotDeg, Look& look) -> bool {
+            ParsedEdaBoard board;
+            board.kind = EdaDocKind::KiCadPcb;
+            board.valid = true;
+            board.minX = board.minY = -3.0f;
+            board.maxX = board.maxY = 3.0f;
+            EdaPadPrim pad;
+            pad.w = 4.0f;
+            pad.h = 1.0f;
+            pad.rotDeg = rotDeg;
+            pad.shape = shape;
+            pad.layer = EdaLayerId::TopCopper;
+            board.pads.push_back(pad);
+            EdaViewer viewer;
+            viewer.Initialize(nullptr, d2d.Get(), dwrite.Get());
+            viewer.ShowLoadedBoard(L"pads.kicad_pcb", std::move(board));
+            ComPtr<IWICBitmap> bitmap;
+            ComPtr<ID2D1RenderTarget> rt;
+            ComPtr<ID2D1SolidColorBrush> brush;
+            if (FAILED(wic->CreateBitmap(kW, kH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bitmap)) ||
+                FAILED(d2d->CreateWicBitmapRenderTarget(bitmap.Get(), D2D1::RenderTargetProperties(), &rt)) ||
+                FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x000000), &brush))) {
+                return false;
+            }
+            rt->BeginDraw();
+            rt->Clear(D2D1::ColorF(D2D1::ColorF::White));
+            viewer.Draw(rt.Get(), brush.Get(), font.Get(), font.Get(), font.Get(), D2D1::RectF(0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH)), Lang::EN, D2D1::Point2F(-1.0f, -1.0f));
+            if (FAILED(rt->EndDraw())) return false;
+            std::vector<uint8_t> px(static_cast<size_t>(kW) * kH * 4u);
+            if (FAILED(bitmap->CopyPixels(nullptr, kW * 4u, static_cast<UINT>(px.size()), px.data()))) return false;
+            UINT x0 = kW, y0 = kH, x1 = 0, y1 = 0;
+            size_t count = 0;
+            for (UINT y = 34; y + 30 < kH; ++y) for (UINT x = 0; x < kW; ++x) {
+                const uint8_t* q = &px[(static_cast<size_t>(y) * kW + x) * 4u]; // B G R of the top copper pad colour
+                if (std::abs(q[2] - 0xF5) > 12 || std::abs(q[1] - 0x9E) > 12 || std::abs(q[0] - 0x0B) > 12) continue;
+                x0 = std::min(x0, x); x1 = std::max(x1, x);
+                y0 = std::min(y0, y); y1 = std::max(y1, y);
+                ++count;
+            }
+            if (count == 0) return true;
+            look.w = static_cast<float>(x1 - x0 + 1);
+            look.h = static_cast<float>(y1 - y0 + 1);
+            look.filled = static_cast<float>(count) / (look.w * look.h);
+            return true;
+        };
+        Look flat, upright, slanted, oval;
+        const bool painted = ready && paint(1, 0.0f, flat) && paint(1, 90.0f, upright) && paint(1, 45.0f, slanted) && paint(3, 45.0f, oval);
+        auto about = [](float a, float b, float tol) { return std::fabs(a - b) <= tol; };
+        const float mmPx = flat.w / 4.0f;
+        const bool looksRight = mmPx > 10.0f && about(flat.h, mmPx, 3.0f) && flat.filled > 0.95f &&
+                                about(upright.w, mmPx, 3.0f) && about(upright.h, 4.0f * mmPx, 3.0f) &&
+                                about(slanted.w, 5.0f * 0.70711f * mmPx, 4.0f) && about(slanted.h, slanted.w, 3.0f) && about(slanted.filled, 0.32f, 0.03f) &&
+                                about(oval.w, (3.0f * 0.70711f + 1.0f) * mmPx, 4.0f) && about(oval.h, oval.w, 3.0f);
+#ifdef _WIN32
+        const bool canPaint = true;
+#else
+        const bool canPaint = painted; // no bitmap target without the drawing layer's imaging part
+#endif
+        if (canPaint) {
+            tc.Record(painted && looksRight, L"Stage15.EDA.Viewer2D_PadsPaintedAtTheirAngle",
+                      L"flat=" + std::to_wstring(flat.w) + L"x" + std::to_wstring(flat.h) + L" upright=" + std::to_wstring(upright.w) + L"x" + std::to_wstring(upright.h) +
+                      L" slanted=" + std::to_wstring(slanted.w) + L"x" + std::to_wstring(slanted.h) + L"@" + std::to_wstring(slanted.filled) + L" oval=" + std::to_wstring(oval.w) + L"x" + std::to_wstring(oval.h));
+        }
     }
 
     // 8. KiCad schematic: a hierarchical sheet (box, name, file, pin), a no-connect cross and a bus entry
