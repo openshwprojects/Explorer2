@@ -2954,6 +2954,56 @@ void RunFormatTests3D(TestCounter& tc) {
                   HashMeshGeometry(mNifA) != HashMeshGeometry(mNifB),
                   L"Stage15.3D.NIF.NiTriShapeDataDistinct",
                   L"trisA=" + std::to_wstring(mNifA.rawTriangleCount) + L" trisB=" + std::to_wstring(mNifB.rawTriangleCount));
+
+        // Skyrim SE BSTriShape (BS version 100): BSVertexDataSSE positions are floats whatever the vertex flags say;
+        // vertex desc = 16-byte vertices (size 4) with only VA_Vertex (bit 44) set
+        {
+            ByteWriter blk;
+            blk.I32LE(-1);                     // name (string index)
+            blk.U32LE(0);                      // extra data count
+            blk.I32LE(-1);                     // controller
+            blk.U32LE(14);                     // flags (4 bytes in BS files)
+            blk.F32LE(0); blk.F32LE(0); blk.F32LE(0);
+            const float rot[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            for (float r : rot) blk.F32LE(r);
+            blk.F32LE(1.0f);                   // scale
+            blk.I32LE(-1);                     // collision object
+            for (int k = 0; k < 4; ++k) blk.F32LE(0); // bounding sphere
+            blk.I32LE(-1); blk.I32LE(-1); blk.I32LE(-1); // skin, shader, alpha
+            blk.U64LE(4ULL | (1ULL << 44));    // BSVertexDesc
+            blk.U16LE(1);                      // triangles
+            blk.U16LE(3);                      // vertices
+            blk.U32LE(3u * 16u + 6u);          // data size
+            const float pos[3][3] = { { 0, 0, 0 }, { 10, 0, 0 }, { 0, 20, 0 } };
+            for (const auto& v : pos) { blk.F32LE(v[0]); blk.F32LE(v[1]); blk.F32LE(v[2]); blk.F32LE(0); }
+            blk.U16LE(0); blk.U16LE(1); blk.U16LE(2);
+            ByteWriter nif;
+            const char* hdr = "Gamebryo File Format, Version 20.2.0.7\n";
+            nif.Bytes(hdr, std::strlen(hdr));
+            nif.U32LE(0x14020007u);
+            nif.U8(1);
+            nif.U32LE(12);                     // user version
+            nif.U32LE(1);                      // blocks
+            nif.U32LE(100);                    // BS version: Skyrim SE
+            nif.U8(0); nif.U8(0); nif.U8(0);   // author, process script, export script
+            nif.U16LE(1);
+            const char* bt = "BSTriShape";
+            nif.U32LE(static_cast<uint32_t>(std::strlen(bt)));
+            nif.Bytes(bt, std::strlen(bt));
+            nif.U16LE(0);
+            nif.U32LE(static_cast<uint32_t>(blk.buf.size()));
+            nif.U32LE(0); nif.U32LE(0);        // strings, max string length
+            nif.U32LE(0);                      // groups
+            nif.Bytes(blk.buf.data(), blk.buf.size());
+            nif.U32LE(1); nif.I32LE(0);        // roots
+            LoadedMesh3D mSse;
+            const bool okSse = Model3DViewer::InspectMeshFile(writeBytes(L"skyrim_se.nif", nif.buf), mSse) && mSse.loadedOk &&
+                               mSse.rawVertexCount == 3 && mSse.rawTriangleCount == 1 &&
+                               std::fabs(mSse.bboxSize.x - 10.0f) < 0.01f && std::fabs(mSse.bboxSize.z - 20.0f) < 0.01f;
+            tc.Record(okSse, L"Stage15.3D.NIF.SkyrimSeBsTriShapeFloatPositions",
+                      L"verts=" + std::to_wstring(mSse.rawVertexCount) + L" box=" + std::to_wstring(mSse.bboxSize.x) + L"," +
+                      std::to_wstring(mSse.bboxSize.z));
+        }
     }
 
     // ========================================================================

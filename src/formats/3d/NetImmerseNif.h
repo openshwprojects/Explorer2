@@ -800,9 +800,12 @@ inline bool ParseNetImmerseNif(const uint8_t* data, size_t size, LoadedMesh3D& m
             if (c + boundBytes + 12 + 8 > bEnd) continue;
             c += boundBytes + 12;
 
+            // BSVertexDesc (nif.xml): bits 0-3 vertex data size in 4-byte units (4-7 the dynamic size), the vertex
+            // attribute flags from bit 44: Skinned is 0x40 (bit 50), Full_Precision 0x400 (bit 54). Skyrim SE
+            // (BSVertexDataSSE, bsVer 100) always stores float positions; Fallout 4 / 76 only with Full_Precision
             uint64_t vertexDesc = rdU64(data + c); c += 8;
-            size_t stride = static_cast<size_t>(vertexDesc & 0xFFu) * 4;
-            bool fullPrec = ((vertexDesc >> 50) & 1u) != 0 || (bsVer == 100 && stride >= 16 && ((vertexDesc >> 48) & 0x04u) != 0);
+            size_t stride = static_cast<size_t>(vertexDesc & 0xFu) * 4;
+            bool fullPrec = bsVer == 100 || ((vertexDesc >> 54) & 1u) != 0;
 
             uint32_t nTris = 0;
             if (bsVer >= 130) {
