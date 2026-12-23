@@ -1529,7 +1529,8 @@ void FileContentPane::Draw(
         }
         bool isPdfExt = PdfViewer::IsPdfExtension(m_currentEntry.ext);
         if (isPdfExt || m_resolvedKind == ResolvedContentKind::PdfDocument) {
-            drawTabPill(HBTN_TAB_PDF, 42.0f, L"PDF", m_resolvedKind == ResolvedContentKind::PdfDocument);
+            const bool djvu = m_currentEntry.ext == L".djvu" || m_currentEntry.ext == L".djv";
+            drawTabPill(HBTN_TAB_PDF, 42.0f, djvu ? L"DjVu" : L"PDF", m_resolvedKind == ResolvedContentKind::PdfDocument);
         }
         bool isArchiveExt = ArchiveExplorer::IsArchiveExtension(m_currentEntry.ext);
         if (isArchiveExt || m_resolvedKind == ResolvedContentKind::ArchiveSubExplorer) {

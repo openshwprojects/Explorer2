@@ -11,16 +11,20 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -66,6 +70,8 @@ namespace Explorer2 {
 #include "formats/docs/MicroDvdSub.h"
 #include "formats/docs/SubViewerSub.h"
 #include "formats/docs/KindleMobi.h"
+#include "formats/docs/DjVuPage.h"
+#include "formats/docs/DjVuFile.h"
 #include "formats/docs/DjVuDoc.h"
 #include "formats/docs/ChmHelp.h"
 #include "formats/docs/AdobeXmp.h"

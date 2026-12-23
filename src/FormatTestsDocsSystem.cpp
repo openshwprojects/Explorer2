@@ -4,6 +4,8 @@
 #include "TestBytes.h"
 #include "SpreadsheetDocViewer.h"
 #include "PathUtils.h"
+#include "PdfViewer.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -2263,6 +2265,106 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
             makeDjvu(2480, 3508, 300, "Theorem 4.2: Every compact manifold admits a smooth partition."), L"300 DPI",
             makeDjvu(1654, 2339, 600, "Appendix B: Schematic pinout for transceiver module."), L"600 DPI",
             kGarbage);
+
+        // A book made with DjVuLibre's tools: coloured ink over paper, a photo, and a scan turned by a quarter.
+        // The checksums are of the pictures that DjVuLibre's own ddjvu makes of the pages.
+        const std::wstring book = TestDataDir() + L"\\docs\\djvu_book_made_by_djvulibre.djvu";
+        struct DjvuWant { const wchar_t* what; uint32_t width, height, crc; };
+        static constexpr DjvuWant kDjvu[] = {
+            { L"InkOverPaper", 400, 240, 0xB3678F1Au }, { L"Photo", 201, 150, 0xD915473Cu }, { L"TurnedScan", 190, 430, 0x8201008Eu },
+        };
+        for (uint32_t page = 0; page < 3; ++page) {
+            const DjvuWant& want = kDjvu[page];
+            std::vector<uint8_t> bgra;
+            uint32_t w = 0, h = 0, pages = 0;
+            const bool ok = PdfViewer::RenderPdfPageToBgra(book, page, want.width, bgra, w, h, &pages);
+            const uint32_t crc = ok ? Checksum::Crc32(bgra.data(), bgra.size()) : 0u;
+            tc.Record(ok && pages == 3 && w == want.width && h == want.height && crc == want.crc,
+                      (std::wstring(L"DocsSystem.DjVu.SameAsDjVuLibre.") + want.what).c_str(),
+                      std::to_wstring(w) + L"x" + std::to_wstring(h) + L" crc=" + std::to_wstring(crc));
+        }
+
+        // At a quarter of the width: the red letters and the paper around them are still there
+        {
+            std::vector<uint8_t> bgra;
+            uint32_t w = 0, h = 0;
+            bool ok = PdfViewer::RenderPdfPageToBgra(book, 0, 100, bgra, w, h) && w == 100 && h == 60 && bgra.size() == 100u * 60u * 4u;
+            uint32_t red = 0, paper = 0;
+            for (size_t i = 0; ok && i < bgra.size(); i += 4) {
+                const int b = bgra[i], g = bgra[i + 1], r = bgra[i + 2];
+                if (i < 100u * 15u * 4u && r > g + 70 && r > b + 70) ++red;
+                if (r > 200 && g > 180 && b > 170) ++paper;
+            }
+            tc.Record(ok && red > 30 && paper > 3000, L"DocsSystem.DjVu.SmallerPage",
+                      std::to_wstring(w) + L"x" + std::to_wstring(h) + L" red=" + std::to_wstring(red) + L" paper=" + std::to_wstring(paper));
+        }
+
+        {
+            PdfDocumentSummary info;
+            const bool ok = PdfViewer::InspectPdfFile(book, info) && info.valid && info.format == L"DjVu" && info.pageCount == 3 &&
+                            info.title == L"A \"small\" book" && info.author == L"Explorer2 tests" &&
+                            info.pageWidthPt > 191.9f && info.pageWidthPt < 192.1f && info.pageTexts.size() == 3 &&
+                            info.pageTexts[0].find(L"\x017C\x00F3\x0142te") != std::wstring::npos && info.pageTexts[1].empty();
+            tc.Record(ok, L"DocsSystem.DjVu.PagesNotesAndText", info.title + L" pages=" + std::to_wstring(info.pageCount));
+
+            ParsedOfficeDocument tables;
+            const bool read = SpreadsheetDocViewer::InspectOfficeFile(book, tables) && tables.valid;
+            const auto sheet = [&](const wchar_t* name) -> const std::vector<std::vector<std::wstring>>* {
+                for (const auto& s : tables.sheets) if (s.name == name) return &s.rows;
+                return nullptr;
+            };
+            const auto* pages = sheet(L"Pages");
+            const auto* outline = sheet(L"Outline");
+            tc.Record(read && pages && pages->size() == 4 && (*pages)[2][2].find(L"201") != std::wstring::npos &&
+                      outline && outline->size() == 4 && (*outline)[2][0] == L"    Its photo" && (*outline)[2][1] == L"#2",
+                      L"DocsSystem.DjVu.Tables", pages && pages->size() > 2 ? (*pages)[2][2] : std::wstring(L"no pages"));
+        }
+
+        // Paper stored as a JPEG picture, with one colour of ink
+        {
+            std::vector<uint8_t> bgra;
+            uint32_t w = 0, h = 0;
+            const bool ok = PdfViewer::RenderPdfPageToBgra(TestDataDir() + L"\\docs\\djvu_jpeg_paper_made_by_djvulibre.djvu", 0, 180, bgra, w, h) &&
+                            w == 180 && h == 120 && bgra.size() == 180u * 120u * 4u;
+            const auto isAbout = [&](uint32_t x, uint32_t y, int r, int g, int b) {
+                const uint8_t* p = bgra.data() + (static_cast<size_t>(y) * 180 + x) * 4;
+                return std::abs(p[0] - b) <= 6 && std::abs(p[1] - g) <= 6 && std::abs(p[2] - r) <= 6;
+            };
+            tc.Record(ok && isAbout(90, 14, 16, 48, 192) && isAbout(90, 60, 181, 160, 89) && isAbout(30, 40, 222, 145, 69) && isAbout(150, 80, 141, 174, 109),
+                      L"DocsSystem.DjVu.JpegPaper", std::to_wstring(w) + L"x" + std::to_wstring(h));
+        }
+
+        // Letters stored as a fax picture cannot be read: such a page is refused, not shown as empty paper
+        {
+            std::vector<uint8_t> page;
+            PathUtils::ReadFileBytes(TestDataDir() + L"\\docs\\djvu_jpeg_paper_made_by_djvulibre.djvu", 1024 * 1024, page);
+            const uint8_t sjbz[4] = { 'S', 'j', 'b', 'z' }, smmr[4] = { 'S', 'm', 'm', 'r' };
+            const auto at = std::search(page.begin(), page.end(), sjbz, sjbz + 4);
+            bool ok = at != page.end();
+            if (ok) std::copy(smmr, smmr + 4, at);
+            const std::wstring path = dir + L"\\fax_letters.djvu";
+            PathUtils::WriteFileBytes(path, page.data(), page.size());
+            std::vector<uint8_t> bgra;
+            uint32_t w = 0, h = 0;
+            ok = ok && !PdfViewer::RenderPdfPageToBgra(path, 0, 180, bgra, w, h);
+            DeleteFileW(path.c_str());
+            tc.Record(ok, L"DocsSystem.DjVu.FaxLettersRefused");
+        }
+
+        // What is there of a cut book is still shown, and nothing of a page that is gone
+        {
+            std::vector<uint8_t> whole;
+            PathUtils::ReadFileBytes(book, 1024 * 1024, whole);
+            const std::wstring cutPath = dir + L"\\cut_book.djvu";
+            bool ok = whole.size() > 2000;
+            if (ok) PathUtils::WriteFileBytes(cutPath, whole.data(), 1000);
+            std::vector<uint8_t> bgra;
+            uint32_t w = 0, h = 0;
+            ok = ok && PdfViewer::RenderPdfPageToBgra(cutPath, 0, 400, bgra, w, h) && w == 400 &&
+                 !PdfViewer::RenderPdfPageToBgra(cutPath, 2, 190, bgra, w, h);
+            DeleteFileW(cutPath.c_str());
+            tc.Record(ok, L"DocsSystem.DjVu.CutBook", std::to_wstring(w));
+        }
     }
 
     VerifyPairAndCorrupt(tc, dir, L"DocsSystem .chm (ITSF/ITSP/PMGL ENCINT Directory)", L".chm",

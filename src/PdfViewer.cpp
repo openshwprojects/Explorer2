@@ -14,12 +14,17 @@
 #include <winrt/Windows.Data.Pdf.h>
 #endif
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -29,6 +34,9 @@
 // Windows 8+ shcore function is looked up at run time below, so the import table stays Windows 7 clean.
 
 namespace Explorer2 {
+
+#include "formats/docs/DjVuPage.h"
+#include "formats/docs/DjVuFile.h"
 
 #ifndef _WIN32
 namespace Hal {
@@ -505,6 +513,83 @@ RenderThread& Renderer() {
 }
 #endif // _WIN32
 
+// ----------------------------------------------------------------------------
+// DjVu: scanned books, painted by the program itself (formats/docs/DjVuPage.h)
+// ----------------------------------------------------------------------------
+bool IsDjVuExtension(const std::wstring& extLower) {
+    return extLower == L".djvu" || extLower == L".djv";
+}
+
+bool OpenDjVu(const std::wstring& fullPath, Formats::DjVu::Document& out) {
+    Formats::DjVu::Storage file;
+    return Formats::DjVu::OpenStorage(fullPath, file) && Formats::DjVu::IsDjVu(file) &&
+           out.Open(std::move(file), Formats::DjVu::PartsBeside(fullPath));
+}
+
+// The rare pages whose paper or ink is a JPEG picture
+bool ReadDjVuJpeg(const uint8_t* data, size_t size, Formats::DjVu::Picture& out) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool ok = [&]() {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+        Microsoft::WRL::ComPtr<IWICStream> stream;
+        Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+        Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+        UINT w = 0, h = 0;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+            FAILED(wic->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromMemory(const_cast<uint8_t*>(data), static_cast<DWORD>(size))) ||
+            FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+            FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) ||
+            FAILED(converter->GetSize(&w, &h)) || w == 0 || h == 0 || static_cast<uint64_t>(w) * h > 100ull * 1000 * 1000) {
+            return false;
+        }
+        std::vector<uint8_t> bgra(static_cast<size_t>(w) * h * 4);
+        if (FAILED(converter->CopyPixels(nullptr, w * 4, static_cast<UINT>(bgra.size()), bgra.data()))) return false;
+        out.width = static_cast<int>(w);
+        out.height = static_cast<int>(h);
+        out.fullWidth = out.width;
+        out.fullHeight = out.height;
+        out.bgr.resize(static_cast<size_t>(w) * h * 3);
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* from = bgra.data() + static_cast<size_t>(y) * w * 4;
+            uint8_t* to = out.bgr.data() + static_cast<size_t>(h - 1 - y) * w * 3;     // rows from the bottom up
+            for (UINT x = 0; x < w; ++x, from += 4, to += 3) std::copy(from, from + 3, to);
+        }
+        return true;
+    }();
+    if (SUCCEEDED(com)) CoUninitialize();
+    return ok;
+}
+
+bool InspectDjVu(const Formats::DjVu::Document& doc, PdfDocumentSummary& out) {
+    if (doc.PageCount() == 0) return false;
+    out.pageCount = static_cast<uint32_t>(doc.PageCount());
+    Formats::DjVu::PageInfo info;
+    std::vector<Formats::DjVu::ChunkFacts> chunks;
+    if (doc.Facts(0, info, chunks)) {
+        out.pageWidthPt = static_cast<float>(info.Sideways() ? info.height : info.width) * 72.0f / static_cast<float>(info.dpi);
+        out.pageHeightPt = static_cast<float>(info.Sideways() ? info.width : info.height) * 72.0f / static_cast<float>(info.dpi);
+    }
+    const Formats::DjVu::Notes notes = doc.ReadNotes();
+    out.title = PathUtils::Utf8ToWide(notes.Get("title"));
+    out.author = PathUtils::Utf8ToWide(notes.Get("author"));
+    out.creator = PathUtils::Utf8ToWide(notes.Get("creator"));
+    out.producer = PathUtils::Utf8ToWide(notes.Get("producer"));
+
+    // The text of a big book is read up to some 1000 dense pages: this runs when a file is merely selected
+    const size_t kTextLimit = 4u * 1024 * 1024;
+    for (size_t i = 0; i < doc.PageCount() && out.allExtractedText.size() < kTextLimit; ++i) {
+        out.pageTexts.push_back(PathUtils::Utf8ToWide(doc.Text(i)));
+        if (out.pageTexts.back().empty()) continue;
+        if (!out.allExtractedText.empty()) out.allExtractedText += L"\r\n";
+        out.allExtractedText += out.pageTexts.back();
+    }
+    out.valid = true;
+    return true;
+}
+
 } // namespace
 
 PdfViewer::~PdfViewer() {
@@ -512,11 +597,15 @@ PdfViewer::~PdfViewer() {
 }
 
 bool PdfViewer::IsPdfExtension(const std::wstring& extLower) {
-    return extLower == L".pdf" || extLower == L".ai";
+    return extLower == L".pdf" || extLower == L".ai" || IsDjVuExtension(extLower);
 }
 
 bool PdfViewer::InspectPdfFile(const std::wstring& fullPath, PdfDocumentSummary& outSummary) try {
     outSummary = {};
+    if (Formats::DjVu::Document djvu; OpenDjVu(fullPath, djvu)) {
+        outSummary.format = L"DjVu";
+        return InspectDjVu(djvu, outSummary);
+    }
     std::vector<uint8_t> bytes;
     if (!PathUtils::ReadFileBytes(fullPath, 64ULL * 1024 * 1024, bytes) || bytes.size() < 8) {
         return false;
@@ -675,6 +764,20 @@ bool PdfViewer::RenderPdfPageToBgra(
     outWidth = 0;
     outHeight = 0;
     if (fullPath.empty()) return false;
+
+    try {
+        if (Formats::DjVu::Document djvu; OpenDjVu(fullPath, djvu)) {
+            const size_t pages = djvu.PageCount();
+            if (pages == 0) return false;
+            if (outTotalPages) *outTotalPages = static_cast<uint32_t>(pages);
+            return djvu.Render(std::min<size_t>(pageIndex, pages - 1), targetWidth, outBgraPixels, outWidth, outHeight, ReadDjVuJpeg);
+        }
+    } catch (const std::exception&) {       // out of memory for a page of senseless size
+        outBgraPixels.clear();
+        outWidth = 0;
+        outHeight = 0;
+        return false;
+    }
 
 #ifndef _WIN32
     return Hal::RenderPdfPageLinux(fullPath, pageIndex, targetWidth, outBgraPixels, outWidth, outHeight, outTotalPages);
@@ -842,9 +945,10 @@ void PdfViewer::Draw(
     const bool pl = (lang == Lang::PL);
 
     if (!m_summary.valid) {
-        const wchar_t* err = pl ? L"Nie udało się odczytać pliku PDF." : L"Failed to read PDF document.";
+        const std::wstring format = IsDjVuExtension(PathUtils::GetExtension(m_loadedPath)) ? L"DjVu" : L"PDF";
+        const std::wstring err = pl ? L"Nie udało się odczytać pliku " + format + L"." : L"Failed to read " + format + L" document.";
         brush->SetColor(PdfColor(0x64748B));
-        rt->DrawText(err, static_cast<UINT32>(wcslen(err)), fmtRegular,
+        rt->DrawText(err.c_str(), static_cast<UINT32>(err.size()), fmtRegular,
             D2D1::RectF(rect.left + 16.0f, rect.top + 24.0f, rect.right - 16.0f, rect.bottom), brush);
         return;
     }
@@ -900,7 +1004,8 @@ void PdfViewer::Draw(
 
     float mmW = m_summary.pageWidthPt * 0.352778f;
     float mmH = m_summary.pageHeightPt * 0.352778f;
-    std::wstring metaLine = L"PDF " + m_summary.pdfVersion;
+    std::wstring metaLine = m_summary.format;
+    if (!m_summary.pdfVersion.empty()) metaLine += L" " + m_summary.pdfVersion;
     wchar_t dimBuf[96] = {};
     swprintf_s(dimBuf, L"   \x2022   %.0f \xD7 %.0f mm", mmW, mmH);
     metaLine += dimBuf;
@@ -924,7 +1029,7 @@ void PdfViewer::Draw(
         if (!m_summary.title.empty())    textBody += (pl ? L"Tytuł: " : L"Title: ") + m_summary.title + L"\r\n";
         if (!m_summary.author.empty())   textBody += (pl ? L"Autor: " : L"Author: ") + m_summary.author + L"\r\n";
         if (!m_summary.creator.empty())  textBody += (pl ? L"Aplikacja: " : L"Creator: ") + m_summary.creator + L"\r\n";
-        if (!m_summary.producer.empty()) textBody += (pl ? L"Generator PDF: " : L"Producer: ") + m_summary.producer + L"\r\n";
+        if (!m_summary.producer.empty()) textBody += (pl ? L"Generator " + m_summary.format + L": " : L"Producer: ") + m_summary.producer + L"\r\n";
         if (!textBody.empty()) textBody += L"────────────────────────────────────────────────────\r\n";
 
         if (m_currentPage < m_summary.pageTexts.size() && !m_summary.pageTexts[m_currentPage].empty()) {
@@ -933,8 +1038,8 @@ void PdfViewer::Draw(
             textBody += m_summary.allExtractedText;
         } else {
             textBody += pl
-                ? L"(Strona zawiera grafikę wektorową/skan lub czcionki osadzone — przełącz na widok [📄 Strona], aby zobaczyć pełny render wizualny PDF)."
-                : L"(Page contains vector graphics/scan or embedded subset fonts — switch to [📄 Page] view for full visual PDF rendering).";
+                ? L"(Strona zawiera grafikę wektorową/skan lub czcionki osadzone — przełącz na widok [📄 Strona], aby zobaczyć pełny render wizualny)."
+                : L"(Page contains vector graphics/scan or embedded subset fonts — switch to [📄 Page] view for full visual rendering).";
         }
 
         D2D1_RECT_F txtR = D2D1::RectF(
@@ -1000,8 +1105,8 @@ void PdfViewer::Draw(
                 ? m_summary.pageTexts[m_currentPage]
                 : m_summary.allExtractedText;
             if (fallbackTxt.empty()) {
-                fallbackTxt = pl ? L"[Dokument PDF — Strona " + std::to_wstring(m_currentPage + 1) + L"]"
-                                 : L"[PDF Document — Page " + std::to_wstring(m_currentPage + 1) + L"]";
+                fallbackTxt = pl ? L"[Dokument " + m_summary.format + L" — Strona " + std::to_wstring(m_currentPage + 1) + L"]"
+                                 : L"[" + m_summary.format + L" Document — Page " + std::to_wstring(m_currentPage + 1) + L"]";
             }
             brush->SetColor(PdfColor(0x0F172A));
             rt->DrawText(fallbackTxt.c_str(), static_cast<UINT32>(fallbackTxt.size()), fmtSmall, padR, brush);
@@ -1066,7 +1171,7 @@ bool PdfViewer::OnMouseDown(float x, float y, bool rightButton, Lang lang, std::
                 if (toCopy.empty()) toCopy = m_loadedPath;
                 FileEngine::CopyTextToClipboard(m_parentHwnd, toCopy);
                 if (outStatusToast) {
-                    *outStatusToast = pl ? L"\x2713 Skopiowano tekst z PDF do schowka" : L"\x2713 Copied PDF text to clipboard";
+                    *outStatusToast = (pl ? L"\x2713 Skopiowano tekst z " : L"\x2713 Copied ") + m_summary.format + (pl ? L" do schowka" : L" text to clipboard");
                 }
                 return true;
             }

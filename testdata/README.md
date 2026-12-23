@@ -83,6 +83,9 @@ as no current program writes RAR 2.0; WinRAR unpacks it to the same files.
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.
 
+`docs/djvu_*_made_by_djvulibre.djvu` were put together with the tools of DjVuLibre 3.5.27 from
+pictures and texts made for the test; the checksums are of the pages as its `ddjvu` shows them.
+
 ## Adding a sample
 
 Add a file here only if you made it yourself or its licence clearly allows redistribution, and

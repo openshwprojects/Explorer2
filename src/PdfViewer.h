@@ -20,6 +20,7 @@
 namespace Explorer2 {
 
 struct PdfDocumentSummary {
+    std::wstring format = L"PDF";   // or L"DjVu"
     std::wstring pdfVersion;     // e.g. L"1.7"
     std::wstring title;
     std::wstring author;
@@ -39,12 +40,14 @@ public:
     PdfViewer() = default;
     ~PdfViewer();
 
+    // Documents shown page by page: PDF, and the scanned books of DjVu
     static bool IsPdfExtension(const std::wstring& extLower);
 
     // Fast native C++ PDF binary inspector (parses header, metadata, page count, MediaBox, and FlateDecode text streams)
     static bool InspectPdfFile(const std::wstring& fullPath, PdfDocumentSummary& outSummary);
 
-    // Renders a specific 0-based page of a PDF file to a BGRA32 pixel buffer (via Windows.Data.Pdf on MTA thread)
+    // Renders a specific 0-based page of a PDF file to a BGRA32 pixel buffer (via Windows.Data.Pdf on MTA thread).
+    // A page of a DjVu file is painted by the program itself, at most as wide as it was scanned.
     static bool RenderPdfPageToBgra(
         const std::wstring& fullPath,
         uint32_t pageIndex,

@@ -10913,7 +10913,7 @@ int InspectFiles(const std::wstring& listFile, const std::wstring& resultFile) {
                     PdfDocumentSummary pdf;
                     const bool ok = PdfViewer::InspectPdfFile(path, pdf) && pdf.valid;
                     char b[160] = {};
-                    sprintf_s(b, "PDF %s | %u pages, %zu text characters | ", InspectText(pdf.pdfVersion).c_str(), pdf.pageCount, pdf.allExtractedText.size());
+                    sprintf_s(b, "%s %s | %u pages, %zu text characters | ", InspectText(pdf.format).c_str(), InspectText(pdf.pdfVersion).c_str(), pdf.pageCount, pdf.allExtractedText.size());
                     summary = b + InspectText(pdf.allExtractedText, 80);
                     return ok;
                 });

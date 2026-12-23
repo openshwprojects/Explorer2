@@ -1,113 +1,107 @@
 #pragma once
-// DjVuDoc.h — AT&T DjVu Document (.djvu / .djv) Reader
+// DjVuDoc.h — what a DjVu document (.djvu / .djv) holds, as tables: its pages, outline and text. The pages
+// themselves are painted by DjVuPage.h for the page view (PdfViewer).
 
 namespace Formats {
 namespace DetailMediaAndScoreDoc {
 
-// ============================================================================
-// 11. AT&T DjVu Document (.djvu / .djv — EA IFF 85 AT&TFORM)
-// ============================================================================
+inline std::wstring DjVuLayers(const std::vector<DjVu::ChunkFacts>& chunks) {
+    static constexpr struct { const char* id; const wchar_t* name; } kLayers[] = {
+        { "Sjbz", L"text mask (JB2)" }, { "Smmr", L"text mask (fax)" }, { "FGbz", L"ink colours" }, { "FG44", L"ink (IW44)" },
+        { "FGjp", L"ink (JPEG)" }, { "BG44", L"paper (IW44)" }, { "BGjp", L"paper (JPEG)" }, { "BG2k", L"paper (JPEG 2000)" },
+        { "PM44", L"picture (IW44)" }, { "BM44", L"grey picture (IW44)" }, { "TXTz", L"text" }, { "TXTa", L"text" },
+        { "ANTz", L"notes" }, { "ANTa", L"notes" }, { "INCL", L"shared parts" } };
+    std::wstring line;
+    std::wstring last;
+    for (const auto& layer : kLayers) {
+        const bool has = std::any_of(chunks.begin(), chunks.end(), [&](const DjVu::ChunkFacts& c) { return c.id == layer.id; });
+        if (!has || last == layer.name) continue;
+        last = layer.name;
+        line += (line.empty() ? L"" : L", ") + last;
+    }
+    return line;
+}
+
 inline bool ParseDjVuDocument(const std::vector<uint8_t>& raw, ParsedOfficeDocument& out) {
     if (raw.size() < 16 || std::memcmp(raw.data(), "AT&TFORM", 8) != 0) return false;
-    std::string rootType(reinterpret_cast<const char*>(raw.data() + 12), 4);
-    if (rootType != "DJVU" && rootType != "DJVM" && rootType != "DJVI" && rootType != "THUM") return false;
-
-    uint32_t formSize = DetailBinarySysDoc::RdU32BE(raw.data() + 8);
-    uint16_t dirmFiles = 0;
-    size_t pageCount = 0;
-
-    SpreadsheetSheet pages;
-    pages.name = L"Pages_&_Chunks";
-    pages.rows.push_back({ L"Scope", L"Chunk", L"Size (B)", L"Decoded Attributes" });
-
-    std::vector<std::wstring> ocrTexts;
-
-    auto walkIff = [&](auto& self, size_t start, size_t limit, const std::wstring& scope, int depth) -> void {
-        if (depth > 8) return;
-        size_t pos = start;
-        while (pos + 8 <= limit && pos + 8 <= raw.size() && pages.rows.size() < 2048) {
-            std::string cid(reinterpret_cast<const char*>(raw.data() + pos), 4);
-            uint32_t csz = DetailBinarySysDoc::RdU32BE(raw.data() + pos + 4);
-            size_t body = pos + 8;
-            size_t bodyEnd = std::min<size_t>(raw.size(), std::min<size_t>(limit, body + csz));
-            const uint8_t* p = raw.data() + body;
-            size_t avail = bodyEnd - body;
-
-            if (cid == "FORM" && avail >= 4) {
-                std::string subForm(reinterpret_cast<const char*>(p), 4);
-                std::wstring subScope = PathUtils::Utf8ToWide(subForm);
-                if (subForm == "DJVU") {
-                    ++pageCount;
-                    subScope = L"Page " + std::to_wstring(pageCount);
-                }
-                self(self, body + 4, bodyEnd, subScope, depth + 1);
-            } else {
-                std::wstring desc;
-                if (cid == "DIRM" && avail >= 3) {
-                    dirmFiles = DetailBinarySysDoc::RdU16BE(p + 1);
-                    desc = ((p[0] & 0x80u) ? L"Bundled" : L"Indirect") + std::wstring(L", files=") + std::to_wstring(dirmFiles);
-                } else if (cid == "INFO" && avail >= 10) {
-                    uint16_t w = DetailBinarySysDoc::RdU16BE(p);
-                    uint16_t h = DetailBinarySysDoc::RdU16BE(p + 2);
-                    uint8_t minV = p[4], majV = p[5];
-                    uint16_t dpi = DetailBinarySysDoc::RdU16LE(p + 6);
-                    uint8_t gamma = p[8];
-                    if (pageCount == 0 && rootType == "DJVU") pageCount = 1;
-                    wchar_t gbuf[128] = {};
-                    swprintf_s(gbuf, L"%ux%u px, %u DPI, v%u.%u, gamma=%.1f", w, h, dpi, majV, minV, gamma / 10.0);
-                    desc = gbuf;
-                } else if (cid == "TXTa" && avail >= 3) {
-                    uint32_t tLen = (static_cast<uint32_t>(p[0]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | p[2];
-                    size_t take = std::min<size_t>(tLen, avail - 3);
-                    std::wstring txt = PathUtils::Trim(PathUtils::Utf8ToWide(std::string_view(reinterpret_cast<const char*>(p + 3), take)));
-                    desc = L"OCR Text (" + std::to_wstring(take) + L" B)";
-                    if (!txt.empty() && ocrTexts.size() < 256) ocrTexts.push_back(scope + L": " + txt);
-                } else if (cid == "TXTz") {
-                    desc = L"BWT Compressed OCR Text";
-                } else if (cid == "Sjbz") {
-                    desc = L"JB2 Bi-tonal Foreground Mask";
-                } else if (cid == "BG44" || cid == "FG44") {
-                    desc = L"IW44 Wavelet Color Layer";
-                } else if (cid == "INCL" && avail > 0) {
-                    desc = L"Include: " + FixedAsciiField(p, avail);
-                } else if (cid == "ANTa" && avail > 0) {
-                    desc = FixedAsciiField(p, std::min<size_t>(avail, 120));
-                }
-                pages.rows.push_back({ scope, PathUtils::Utf8ToWide(cid), std::to_wstring(csz), desc });
-            }
-            pos = body + csz + (csz & 1u);
-        }
-    };
-
-    size_t rootLimit = std::min<size_t>(raw.size(), 12ULL + formSize);
-    walkIff(walkIff, 16, rootLimit, PathUtils::Utf8ToWide(rootType), 0);
+    DjVu::Storage file;
+    if (out.sourceFileSize <= raw.size() || !DjVu::OpenStorage(out.filePath, file)) file = DjVu::Storage::OfMemory(raw);
+    else out.sourceReadFully = true;
+    DjVu::Document doc;
+    if (!doc.Open(std::move(file), DjVu::PartsBeside(out.filePath))) return false;
 
     out.kind = OfficeFileKind::SqliteDb;
     out.isSpreadsheet = true;
-    out.formatTitle = L"AT&T DjVu Document (.djvu)";
+    out.formatTitle = L"DjVu Document (.djvu)";
+
+    SpreadsheetSheet pages;
+    pages.name = L"Pages";
+    pages.rows.push_back({ L"#", L"Name", L"Size (px)", L"Resolution", L"Size (mm)", L"Layers", L"Text (characters)" });
+    SpreadsheetSheet texts;
+    texts.name = L"Text";
+    texts.rows.push_back({ L"Page", L"Text" });
+    size_t textRoom = 4u * 1024 * 1024;
+    size_t pagesWithText = 0;
+    const size_t shown = std::min<size_t>(doc.PageCount(), 5000);
+    for (size_t i = 0; i < shown; ++i) {
+        DjVu::PageInfo info;
+        std::vector<DjVu::ChunkFacts> chunks;
+        const bool known = doc.Facts(i, info, chunks);
+        std::wstring size = L"-", dpi = L"-", mm = L"-";
+        if (known) {
+            const int w = info.Sideways() ? info.height : info.width;
+            const int h = info.Sideways() ? info.width : info.height;
+            size = std::to_wstring(w) + L" x " + std::to_wstring(h);
+            dpi = std::to_wstring(info.dpi) + L" DPI";
+            mm = std::to_wstring(std::lround(w * 25.4 / info.dpi)) + L" x " + std::to_wstring(std::lround(h * 25.4 / info.dpi));
+        }
+        std::wstring text;
+        if (textRoom > 0) {
+            text = PathUtils::Utf8ToWide(doc.Text(i));
+            textRoom -= std::min(textRoom, text.size());
+        }
+        if (!text.empty()) {
+            ++pagesWithText;
+            texts.rows.push_back({ std::to_wstring(i + 1), text });
+        }
+        const DjVu::Document::Part& part = doc.PageOf(i);
+        pages.rows.push_back({ std::to_wstring(i + 1), PathUtils::Utf8ToWide(part.title.empty() ? part.id : part.title),
+                               size, dpi, mm, known ? DjVuLayers(chunks) : L"(not found)", std::to_wstring(text.size()) });
+    }
 
     SpreadsheetSheet sum;
     sum.name = L"DjVu_Overview";
     sum.rows.push_back({ L"Property", L"Value" });
-    sum.rows.push_back({ L"Root FORM Type", PathUtils::Utf8ToWide(rootType) });
-    sum.rows.push_back({ L"Document Pages", std::to_wstring(std::max<size_t>(pageCount, dirmFiles)) });
+    sum.rows.push_back({ L"Kind", doc.Type() == "DJVM" ? (doc.InManyFiles() ? L"Book, each page in a file of its own" : L"Book in one file")
+                                : doc.Type() == "DJVU" ? L"Single page" : doc.Type() == "DJVI" ? L"Parts shared by the pages of a book"
+                                : doc.Type() == "THUM" ? L"Thumbnails of a book" : L"Single picture (IW44)" });
+    sum.rows.push_back({ L"Pages", std::to_wstring(doc.PageCount()) });
+    if (shown > 0) sum.rows.push_back({ L"Pages With Text", std::to_wstring(pagesWithText) });
+    if (!doc.Outline().empty()) sum.rows.push_back({ L"Outline Entries", std::to_wstring(doc.Outline().size()) });
     sum.rows.push_back({ L"File Size", PathUtils::FormatByteSize(std::max<uint64_t>(out.sourceFileSize, raw.size())) });
-    FinalizeSheetCols(sum);
-    FinalizeSheetCols(pages);
-    out.sheets.push_back(std::move(sum));
-    out.sheets.push_back(std::move(pages));
-
-    if (!ocrTexts.empty()) {
-        SpreadsheetSheet tsh;
-        tsh.name = L"OCR_Text";
-        tsh.rows.push_back({ L"#", L"Extracted OCR Text" });
-        for (size_t i = 0; i < ocrTexts.size(); ++i) {
-            tsh.rows.push_back({ std::to_wstring(i + 1), ocrTexts[i] });
-        }
-        FinalizeSheetCols(tsh);
-        out.sheets.push_back(std::move(tsh));
+    for (const auto& [key, value] : doc.ReadNotes().entries) {
+        sum.rows.push_back({ PathUtils::Utf8ToWide(key), PathUtils::Utf8ToWide(value) });
     }
-
+    FinalizeSheetCols(sum);
+    out.sheets.push_back(std::move(sum));
+    if (shown > 0) {
+        FinalizeSheetCols(pages);
+        out.sheets.push_back(std::move(pages));
+    }
+    if (!doc.Outline().empty()) {
+        SpreadsheetSheet outline;
+        outline.name = L"Outline";
+        outline.rows.push_back({ L"Title", L"Leads To" });
+        for (const DjVu::OutlineEntry& e : doc.Outline()) {
+            outline.rows.push_back({ std::wstring(static_cast<size_t>(e.level) * 4, L' ') + PathUtils::Utf8ToWide(e.title), PathUtils::Utf8ToWide(e.target) });
+        }
+        FinalizeSheetCols(outline);
+        out.sheets.push_back(std::move(outline));
+    }
+    if (texts.rows.size() > 1) {
+        FinalizeSheetCols(texts);
+        out.sheets.push_back(std::move(texts));
+    }
     out.valid = true;
     return true;
 }
