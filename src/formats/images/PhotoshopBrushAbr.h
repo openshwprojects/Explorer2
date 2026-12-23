@@ -119,20 +119,10 @@ inline bool DecodePhotoshopBrushAbr(const uint8_t* data, size_t size, ExtendedIm
         if (depth == 8) {
             std::memcpy(outAlpha.data(), rawPlane.data(), pxCount);
         } else {
-            uint16_t maxV16 = 0;
+            // 16-bit brush samples run 0..65535, as in PSD files: no guessing a white point from the brightest sample
             for (size_t i = 0; i < pxCount; ++i) {
                 uint16_t v16 = DetailLayeredAndHdrImg::RdU16BE(rawPlane.data() + i * 2u);
-                if (v16 > maxV16) maxV16 = v16;
-            }
-            for (size_t i = 0; i < pxCount; ++i) {
-                uint16_t v16 = DetailLayeredAndHdrImg::RdU16BE(rawPlane.data() + i * 2u);
-                if (maxV16 > 32768u) {
-                    outAlpha[i] = static_cast<uint8_t>((static_cast<uint32_t>(v16) * 255u + 32767u) / 65535u);
-                } else if (maxV16 > 255u) {
-                    outAlpha[i] = static_cast<uint8_t>(std::min<uint32_t>(255u, (static_cast<uint32_t>(v16) * 255u + 16384u) / 32768u));
-                } else {
-                    outAlpha[i] = static_cast<uint8_t>(v16);
-                }
+                outAlpha[i] = static_cast<uint8_t>((static_cast<uint32_t>(v16) * 255u + 32767u) / 65535u);
             }
         }
 

@@ -151,15 +151,8 @@ inline bool DecodePhotoshopPat(const uint8_t* data, size_t size, ExtendedImageIn
                 DecodedChan dc;
                 dc.slot = slot;
                 dc.plane.assign(tilePx, (slot >= 3) ? 255 : 0);
-                uint16_t maxV16 = 0u;
-                if (sampleBytes == 2u) {
-                    const size_t nChPx = static_cast<size_t>(chW) * chH;
-                    for (size_t i = 0; i < nChPx; ++i) {
-                        uint16_t s16 = DetailLayeredAndHdrImg::RdU16BE(&rawPlane[i * 2u]);
-                        if (s16 > maxV16) maxV16 = s16;
-                    }
-                }
-                const uint32_t white16 = (maxV16 <= 32768u) ? 32768u : 65535u;
+                // 16-bit pattern samples run 0..65535, as in PSD files
+                const uint32_t white16 = 65535u;
                 int offX = cLeft - vLeft;
                 int offY = cTop - vTop;
                 for (uint32_t y = 0; y < chH; ++y) {

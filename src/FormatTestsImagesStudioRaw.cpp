@@ -934,6 +934,29 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         }
         tc.Record(labOk, L"Stage15.Images.PsdUpgrade_SampleCieLabColorMode");
 
+        // 16-bit samples run 0..65535: an RGB image at 32768 everywhere is mid grey, not white (the white point was
+        // guessed from the brightest sample, doubling every image darker than 50 %)
+        {
+            std::vector<uint8_t> psd16;
+            for (char c : std::string("8BPS")) psd16.push_back(static_cast<uint8_t>(c));
+            PushU16BE(psd16, 1u);
+            psd16.insert(psd16.end(), 6u, 0u);
+            PushU16BE(psd16, 3u);                       // channels
+            PushU16BE(psd16, 0u); PushU16BE(psd16, 2u); // height 2
+            PushU16BE(psd16, 0u); PushU16BE(psd16, 2u); // width 2
+            PushU16BE(psd16, 16u);                      // depth
+            PushU16BE(psd16, 3u);                       // RGB
+            for (int sect = 0; sect < 3; ++sect) { PushU16BE(psd16, 0u); PushU16BE(psd16, 0u); } // empty sections
+            PushU16BE(psd16, 0u);                       // raw image data
+            for (int i = 0; i < 3 * 4; ++i) PushU16BE(psd16, 32768u);
+            ExtendedImageInfo g16;
+            const bool ok16 = ImageFormatLoader::DecodeImageMemory(psd16.data(), psd16.size(), L".psd", 0, g16) && g16.valid &&
+                              g16.width == 2 && g16.height == 2 && g16.bgraPixels.size() == 16u;
+            const int grey = ok16 ? g16.bgraPixels[2] : -1;
+            tc.Record(ok16 && grey >= 120 && grey <= 136, L"Stage15.Images.PsdUpgrade_16BitMidGreyNotDoubled",
+                      L"r=" + std::to_wstring(grey));
+        }
+
         std::vector<uint8_t> badPsd(30, 0);
         std::memcpy(badPsd.data(), "8BPS\x00\x01", 6);
         badPsd[13] = 3; badPsd[17] = 8; badPsd[21] = 8; badPsd[23] = 32; badPsd[25] = 3;
