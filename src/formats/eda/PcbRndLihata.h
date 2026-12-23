@@ -1,8 +1,8 @@
 #pragma once
 // PcbRndLihata.h — CoralEDA pcb-rnd Lihata Board & Footprint Layout (.lht) Reader
-// Parses recursive Lihata trees (`li:pcb-rnd-board-v*` and `li:pcb-rnd-subcircuit-v*` / `ha:pcb-rnd-subcircuit-v*`),
-// extracting copper/silk/outline `line`, `arc`, `simplepoly`/`polygon`, and `text` primitives,
-// `padstack_prototypes` (hole drills + circle/line/polygon pad shapes), `padstack_ref` instances, and `subc` components.
+// Parses recursive Lihata trees (`ha:pcb-rnd-board-v*` and `li:pcb-rnd-subcircuit-v*`): `line`, `arc`, `polygon` and
+// `text` objects on layers told by their type or their group in the layer stack, padstacks by the number of their
+// prototype, and subcircuits (parts), whose objects are in board coordinates and whose origin is marked on a helper layer.
 // NOTE: Included inside `namespace Explorer2`. Do NOT add `#include` directives here.
 
 namespace Formats {
@@ -172,108 +172,120 @@ private:
 };
 
 struct PadstackProto {
-    float w = 1.4f;
-    float h = 1.4f;
+    float w = 0.0f, h = 0.0f, dx = 0.0f, dy = 0.0f, rotDeg = 0.0f; // size, centre and turn of the shape, y downwards
     float drill = 0.0f;
-    uint8_t shape = 0u; // 0=circle, 1=rect, 2=oval
-    EdaLayerId layer = EdaLayerId::TopCopper;
+    bool plated = true;
+    uint8_t shape = 0u; // 0=circle, 1=rect, 3=oval
+    bool top = false, bottom = false;
 };
 
-inline void ParsePadstackPrototypes(const LhtNode& dataNode, std::vector<PadstackProto>& outProtos) {
-    outProtos.clear();
-    const LhtNode* protoList = dataNode.FindChild("padstack_prototypes");
-    if (!protoList) return;
-
-    for (const auto& pn : protoList->children) {
-        PadstackProto pp{};
-        if (const auto* hd = pn.FindChild("hdia")) {
-            float d = 0.0f;
-            if (ParseLhtCoordMm(hd->textVal, d) && d > 0.01f) {
-                pp.drill = d;
-                pp.w = std::max(pp.w, d * 1.65f);
-                pp.h = std::max(pp.h, d * 1.65f);
-                pp.layer = EdaLayerId::PadsThrough;
-            }
-        }
-        bool gotShapeDims = false;
-        bool sawTop = false, sawBot = false;
-        if (const auto* shpList = pn.FindChild("shape")) {
-            for (const auto& sn : shpList->children) {
-                if (const auto* lm = sn.FindChild("layer_mask")) {
-                    for (const auto& mc : lm->children) {
-                        if (mc.name == "top" && mc.textVal == "1") sawTop = true;
-                        if (mc.name == "bottom" && mc.textVal == "1") sawBot = true;
-                    }
-                }
-                if (!gotShapeDims) {
-                    if (const auto* psCirc = sn.FindChild("ps_circ")) {
-                        float dia = 0.0f;
-                        if (const auto* dn = psCirc->FindChild("dia")) {
-                            if (ParseLhtCoordMm(dn->textVal, dia) && dia > 0.05f) {
-                                pp.w = dia; pp.h = dia; pp.shape = 0u;
-                                gotShapeDims = true;
-                            }
-                        }
-                    } else if (const auto* psLine = sn.FindChild("ps_line")) {
-                        float x1 = 0, y1 = 0, x2 = 0, y2 = 0, th = 0.5f;
-                        if (const auto* n = psLine->FindChild("x1")) ParseLhtCoordMm(n->textVal, x1);
-                        if (const auto* n = psLine->FindChild("y1")) ParseLhtCoordMm(n->textVal, y1);
-                        if (const auto* n = psLine->FindChild("x2")) ParseLhtCoordMm(n->textVal, x2);
-                        if (const auto* n = psLine->FindChild("y2")) ParseLhtCoordMm(n->textVal, y2);
-                        if (const auto* n = psLine->FindChild("thickness")) ParseLhtCoordMm(n->textVal, th);
-                        const auto* sqNode = psLine->FindChild("square");
-                        const bool isSq = (sqNode != nullptr && sqNode->textVal == "1");
-                        pp.w = std::max(0.2f, std::fabs(x2 - x1) + th);
-                        pp.h = std::max(0.2f, std::fabs(y2 - y1) + th);
-                        pp.shape = isSq ? 1u : 2u;
-                        gotShapeDims = true;
-                    } else if (const auto* psPoly = sn.FindChild("ps_poly")) {
-                        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
-                        for (size_t k = 0; k + 1u < psPoly->children.size(); k += 2u) {
-                            float vx = 0, vy = 0;
-                            if (ParseLhtCoordMm(psPoly->children[k].name.empty() ? psPoly->children[k].textVal : psPoly->children[k].name, vx) &&
-                                ParseLhtCoordMm(psPoly->children[k + 1u].name.empty() ? psPoly->children[k + 1u].textVal : psPoly->children[k + 1u].name, vy)) {
-                                minX = std::min(minX, vx); maxX = std::max(maxX, vx);
-                                minY = std::min(minY, vy); maxY = std::max(maxY, vy);
-                            }
-                        }
-                        if (maxX > minX && maxY > minY) {
-                            pp.w = maxX - minX;
-                            pp.h = maxY - minY;
-                            pp.shape = 1u;
-                            gotShapeDims = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (pp.drill > 0.01f || (sawTop && sawBot)) {
-            pp.layer = EdaLayerId::PadsThrough;
-        } else if (sawBot && !sawTop) {
-            pp.layer = EdaLayerId::BottomCopper;
-        } else {
-            pp.layer = EdaLayerId::TopCopper;
-        }
-        outProtos.push_back(pp);
-    }
+inline float CoordOf(const LhtNode& n, std::string_view key, float def = 0.0f) {
+    const LhtNode* c = n.FindChild(key);
+    float v = def;
+    return (c && ParseLhtCoordMm(c->textVal, v)) ? v : def;
+}
+inline float NumberOf(const LhtNode& n, std::string_view key, float def = 0.0f) {
+    const LhtNode* c = n.FindChild(key);
+    float v = def;
+    return (c && ReaderText::ParseFloatSv(c->textVal, v)) ? v : def;
+}
+inline bool IsSet(const LhtNode* n, std::string_view key) {
+    const LhtNode* c = n ? n->FindChild(key) : nullptr;
+    return c && ReaderText::TrimSv(c->textVal) == "1";
+}
+inline std::string TextOf(const LhtNode* n, std::string_view key) {
+    const LhtNode* c = n ? n->FindChild(key) : nullptr;
+    return c ? c->textVal : std::string();
+}
+// The number after the last dot of "ps_proto_v6.12" or "subc.274"
+inline int IdOf(const std::string& name) {
+    const size_t dot = name.find_last_of('.');
+    return dot == std::string::npos ? -1 : std::atoi(name.c_str() + dot + 1);
 }
 
-inline EdaLayerId MapPcbRndLayer(std::string_view name, std::string_view purpose) {
-    const std::string low = ReaderText::ToLowerAscii(name) + " " + ReaderText::ToLowerAscii(purpose);
-    if (low.find("outline") != std::string::npos || low.find("route") != std::string::npos || low.find("boundary") != std::string::npos) {
-        return EdaLayerId::EdgeCuts;
+using ProtoMap = std::unordered_map<int, PadstackProto>;
+
+// Prototypes go by their number, which has gaps where unused ones were left out. A pad's copper comes from its shape on
+// an outer copper layer; mask and paste shapes only when it has no other.
+inline ProtoMap ReadPrototypes(const LhtNode& dataNode) {
+    ProtoMap out;
+    const LhtNode* list = dataNode.FindChild("padstack_prototypes");
+    if (!list) return out;
+    for (const auto& pn : list->children) {
+        PadstackProto pp;
+        pp.drill = CoordOf(pn, "hdia");
+        const LhtNode* hp = pn.FindChild("hplated");
+        pp.plated = !hp || hp->textVal != "0";
+        int best = -1;
+        if (const auto* shapes = pn.FindChild("shape")) {
+            for (const auto& sn : shapes->children) {
+                const LhtNode* mask = sn.FindChild("layer_mask");
+                const bool copper = IsSet(mask, "copper"), top = IsSet(mask, "top"), bottom = IsSet(mask, "bottom");
+                if (copper && top) pp.top = true;
+                if (copper && bottom) pp.bottom = true;
+                const int rank = copper ? (top ? 3 : (bottom ? 2 : 1)) : 0;
+                if (rank <= best) continue;
+                PadstackProto one;
+                if (const auto* c = sn.FindChild("ps_circ")) {
+                    one.w = one.h = CoordOf(*c, "dia");
+                    one.dx = CoordOf(*c, "x");
+                    one.dy = CoordOf(*c, "y");
+                } else if (const auto* l = sn.FindChild("ps_line")) {
+                    const float x1 = CoordOf(*l, "x1"), y1 = CoordOf(*l, "y1"), x2 = CoordOf(*l, "x2"), y2 = CoordOf(*l, "y2"), th = CoordOf(*l, "thickness", 0.5f);
+                    one.w = std::hypot(x2 - x1, y2 - y1) + th;
+                    one.h = th;
+                    one.dx = (x1 + x2) * 0.5f;
+                    one.dy = (y1 + y2) * 0.5f;
+                    one.rotDeg = std::atan2(-(y2 - y1), x2 - x1) * 57.29577951f;
+                    one.shape = IsSet(l, "square") ? 1u : 3u;
+                } else if (const auto* p = sn.FindChild("ps_poly")) {
+                    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+                    for (size_t k = 0; k + 1u < p->children.size(); k += 2u) {
+                        const auto& cx = p->children[k];
+                        const auto& cy = p->children[k + 1u];
+                        float vx = 0, vy = 0;
+                        if (!ParseLhtCoordMm(cx.name.empty() ? cx.textVal : cx.name, vx) || !ParseLhtCoordMm(cy.name.empty() ? cy.textVal : cy.name, vy)) continue;
+                        x0 = std::min(x0, vx); x1 = std::max(x1, vx);
+                        y0 = std::min(y0, vy); y1 = std::max(y1, vy);
+                    }
+                    if (x1 > x0 && y1 > y0) {
+                        one.w = x1 - x0;
+                        one.h = y1 - y0;
+                        one.dx = (x0 + x1) * 0.5f;
+                        one.dy = (y0 + y1) * 0.5f;
+                        one.shape = 1u;
+                    }
+                }
+                if (one.w <= 0.0f || one.h <= 0.0f) continue;
+                best = rank;
+                pp.w = one.w; pp.h = one.h; pp.dx = one.dx; pp.dy = one.dy; pp.rotDeg = one.rotDeg; pp.shape = one.shape;
+            }
+        }
+        if (pp.w <= 0.0f) pp.w = pp.h = pp.drill;
+        out[IdOf(pn.name)] = pp;
     }
-    if (low.find("silk") != std::string::npos) {
-        return (low.find("bottom") != std::string::npos || low.find("bot") != std::string::npos)
-            ? EdaLayerId::BottomSilk : EdaLayerId::TopSilk;
+    return out;
+}
+
+// What a layer is: by the flags of its type (a part's own layers), or of the layer group it belongs to (the board's).
+// Returns false for helper layers (a part's origin marks), masks, paste and documentation.
+inline bool LayerKind(const LhtNode& layer, const LhtNode* groups, EdaLayerId& out) {
+    const LhtNode* holder = &layer;
+    const LhtNode* type = layer.FindChild("type");
+    if (!type && groups) {
+        const std::string g = TextOf(&layer, "group");
+        holder = groups->FindChild(g);
+        type = holder ? holder->FindChild("type") : nullptr;
     }
-    if (low.find("bottom") != std::string::npos || low.find("solder") != std::string::npos) {
-        return EdaLayerId::BottomCopper;
-    }
-    if (low.find("intern") != std::string::npos || low.find("gnd") != std::string::npos || low.find("pwr") != std::string::npos) {
-        return EdaLayerId::InnerCopper;
-    }
-    return EdaLayerId::TopCopper;
+    if (!type) return false;
+    const bool bottom = IsSet(type, "bottom");
+    const std::string purpose = TextOf(holder, "purpose");
+    if (IsSet(type, "virtual") || IsSet(type, "misc") || IsSet(type, "mask") || IsSet(type, "paste") || IsSet(type, "doc") || IsSet(type, "substrate")) return false;
+    if (IsSet(type, "boundary") || IsSet(type, "outline") || (IsSet(type, "mech") && purpose.find("route") != std::string::npos)) out = EdaLayerId::EdgeCuts;
+    else if (IsSet(type, "copper")) out = IsSet(type, "top") ? EdaLayerId::TopCopper : (bottom ? EdaLayerId::BottomCopper : EdaLayerId::InnerCopper);
+    else if (IsSet(type, "silk")) out = bottom ? EdaLayerId::BottomSilk : EdaLayerId::TopSilk;
+    else return false;
+    return true;
 }
 
 } // namespace DetailPcbRndLht
@@ -288,197 +300,152 @@ inline bool ParsePcbRndLihata(const uint8_t* data, size_t size, ParsedEdaBoard& 
     LhtParser parser(sv);
     if (!parser.ParseRoot(root) || !root.isContainer) return false;
 
+    // "ha:pcb-rnd-board-v6 { ha:data { .. } }" or "li:pcb-rnd-subcircuit-v6 { ha:subc.0 { .. } }"
     const bool isBoard = ReaderText::StartsWithCI(root.name, "pcb-rnd-board-v");
     const bool isSubc  = ReaderText::StartsWithCI(root.name, "pcb-rnd-subcircuit-v");
     if (!isBoard && !isSubc) return false;
 
     out = ParsedEdaBoard{};
     out.kind = EdaDocKind::KiCadPcb;
+    const LhtNode* stack = root.FindChild("layer_stack");
+    const LhtNode* groups = stack ? stack->FindChild("groups") : nullptr;
+    bool haveOutline = false;
 
-    auto extractObjectsFromData = [&](const LhtNode& dataNode, float ox, float oy, const std::vector<PadstackProto>& parentProtos) {
-        std::vector<PadstackProto> localProtos;
-        ParsePadstackPrototypes(dataNode, localProtos);
-        const std::vector<PadstackProto>& protos = localProtos.empty() ? parentProtos : localProtos;
-
-        if (const auto* layers = dataNode.FindChild("layers")) {
+    // One data block; all coordinates are the board's own, a part's too. Lines the part's origin marks return in *origin.
+    auto readData = [&](const LhtNode& node, const LhtNode* layerGroups, const std::string& refdes, bool part, std::pair<float, float>* origin) {
+        const ProtoMap protos = ReadPrototypes(node);
+        if (const auto* layers = node.FindChild("layers")) {
             for (const auto& lyr : layers->children) {
-                std::string purpose;
-                if (const auto* pn = lyr.FindChild("purpose")) purpose = pn->textVal;
-                const EdaLayerId lid = MapPcbRndLayer(lyr.name, purpose);
                 const auto* objs = lyr.FindChild("objects");
                 if (!objs) continue;
+                if (origin && ReaderText::StartsWithCI(lyr.name, "subc-aux")) {
+                    for (const auto& o : objs->children) if (TextOf(o.FindChild("attributes"), "subc-role") == "origin") *origin = { CoordOf(o, "x1"), CoordOf(o, "y1") };
+                    continue;
+                }
+                EdaLayerId lid;
+                if (!LayerKind(lyr, layerGroups, lid)) continue;
                 for (const auto& obj : objs->children) {
+                    if (out.traces.size() >= 200000u) break;
+                    const float th = std::max(0.05f, CoordOf(obj, "thickness", 0.2f));
+                    const size_t before = out.traces.size() + out.circles.size();
                     if (ReaderText::StartsWithCI(obj.name, "line.")) {
-                        float x1 = 0, y1 = 0, x2 = 0, y2 = 0, th = 0.25f;
-                        const auto* nx1 = obj.FindChild("x1");
-                        const auto* ny1 = obj.FindChild("y1");
-                        const auto* nx2 = obj.FindChild("x2");
-                        const auto* ny2 = obj.FindChild("y2");
-                        if (nx1 && ny1 && nx2 && ny2 &&
-                            ParseLhtCoordMm(nx1->textVal, x1) &&
-                            ParseLhtCoordMm(ny1->textVal, y1) &&
-                            ParseLhtCoordMm(nx2->textVal, x2) &&
-                            ParseLhtCoordMm(ny2->textVal, y2)) {
-                            if (const auto* nth = obj.FindChild("thickness")) {
-                                ParseLhtCoordMm(nth->textVal, th);
-                            }
-                            out.traces.push_back({ ox + x1, -(oy + y1), ox + x2, -(oy + y2), std::max(0.08f, th), lid, 0 });
-                        }
+                        out.traces.push_back({ CoordOf(obj, "x1"), -CoordOf(obj, "y1"), CoordOf(obj, "x2"), -CoordOf(obj, "y2"), th, lid, 0 });
                     } else if (ReaderText::StartsWithCI(obj.name, "arc.")) {
-                        // pcb-rnd `ha:arc.<id>`: `x`, `y`, `width` (radius X), `height` (radius Y), `astart` (deg, 0 = -X in pcb-rnd), `adelta` (deg), `thickness`
-                        float cx = 0, cy = 0, rx = 0, ry = 0, astart = 0, adelta = 180.0f, th = 0.22f;
-                        const auto* nx = obj.FindChild("x");
-                        const auto* ny = obj.FindChild("y");
-                        const auto* nw = obj.FindChild("width");
-                        const auto* nh = obj.FindChild("height");
-                        if (!nw) nw = obj.FindChild("r");
-                        if (!nh) nh = nw;
-                        if (nx && ny && nw && nh &&
-                            ParseLhtCoordMm(nx->textVal, cx) &&
-                            ParseLhtCoordMm(ny->textVal, cy) &&
-                            ParseLhtCoordMm(nw->textVal, rx) &&
-                            ParseLhtCoordMm(nh->textVal, ry))
-                        {
-                            if (const auto* na = obj.FindChild("astart")) ReaderText::ParseFloatSv(na->textVal, astart);
-                            if (const auto* nd = obj.FindChild("adelta")) ReaderText::ParseFloatSv(nd->textVal, adelta);
-                            if (const auto* nt = obj.FindChild("thickness")) ParseLhtCoordMm(nt->textVal, th);
-
-                            const float wCx = ox + cx;
-                            const float wCy = -(oy + cy);
-                            rx = std::max(0.1f, std::fabs(rx));
-                            ry = std::max(0.1f, std::fabs(ry));
-                            if (std::fabs(adelta) >= 359.5f && std::fabs(rx - ry) < 0.05f) {
-                                out.circles.push_back({ wCx, wCy, rx, std::max(0.08f, th), false, lid });
-                            } else if (std::fabs(adelta) > 0.5f) {
-                                // In pcb-rnd / gEDA, angle 0 points left (-X) and increases CW in Y-down (= CCW in math +Y-up from 180 deg)
-                                constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-                                const int steps = std::clamp(static_cast<int>(std::ceil(std::fabs(adelta) / 15.0f)), 4, 32);
-                                const float a0 = (180.0f - astart) * kDegToRad;
-                                const float dA = -adelta * kDegToRad;
-                                float prevX = wCx + rx * std::cos(a0);
-                                float prevY = wCy + ry * std::sin(a0);
-                                for (int s = 1; s <= steps; ++s) {
-                                    const float ang = a0 + dA * (static_cast<float>(s) / static_cast<float>(steps));
-                                    const float qx = wCx + rx * std::cos(ang);
-                                    const float qy = wCy + ry * std::sin(ang);
-                                    out.traces.push_back({ prevX, prevY, qx, qy, std::max(0.08f, th), lid, 0 });
-                                    prevX = qx; prevY = qy;
-                                }
+                        // radii in width and height; angle 0 points to the left and runs towards the bottom (y downwards)
+                        const float cx = CoordOf(obj, "x"), cy = -CoordOf(obj, "y"), rx = std::fabs(CoordOf(obj, "width")), ry = std::fabs(CoordOf(obj, "height", rx));
+                        const float astart = NumberOf(obj, "astart"), adelta = std::clamp(NumberOf(obj, "adelta"), -360.0f, 360.0f);
+                        if (rx <= 0.0f || ry <= 0.0f) continue;
+                        if (std::fabs(adelta) >= 359.5f && std::fabs(rx - ry) < 0.01f) {
+                            out.circles.push_back({ cx, cy, rx, th, false, lid });
+                        } else {
+                            const int steps = std::clamp(static_cast<int>(std::ceil(std::fabs(adelta) / 10.0f)), 1, 36);
+                            const float a0 = (180.0f + astart) * 0.01745329252f, dA = adelta * 0.01745329252f;
+                            for (int k = 0; k < steps; ++k) {
+                                const float p = a0 + dA * static_cast<float>(k) / static_cast<float>(steps), q = a0 + dA * static_cast<float>(k + 1) / static_cast<float>(steps);
+                                out.traces.push_back({ cx + rx * std::cos(p), cy + ry * std::sin(p), cx + rx * std::cos(q), cy + ry * std::sin(q), th, lid, 0 });
                             }
                         }
-                    } else if (ReaderText::StartsWithCI(obj.name, "text.")) {
-                        float tx = 0, ty = 0;
-                        const auto* nx = obj.FindChild("x");
-                        const auto* ny = obj.FindChild("y");
-                        const auto* ns = obj.FindChild("string");
-                        if (nx && ny && ns && !ns->textVal.empty() &&
-                            ParseLhtCoordMm(nx->textVal, tx) &&
-                            ParseLhtCoordMm(ny->textVal, ty)) {
-                            out.labels.push_back({ ox + tx, -(oy + ty), 1.1f, lid, PathUtils::Utf8ToWide(ns->textVal) });
+                    } else if (ReaderText::StartsWithCI(obj.name, "polygon.")) {
+                        // li:geometry { ta:contour { { x; y } .. } ta:hole { .. } }: holes are cut out by a way there and back
+                        const LhtNode* geo = obj.FindChild("geometry");
+                        if (!geo) continue;
+                        std::vector<std::pair<float, float>> ring;
+                        for (const auto& loop : geo->children) {
+                            const size_t start = ring.size();
+                            for (const auto& row : loop.children) {
+                                const size_t semi = row.name.find(';');
+                                float x = 0, y = 0;
+                                if (semi != std::string::npos && ParseLhtCoordMm(std::string_view(row.name).substr(0, semi), x) && ParseLhtCoordMm(std::string_view(row.name).substr(semi + 1), y)) ring.push_back({ x, -y });
+                            }
+                            if (ring.size() < start + 3u) { ring.resize(start); continue; }
+                            ring.push_back(ring[start]);
+                            for (size_t k = start; k + 1u < ring.size(); ++k) out.traces.push_back({ ring[k].first, ring[k].second, ring[k + 1u].first, ring[k + 1u].second, 0.1f, lid, 0 });
+                            if (start > 0u) ring.push_back(ring[0]);
                         }
+                        if (lid != EdaLayerId::EdgeCuts) DetailBoardFabEda::HatchPolygonHorizontal(ring, lid, 0, out);
+                    } else if (ReaderText::StartsWithCI(obj.name, "text.")) {
+                        std::string text = TextOf(&obj, "string");
+                        const size_t var = text.find("%a.parent.refdes%");
+                        if (var != std::string::npos) text.replace(var, 17u, refdes);
+                        if (!text.empty()) out.labels.push_back({ CoordOf(obj, "x"), -CoordOf(obj, "y"), 1.1f, lid, PathUtils::Utf8ToWide(text) });
                     }
+                    if (lid == EdaLayerId::EdgeCuts && out.traces.size() + out.circles.size() > before) haveOutline = true;
                 }
             }
         }
-
-        if (const auto* objs = dataNode.FindChild("objects")) {
+        if (const auto* objs = node.FindChild("objects")) {
             for (const auto& obj : objs->children) {
-                if (ReaderText::StartsWithCI(obj.name, "padstack_ref.")) {
-                    float px = 0, py = 0, rotDeg = 0.0f;
-                    const auto* nx = obj.FindChild("x");
-                    const auto* ny = obj.FindChild("y");
-                    if (nx && ny &&
-                        ParseLhtCoordMm(nx->textVal, px) &&
-                        ParseLhtCoordMm(ny->textVal, py))
-                    {
-                        if (const auto* nr = obj.FindChild("rot")) {
-                            ReaderText::ParseFloatSv(nr->textVal, rotDeg);
-                        }
-                        int protoIdx = -1;
-                        if (const auto* np = obj.FindChild("proto")) {
-                            ReaderText::ParseIntSv(np->textVal, protoIdx);
-                        }
-
-                        PadstackProto pp{};
-                        pp.w = 1.4f; pp.h = 1.4f; pp.drill = 0.7f; pp.shape = 0u; pp.layer = EdaLayerId::PadsThrough;
-                        if (protoIdx >= 0 && static_cast<size_t>(protoIdx) < protos.size()) {
-                            pp = protos[static_cast<size_t>(protoIdx)];
-                        }
-
-                        std::string term;
-                        if (const auto* attr = obj.FindChild("attributes")) {
-                            if (const auto* tn = attr->FindChild("term")) term = tn->textVal;
-                            else if (const auto* nn = attr->FindChild("name")) term = nn->textVal;
-                        }
-
-                        // If un-named via padstack (`term` empty and through-hole drill > 0), also record on `vias` or `pads`
-                        out.pads.push_back({
-                            ox + px,
-                            -(oy + py),
-                            pp.w,
-                            pp.h,
-                            rotDeg,   // EdaPadPrim::rotDeg (arg 5)
-                            pp.drill, // EdaPadPrim::drill  (arg 6 — fixed swapped order!)
-                            pp.shape,
-                            pp.layer,
-                            PathUtils::Utf8ToWide(term),
-                            L""
-                        });
-                    }
+                if (!ReaderText::StartsWithCI(obj.name, "padstack_ref.") || out.pads.size() + out.vias.size() >= 80000u) continue;
+                const auto it = protos.find(static_cast<int>(NumberOf(obj, "proto", -1.0f)));
+                if (it == protos.end()) continue;
+                const PadstackProto& pp = it->second;
+                const float px = CoordOf(obj, "x"), py = -CoordOf(obj, "y"), rot = NumberOf(obj, "rot");
+                const LhtNode* attr = obj.FindChild("attributes");
+                std::string term = TextOf(attr, "term");
+                if (term.empty()) term = TextOf(attr, "name");
+                if (!part && term.empty() && pp.drill > 0.0f && pp.plated) {
+                    out.vias.push_back({ px, py, std::max(pp.w, pp.drill), pp.drill, 0 });
+                    continue;
                 }
+                const bool mirror = IsSet(&obj, "xmirror"), otherSide = IsSet(&obj, "smirror");
+                const float r = rot * 0.01745329252f, lx = mirror ? -pp.dx : pp.dx, ly = -pp.dy;
+                const bool bottom = (pp.bottom && !pp.top) != otherSide;
+                out.pads.push_back({ px + lx * std::cos(r) - ly * std::sin(r), py + lx * std::sin(r) + ly * std::cos(r), pp.w, pp.h,
+                                     rot + (mirror ? -pp.rotDeg : pp.rotDeg), pp.drill, pp.shape,
+                                     (pp.drill > 0.0f || (pp.top && pp.bottom)) ? EdaLayerId::PadsThrough : (bottom ? EdaLayerId::BottomCopper : EdaLayerId::TopCopper),
+                                     PathUtils::Utf8ToWide(term), L"" });
             }
         }
     };
 
-    const LhtNode* mainData = root.FindChild("data");
-    if (!mainData && isSubc && !root.children.empty()) {
-        if (const auto* lo = root.FindChild("objects")) {
-            for (const auto& ch : lo->children) {
-                if (ReaderText::StartsWithCI(ch.name, "subc.")) {
-                    mainData = ch.FindChild("data");
-                    break;
-                }
-            }
-        }
+    // The parts: subcircuits among the objects of the data block, or the subcircuits of a footprint file
+    std::vector<const LhtNode*> parts;
+    if (isBoard) {
+        const LhtNode* board = root.FindChild("data");
+        if (!board) return false;
+        readData(*board, groups, {}, false, nullptr);
+        if (const auto* objs = board->FindChild("objects")) for (const auto& o : objs->children) if (ReaderText::StartsWithCI(o.name, "subc.")) parts.push_back(&o);
+    } else {
+        for (const auto& o : root.children) if (ReaderText::StartsWithCI(o.name, "subc.")) parts.push_back(&o);
     }
-    if (!mainData) return false;
-
-    std::vector<PadstackProto> boardProtos;
-    ParsePadstackPrototypes(*mainData, boardProtos);
-    extractObjectsFromData(*mainData, 0.0f, 0.0f, boardProtos);
-
-    if (const auto* topObjs = mainData->FindChild("objects")) {
-        for (const auto& obj : topObjs->children) {
-            if (ReaderText::StartsWithCI(obj.name, "subc.")) {
-                std::string refdes = "U?", valueStr, fpStr = "PCB_RND_SUBC";
-                if (const auto* attr = obj.FindChild("attributes")) {
-                    if (const auto* rd = attr->FindChild("refdes")) refdes = rd->textVal;
-                    if (const auto* vl = attr->FindChild("value")) valueStr = vl->textVal;
-                    if (const auto* fp = attr->FindChild("footprint")) fpStr = fp->textVal;
-                }
-                float sx = 0.0f, sy = 0.0f;
-                if (const auto* nx = obj.FindChild("x")) ParseLhtCoordMm(nx->textVal, sx);
-                if (const auto* ny = obj.FindChild("y")) ParseLhtCoordMm(ny->textVal, sy);
-                const size_t padsBefore = out.pads.size();
-                if (const auto* subData = obj.FindChild("data")) {
-                    extractObjectsFromData(*subData, sx, sy, boardProtos);
-                }
-                EdaComponent3D comp{};
-                comp.refDes = PathUtils::Utf8ToWide(refdes);
-                comp.value = PathUtils::Utf8ToWide(valueStr);
-                comp.footprint = PathUtils::Utf8ToWide(fpStr);
-                comp.x = sx;
-                comp.y = -sy;
-                comp.widthMm = 3.2f;
-                comp.lengthMm = 2.0f;
-                comp.pinCount = std::max<int>(2, static_cast<int>(out.pads.size() - padsBefore));
-                comp.category = ClassifyComponent(comp.refDes, comp.footprint, comp.widthMm, comp.lengthMm, comp.heightMm, comp.pinCount);
-                out.components.push_back(std::move(comp));
-            }
+    for (const LhtNode* sub : parts) {
+        const LhtNode* attr = sub->FindChild("attributes");
+        const LhtNode* sd = sub->FindChild("data");
+        if (!sd) continue;
+        const std::string refdes = TextOf(attr, "refdes");
+        const size_t padsBefore = out.pads.size();
+        std::pair<float, float> org{ 1e9f, 1e9f };
+        readData(*sd, nullptr, refdes, true, &org);
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        size_t onBottom = 0;
+        for (size_t k = padsBefore; k < out.pads.size(); ++k) {
+            const auto& p = out.pads[k];
+            const float half = std::max(p.w, p.h) * 0.5f;
+            x0 = std::min(x0, p.x - half); x1 = std::max(x1, p.x + half);
+            y0 = std::min(y0, p.y - half); y1 = std::max(y1, p.y + half);
+            onBottom += p.layer == EdaLayerId::BottomCopper;
         }
+        EdaComponent3D comp{};
+        comp.refDes = PathUtils::Utf8ToWide(refdes.empty() ? "U?" : refdes);
+        comp.value = PathUtils::Utf8ToWide(TextOf(attr, "value"));
+        comp.footprint = PathUtils::Utf8ToWide(TextOf(attr, "footprint"));
+        comp.pinCount = static_cast<int>(out.pads.size() - padsBefore);
+        comp.bottomSide = onBottom > 0;
+        if (org.first < 1e8f) { comp.x = org.first; comp.y = -org.second; }
+        else if (x0 < x1) { comp.x = (x0 + x1) * 0.5f; comp.y = (y0 + y1) * 0.5f; }
+        if (x0 < x1) { comp.widthMm = x1 - x0; comp.lengthMm = y1 - y0; }
+        comp.category = ClassifyComponent(comp.refDes, comp.footprint, comp.widthMm, comp.lengthMm, comp.heightMm, comp.pinCount);
+        out.components.push_back(std::move(comp));
     }
+    if (out.traces.empty() && out.pads.empty() && out.circles.empty() && out.components.empty() && out.vias.empty()) return false;
 
-    if (out.traces.empty() && out.pads.empty() && out.circles.empty() && out.components.empty()) return false;
+    // no outline drawn: the board is its size
+    const LhtNode* meta = root.FindChild("meta");
+    const LhtNode* area = meta ? meta->FindChild("size") : nullptr;
+    if (isBoard && !haveOutline && area) {
+        const float w = CoordOf(*area, "x"), h = CoordOf(*area, "y");
+        if (w > 0.0f && h > 0.0f) DrawEdaBoxRect(out, 0.0f, -h, w, 0.0f, 0.15f, EdaLayerId::EdgeCuts, 0);
+    }
 
     out.formatTitle = isSubc
         ? L"CoralEDA pcb-rnd Lihata Subcircuit (.lht)"

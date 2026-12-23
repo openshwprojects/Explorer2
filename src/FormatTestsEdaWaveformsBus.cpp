@@ -839,14 +839,46 @@ void RunFormatTestsEdaWaveformsBus(TestCounter& tc) {
 
         ParsedEdaBoard b1, b2;
         bool ok1 = EdaViewer::InspectEdaFile(edaDir + L"\\sensor_breakout.lht", b1);
-        tc.Record(ok1 && b1.valid && b1.traces.size() == 6 && b1.pads.size() == 2 && b1.components.size() == 1,
+        tc.Record(ok1 && b1.valid && b1.pads.size() == 3 && b1.vias.size() == 1 && b1.components.size() == 1,
                   L"Stage15.EDA.PcbRndLHT_BoardSample");
+        // pcb-rnd's own layout: layer kinds from the group each layer belongs to, padstacks by prototype number (0 and 3
+        // here), a part's objects in board coordinates with its place on the helper layer, whose lines are no copper,
+        // planes with holes, an arc from the left (0 degrees) over the top (-90), the board's size when no outline is drawn
+        {
+            auto at = [](float ax, float ay, float bx, float by) { return std::fabs(ax - bx) < 0.01f && std::fabs(ay - by) < 0.01f; };
+            const EdaPadPrim* r1 = nullptr;
+            const EdaPadPrim* hole = nullptr;
+            for (const auto& pd : b1.pads) { if (at(pd.x, pd.y, 11.23f, -8.0f)) r1 = &pd; if (at(pd.x, pd.y, 3.0f, -13.0f)) hole = &pd; }
+            const bool padsOk = r1 && r1->pinName == L"1" && r1->shape == 1 && std::fabs(r1->w - 0.8f) < 0.001f && std::fabs(r1->h - 0.5f) < 0.001f &&
+                                std::fabs(r1->rotDeg - 90.0f) < 0.01f && r1->layer == EdaLayerId::TopCopper && hole && std::fabs(hole->drill - 2.2f) < 0.001f;
+            const bool viaOk = b1.vias.size() == 1 && at(b1.vias[0].x, b1.vias[0].y, 22.0f, -8.0f) && std::fabs(b1.vias[0].diameter - 1.0f) < 0.001f && std::fabs(b1.vias[0].drill - 0.5f) < 0.001f;
+            const bool partOk = b1.components.size() == 1 && b1.components[0].refDes == L"R1" && b1.components[0].value == L"4k7" && at(b1.components[0].x, b1.components[0].y, 12.5f, -8.0f);
+            bool marksOut = true, arcOverTop = false, plane = false, holeClear = true, label = false;
+            size_t edges = 0, tracks = 0;
+            for (const auto& t : b1.traces) {
+                edges += t.layer == EdaLayerId::EdgeCuts;
+                tracks += t.layer == EdaLayerId::TopCopper && std::fabs(t.width - 0.35f) < 0.001f;
+                if (at(t.x1, t.y1, 12.5f, -8.0f)) marksOut = false;
+                if (t.layer == EdaLayerId::TopCopper && at(t.x2, t.y2, 6.0f, -2.0f)) arcOverTop = true;
+                if (t.layer != EdaLayerId::BottomCopper || std::fabs(t.y1 - t.y2) > 1e-4f || t.y1 < -9.5f || t.y1 > -6.5f) continue;
+                if (std::min(t.x1, t.x2) < 5.0f) plane = true;
+                if (std::min(t.x1, t.x2) < 13.0f && std::max(t.x1, t.x2) > 13.0f) holeClear = false;
+            }
+            for (const auto& l : b1.labels) if (l.text == L"R1" && at(l.x, l.y, 11.0f, -6.0f)) label = true;
+            tc.Record(padsOk && viaOk && partOk && marksOut && arcOverTop && plane && holeClear && label && edges == 4 && tracks == 2,
+                      L"Stage15.EDA.PcbRndLHT_GroupsPrototypesPartsAndPlanes",
+                      L"pads=" + std::to_wstring(padsOk) + L" via=" + std::to_wstring(viaOk) + L" part=" + std::to_wstring(partOk) + L" marks=" + std::to_wstring(marksOut) +
+                      L" arc=" + std::to_wstring(arcOverTop) + L" plane=" + std::to_wstring(plane) + std::to_wstring(holeClear) + L" label=" + std::to_wstring(label) +
+                      L" edges=" + std::to_wstring(edges) + L" tracks=" + std::to_wstring(tracks));
+        }
 
         bool ok2 = EdaViewer::InspectEdaFile(writeEdaText(L"footprint.lht",
-            "li:pcb-rnd-subcircuit-v6 {\n  li:objects {\n    ha:subc.0 {\n      ha:data {\n"
-            "        li:objects {\n          ha:padstack_ref.1 { x = -2.54mm; y = 0mm; }\n"
-            "          ha:padstack_ref.2 { x =  2.54mm; y = 0mm; }\n        }\n      }\n    }\n  }\n}\n"), b2);
-        tc.Record(ok2 && b2.valid && b2.pads.size() == 2 && HashEdaBoard(b1) != HashEdaBoard(b2),
+            "li:pcb-rnd-subcircuit-v6 {\n  ha:subc.0 {\n    ha:attributes { refdes=R1 }\n    ha:data {\n"
+            "      li:padstack_prototypes {\n        ha:ps_proto_v6.0 { hdia=0.8mm; hplated=1; li:shape { ha:ps_shape_v4 { ha:ps_line { x1=-0.5mm; y1=0; x2=0.5mm; y2=0; thickness=1.6mm; square=0 } ha:layer_mask { copper=1; top=1 } } } }\n      }\n"
+            "      li:objects {\n        ha:padstack_ref.1 { proto=0; x = -2.54mm; y = 0mm; ha:attributes { term=1 } }\n"
+            "        ha:padstack_ref.2 { proto=0; x =  2.54mm; y = 0mm; ha:attributes { term=2 } }\n      }\n    }\n  }\n}\n"), b2);
+        tc.Record(ok2 && b2.valid && b2.pads.size() == 2 && b2.pads[0].shape == 3 && std::fabs(b2.pads[0].w - 2.6f) < 0.001f &&
+                  std::fabs(b2.pads[0].drill - 0.8f) < 0.001f && HashEdaBoard(b1) != HashEdaBoard(b2),
                   L"Stage15.EDA.PcbRndLHT_SubcircuitAndDistinctHash");
 
         assertEdaRejected(L"Stage15.EDA.PcbRndLHT_RejectUnclosedBrace",
