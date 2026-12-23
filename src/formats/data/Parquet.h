@@ -275,6 +275,11 @@ public:
     }
 };
 
+// What a column's numbers mean (logicalType, field 10, or the older convertedType, field 6)
+enum ParquetLogical : int {
+    kPqNone = 0, kPqDate, kPqTimeMs, kPqTimeUs, kPqTimeNs, kPqTsMs, kPqTsUs, kPqTsNs, kPqDecimal, kPqUint
+};
+
 struct SchemaElem {
     int32_t type = -1;
     int32_t typeLength = 0;
@@ -282,6 +287,9 @@ struct SchemaElem {
     std::string name;
     int32_t numChildren = 0;
     int32_t convertedType = -1;
+    int32_t scale = 0;          // DECIMAL digits after the point
+    int logical = kPqNone;
+    bool logicalString = false; // logicalType STRING (written without a convertedType by some writers)
     bool hasType = false;
 };
 
@@ -384,6 +392,97 @@ inline const wchar_t* ConvertedTypeName(int32_t ct) {
         case 20: return L"BSON";
         case 21: return L"INTERVAL";
         default: return L"-";
+    }
+}
+
+// Proleptic Gregorian date of a day count since 1970-01-01 (H. Hinnant's civil_from_days)
+inline std::wstring FormatPqDate(int64_t days) {
+    if (days < -100000000 || days > 100000000) return std::to_wstring(days);
+    const int64_t z = days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const int64_t doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    const int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const int64_t m = mp < 10 ? mp + 3 : mp - 9;
+    const int64_t y = yoe + era * 400 + (m <= 2 ? 1 : 0);
+    wchar_t b[40] = {};
+    swprintf_s(b, L"%04lld-%02lld-%02lld", static_cast<long long>(y), static_cast<long long>(m), static_cast<long long>(d));
+    return b;
+}
+
+// Time of day (with the date when withDate) of a count of 1/perSec seconds; sub-second digits only when not zero
+inline std::wstring FormatPqClock(int64_t v, int64_t perSec, int fracDigits, bool withDate) {
+    int64_t secs = v / perSec, sub = v % perSec;
+    if (sub < 0) { sub += perSec; --secs; }
+    int64_t days = secs / 86400, sod = secs % 86400;
+    if (sod < 0) { sod += 86400; --days; }
+    wchar_t b[64] = {};
+    swprintf_s(b, L"%02lld:%02lld:%02lld", static_cast<long long>(sod / 3600), static_cast<long long>((sod / 60) % 60),
+               static_cast<long long>(sod % 60));
+    std::wstring t = b;
+    if (sub != 0) {
+        wchar_t f[32] = {};
+        swprintf_s(f, L".%0*lld", fracDigits, static_cast<long long>(sub));
+        t += f;
+    }
+    return withDate ? FormatPqDate(days) + L" " + t : t;
+}
+
+// A decimal from its unscaled digits (magnitude) and sign: scale digits after the point
+inline std::wstring PlaceDecimalPoint(std::wstring digits, bool neg, int32_t scale) {
+    if (scale > 0 && scale < 60) {
+        if (digits.size() <= static_cast<size_t>(scale)) digits.insert(0, static_cast<size_t>(scale) + 1 - digits.size(), L'0');
+        digits.insert(digits.size() - static_cast<size_t>(scale), 1, L'.');
+    }
+    return neg ? L"-" + digits : digits;
+}
+
+inline std::wstring FormatPqDecimalInt(int64_t v, int32_t scale) {
+    const bool neg = v < 0;
+    const uint64_t mag = neg ? (~static_cast<uint64_t>(v) + 1u) : static_cast<uint64_t>(v);
+    return PlaceDecimalPoint(std::to_wstring(mag), neg, scale);
+}
+
+// DECIMAL stored as big-endian two's complement bytes (FIXED_LEN_BYTE_ARRAY / BYTE_ARRAY), any length up to 64
+inline std::wstring FormatPqDecimalBytes(const std::string& bytes, int32_t scale) {
+    if (bytes.empty() || bytes.size() > 64) return L"";
+    std::vector<uint8_t> mag(bytes.begin(), bytes.end());
+    const bool neg = (mag[0] & 0x80u) != 0;
+    if (neg) { // two's complement magnitude
+        for (auto& b : mag) b = static_cast<uint8_t>(~b);
+        for (size_t i = mag.size(); i-- > 0;) { if (++mag[i] != 0) break; }
+    }
+    std::wstring digits;
+    for (;;) { // repeated division by 10, most significant byte first
+        uint32_t rem = 0;
+        bool any = false;
+        for (auto& b : mag) {
+            const uint32_t cur = (rem << 8) | b;
+            b = static_cast<uint8_t>(cur / 10u);
+            rem = cur % 10u;
+            if (b) any = true;
+        }
+        digits.insert(digits.begin(), static_cast<wchar_t>(L'0' + rem));
+        if (!any) break;
+    }
+    return PlaceDecimalPoint(digits, neg, scale);
+}
+
+// An INT32 / INT64 value by what it stands for
+inline std::wstring FormatPqLogicalInt(int64_t v, int logical, int32_t scale, bool is64) {
+    switch (logical) {
+        case kPqDate:    return FormatPqDate(v);
+        case kPqTimeMs:  return FormatPqClock(v, 1000, 3, false);
+        case kPqTimeUs:  return FormatPqClock(v, 1000000, 6, false);
+        case kPqTimeNs:  return FormatPqClock(v, 1000000000, 9, false);
+        case kPqTsMs:    return FormatPqClock(v, 1000, 3, true);
+        case kPqTsUs:    return FormatPqClock(v, 1000000, 6, true);
+        case kPqTsNs:    return FormatPqClock(v, 1000000000, 9, true);
+        case kPqDecimal: return FormatPqDecimalInt(v, scale);
+        case kPqUint:    return is64 ? std::to_wstring(static_cast<uint64_t>(v)) : std::to_wstring(static_cast<uint32_t>(v));
+        default:         return is64 ? std::to_wstring(v) : std::to_wstring(static_cast<int32_t>(v));
     }
 }
 
@@ -518,7 +617,60 @@ inline bool ParseFileMetaData(const uint8_t* buf, size_t len, ParquetFooter& out
                     else if (sfid == 4 && sft == 8) { if (!tr.ReadBinary(se.name)) return false; }
                     else if (sfid == 5 && sft == 5) { if (!tr.ReadZigZag32(se.numChildren)) return false; }
                     else if (sfid == 6 && sft == 5) { if (!tr.ReadZigZag32(se.convertedType)) return false; }
+                    else if (sfid == 7 && sft == 5) { if (!tr.ReadZigZag32(se.scale)) return false; }
+                    else if (sfid == 10 && sft == 12) {
+                        // LogicalType union: STRING 1, DECIMAL 5 {scale, precision}, DATE 6, TIME 7 / TIMESTAMP 8
+                        // {isAdjustedToUTC, unit: MILLIS 1 | MICROS 2 | NANOS 3}, INTEGER 10 {bitWidth, isSigned}
+                        int16_t lLast = 0;
+                        for (;;) {
+                            int16_t lfid = 0; uint8_t lft = 0;
+                            if (!tr.ReadFieldHeader(lLast, lfid, lft)) return false;
+                            if (lft == 0) break;
+                            if (lft != 12) { if (!tr.SkipValue(lft)) return false; continue; }
+                            int16_t iLast = 0;
+                            int unit = 0;
+                            bool isSigned = true;
+                            for (;;) {
+                                int16_t ifid = 0; uint8_t ift = 0;
+                                if (!tr.ReadFieldHeader(iLast, ifid, ift)) return false;
+                                if (ift == 0) break;
+                                if (lfid == 5 && ifid == 1 && ift == 5) { if (!tr.ReadZigZag32(se.scale)) return false; }
+                                else if ((lfid == 7 || lfid == 8) && ifid == 2 && ift == 12) {
+                                    int16_t uLast = 0;
+                                    for (;;) {
+                                        int16_t ufid = 0; uint8_t uft = 0;
+                                        if (!tr.ReadFieldHeader(uLast, ufid, uft)) return false;
+                                        if (uft == 0) break;
+                                        unit = ufid;
+                                        if (!tr.SkipValue(uft)) return false;
+                                    }
+                                } else if (lfid == 10 && ifid == 2 && (ift == 1 || ift == 2)) {
+                                    isSigned = (ift == 1); // compact protocol: the bool is the field type
+                                } else if (!tr.SkipValue(ift)) {
+                                    return false;
+                                }
+                            }
+                            if (lfid == 1) se.logicalString = true;
+                            else if (lfid == 5) se.logical = kPqDecimal;
+                            else if (lfid == 6) se.logical = kPqDate;
+                            else if (lfid == 7) se.logical = (unit == 1) ? kPqTimeMs : (unit == 2) ? kPqTimeUs : (unit == 3) ? kPqTimeNs : kPqNone;
+                            else if (lfid == 8) se.logical = (unit == 1) ? kPqTsMs : (unit == 2) ? kPqTsUs : (unit == 3) ? kPqTsNs : kPqNone;
+                            else if (lfid == 10 && !isSigned) se.logical = kPqUint;
+                        }
+                    }
                     else { if (!tr.SkipValue(sft)) return false; }
+                }
+                if (se.logical == kPqNone) {
+                    switch (se.convertedType) {
+                        case 5:  se.logical = kPqDecimal; break;
+                        case 6:  se.logical = kPqDate; break;
+                        case 7:  se.logical = kPqTimeMs; break;
+                        case 8:  se.logical = kPqTimeUs; break;
+                        case 9:  se.logical = kPqTsMs; break;
+                        case 10: se.logical = kPqTsUs; break;
+                        case 11: case 12: case 13: case 14: se.logical = kPqUint; break;
+                        default: break;
+                    }
                 }
                 out.schema.push_back(std::move(se));
             }
@@ -594,9 +746,30 @@ struct LeafColDesc {
     int32_t typeLength = 0;
     int32_t repType = 0;
     int32_t convType = -1;
+    int logical = kPqNone;
+    int32_t scale = 0;
     int maxDefLevel = 0;
     int maxRepLevel = 0;
 };
+
+// A column value from its plain bytes: logical types (dates, times, timestamps, decimals, unsigned) shown as such
+inline std::wstring FormatColValue(const std::string& bytes, const LeafColDesc& col) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(bytes.data());
+    if (col.physType == 1 && bytes.size() >= 4 && col.logical != kPqNone)
+        return FormatPqLogicalInt(static_cast<int32_t>(RdU32LE(p)), col.logical, col.scale, false);
+    if (col.physType == 2 && bytes.size() >= 8 && col.logical != kPqNone)
+        return FormatPqLogicalInt(static_cast<int64_t>(RdU64LE(p)), col.logical, col.scale, true);
+    if ((col.physType == 6 || col.physType == 7) && col.logical == kPqDecimal) return FormatPqDecimalBytes(bytes, col.scale);
+    if (col.physType == 3 && bytes.size() >= 12) { // INT96: nanoseconds of the day, then the Julian day
+        const uint64_t nanos = RdU64LE(p);
+        const int64_t jday = static_cast<int32_t>(RdU32LE(p + 8));
+        const int64_t days = jday - 2440588LL;
+        if (nanos < 86400000000000ULL && days > -1000000 && days < 1000000) {
+            return FormatPqClock(days * 86400LL * 1000000000LL + static_cast<int64_t>(nanos), 1000000000, 9, true);
+        }
+    }
+    return FormatRawStatValue(bytes, col.physType, col.convType);
+}
 
 inline void CollectLeafColumns(
     const std::vector<SchemaElem>& schema,
@@ -624,7 +797,9 @@ inline void CollectLeafColumns(
         lc.physType = se.type;
         lc.typeLength = se.typeLength;
         lc.repType = se.repetitionType;
-        lc.convType = se.convertedType;
+        lc.convType = (se.convertedType < 0 && se.logicalString) ? 0 : se.convertedType;
+        lc.logical = se.logical;
+        lc.scale = se.scale;
         lc.maxDefLevel = nextDef;
         lc.maxRepLevel = nextRep;
         outLeaves.push_back(std::move(lc));
@@ -926,7 +1101,7 @@ inline bool DecodeByteStreamSplit(
         for (size_t b = 0; b < elemW; ++b) {
             tmp[b] = static_cast<char>(base[b * nonNullCount + i]);
         }
-        outVals.push_back(FormatRawStatValue(tmp, col.physType, col.convType));
+        outVals.push_back(FormatColValue(tmp, col));
     }
     ioPos += nonNullCount * elemW;
     return true;
@@ -954,19 +1129,17 @@ inline bool DecodePlainValues(
             if (ioPos + 4 > len) break;
             int32_t v = static_cast<int32_t>(RdU32LE(buf + ioPos));
             ioPos += 4;
-            outVals.push_back(std::to_wstring(v));
+            outVals.push_back(FormatPqLogicalInt(v, col.logical, col.scale, false));
         } else if (col.physType == 2) {
             if (ioPos + 8 > len) break;
             int64_t v = static_cast<int64_t>(RdU64LE(buf + ioPos));
             ioPos += 8;
-            outVals.push_back(std::to_wstring(v));
+            outVals.push_back(FormatPqLogicalInt(v, col.logical, col.scale, true));
         } else if (col.physType == 3) {
             if (ioPos + 12 > len) break;
-            uint64_t nanos = RdU64LE(buf + ioPos);
-            uint32_t jday = RdU32LE(buf + ioPos + 8);
+            const std::string int96(reinterpret_cast<const char*>(buf + ioPos), 12);
             ioPos += 12;
-            int64_t unixSec = (static_cast<int64_t>(jday) - 2440588LL) * 86400LL + static_cast<int64_t>(nanos / 1000000000ULL);
-            outVals.push_back(std::to_wstring(unixSec));
+            outVals.push_back(FormatColValue(int96, col)); // a timestamp with its nanoseconds
         } else if (col.physType == 4) {
             if (ioPos + 4 > len) break;
             float f = 0.0f;
@@ -990,13 +1163,13 @@ inline bool DecodePlainValues(
             if (slen > len - ioPos) break;
             std::string s(reinterpret_cast<const char*>(buf + ioPos), slen);
             ioPos += slen;
-            outVals.push_back(FormatRawStatValue(s, 6, col.convType));
+            outVals.push_back(FormatColValue(s, col));
         } else if (col.physType == 7 && col.typeLength > 0) {
             size_t fl = static_cast<size_t>(col.typeLength);
             if (ioPos + fl > len) break;
             std::string s(reinterpret_cast<const char*>(buf + ioPos), fl);
             ioPos += fl;
-            outVals.push_back(FormatRawStatValue(s, 7, col.convType));
+            outVals.push_back(FormatColValue(s, col));
         } else {
             break;
         }
@@ -1218,8 +1391,8 @@ inline bool DecodeColumnPreviewSlice(
             if (encOk) {
                 nonNullVals.reserve(ints.size());
                 for (int64_t iv : ints) {
-                    if (leaf.physType == 1) nonNullVals.push_back(std::to_wstring(static_cast<int32_t>(iv)));
-                    else nonNullVals.push_back(std::to_wstring(iv));
+                    nonNullVals.push_back(FormatPqLogicalInt(leaf.physType == 1 ? static_cast<int32_t>(iv) : iv, leaf.logical, leaf.scale,
+                                                             leaf.physType == 2));
                 }
             }
         } else if (ph.encoding == 6 && leaf.physType == 6) { // DELTA_LENGTH_BYTE_ARRAY
@@ -1315,10 +1488,10 @@ inline bool BuildParquetDocument(
                 totalUncomp += cm.totalUncompressedSize;
                 if (cm.stats.nullCount >= 0) { totalNulls += cm.stats.nullCount; hasNulls = true; }
                 if (minStr.empty() && cm.stats.hasMin) {
-                    minStr = FormatRawStatValue(cm.stats.minRaw, lc.physType, lc.convType);
+                    minStr = FormatColValue(cm.stats.minRaw, lc);
                 }
                 if (maxStr.empty() && cm.stats.hasMax) {
-                    maxStr = FormatRawStatValue(cm.stats.maxRaw, lc.physType, lc.convType);
+                    maxStr = FormatColValue(cm.stats.maxRaw, lc);
                 }
             }
         }

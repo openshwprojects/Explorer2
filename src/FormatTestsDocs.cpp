@@ -1028,6 +1028,78 @@ static std::vector<uint8_t> BuildParquetFile(
     return out;
 }
 
+// Parquet columns whose numbers stand for something else, one row: DATE (INT32, logicalType DATE),
+// TIMESTAMP(MICROS) (INT64, logicalType TIMESTAMP {isAdjustedToUTC, unit MICROS}), DECIMAL(9,2) as INT32 with the
+// old convertedType + scale, and DECIMAL(9,3) as FIXED_LEN_BYTE_ARRAY(4) with logicalType DECIMAL {scale, precision}
+static std::vector<uint8_t> BuildParquetLogicalFile() {
+    std::vector<uint8_t> out;
+    AppendStr(out, "PAR1");
+    auto appendDataPage = [&](const std::vector<uint8_t>& plainBytes) -> std::pair<int64_t, int64_t> {
+        const int64_t pageOff = static_cast<int64_t>(out.size());
+        ThriftCompactWriter ph;
+        ph.WriteI32(1, 0);
+        ph.WriteI32(2, static_cast<int32_t>(plainBytes.size()));
+        ph.WriteI32(3, static_cast<int32_t>(plainBytes.size()));
+        ph.BeginStructField(5);
+        ph.WriteI32(1, 1); ph.WriteI32(2, 0); ph.WriteI32(3, 0); ph.WriteI32(4, 0);
+        ph.EndStruct();
+        ph.EndStruct();
+        AppendBytes(out, ph.buf.data(), ph.buf.size());
+        AppendBytes(out, plainBytes.data(), plainBytes.size());
+        return { pageOff, static_cast<int64_t>(out.size()) - pageOff };
+    };
+    std::vector<uint8_t> cDate; AppendI32LE(cDate, 19723);                  // 2024-01-01
+    std::vector<uint8_t> cTs;   AppendI64LE(cTs, 1704112496789012LL);       // 2024-01-01 12:34:56.789012
+    std::vector<uint8_t> cDec;  AppendI32LE(cDec, -12345);                  // -123.45
+    const std::vector<uint8_t> cFix = { 0x00, 0x12, 0xD6, 0x87 };           // 1234567 -> 1234.567
+    const auto p0 = appendDataPage(cDate), p1 = appendDataPage(cTs), p2 = appendDataPage(cDec), p3 = appendDataPage(cFix);
+
+    ThriftCompactWriter fm;
+    fm.WriteI32(1, 2);
+    fm.BeginList(2, 12, 5);
+    fm.BeginListElemStruct(); fm.WriteBinary(4, "orders"); fm.WriteI32(5, 4); fm.EndStruct();
+    fm.BeginListElemStruct(); fm.WriteI32(1, 1); fm.WriteI32(3, 0); fm.WriteBinary(4, "day");
+    fm.BeginStructField(10); fm.BeginStructField(6); fm.EndStruct(); fm.EndStruct(); fm.EndStruct();
+    fm.BeginListElemStruct(); fm.WriteI32(1, 2); fm.WriteI32(3, 0); fm.WriteBinary(4, "at");
+    fm.BeginStructField(10); fm.BeginStructField(8); fm.FieldHdr(1, 1); fm.BeginStructField(2); fm.BeginStructField(2); fm.EndStruct();
+    fm.EndStruct(); fm.EndStruct(); fm.EndStruct(); fm.EndStruct();
+    fm.BeginListElemStruct(); fm.WriteI32(1, 1); fm.WriteI32(3, 0); fm.WriteBinary(4, "amount"); fm.WriteI32(6, 5); fm.WriteI32(7, 2);
+    fm.WriteI32(8, 9); fm.EndStruct();
+    fm.BeginListElemStruct(); fm.WriteI32(1, 7); fm.WriteI32(2, 4); fm.WriteI32(3, 0); fm.WriteBinary(4, "weight");
+    fm.BeginStructField(10); fm.BeginStructField(5); fm.WriteI32(1, 3); fm.WriteI32(2, 9); fm.EndStruct(); fm.EndStruct(); fm.EndStruct();
+    fm.WriteI64(3, 1);
+    fm.BeginList(4, 12, 1);
+    fm.BeginListElemStruct();
+    fm.BeginList(1, 12, 4);
+    auto writeChunk = [&](int32_t physType, std::string_view colName, std::pair<int64_t, int64_t> pg) {
+        fm.BeginListElemStruct();
+        fm.WriteI64(2, pg.first);
+        fm.BeginStructField(3);
+        fm.WriteI32(1, physType);
+        fm.BeginList(2, 5, 1); fm.WriteZigZag32(0);
+        fm.BeginList(3, 8, 1); fm.WriteVarint(colName.size()); AppendStr(fm.buf, colName);
+        fm.WriteI32(4, 0);
+        fm.WriteI64(5, 1);
+        fm.WriteI64(6, pg.second);
+        fm.WriteI64(7, pg.second);
+        fm.WriteI64(9, pg.first);
+        fm.EndStruct();
+        fm.EndStruct();
+    };
+    writeChunk(1, "day", p0);
+    writeChunk(2, "at", p1);
+    writeChunk(1, "amount", p2);
+    writeChunk(7, "weight", p3);
+    fm.WriteI64(2, p0.second + p1.second + p2.second + p3.second);
+    fm.WriteI64(3, 1);
+    fm.EndStruct();
+    fm.EndStruct();
+    AppendBytes(out, fm.buf.data(), fm.buf.size());
+    AppendU32LE(out, static_cast<uint32_t>(fm.buf.size()));
+    AppendStr(out, "PAR1");
+    return out;
+}
+
 // 4. Apache Avro OCF (.avro — "null" and "deflate" codecs)
 static void AppendAvroZigZag(std::vector<uint8_t>& b, int64_t v) {
     uint64_t zz = (static_cast<uint64_t>(v) << 1) ^ static_cast<uint64_t>(v >> 63);
@@ -2586,6 +2658,18 @@ void RunFormatTestsDocs(TestCounter& tc) {
                   HashParsedDoc(dA) != HashParsedDoc(dB) &&
                   InspectFails(pBad),
             L"DocsOffice.Parquet.ThriftFooterAndPlainPages");
+
+        // Logical types shown as what they stand for, not as raw integers
+        std::wstring pL = tmp.Write(L"orders_logical.parquet", BuildParquetLogicalFile());
+        ParsedOfficeDocument dL;
+        const bool okL = SpreadsheetDocViewer::InspectOfficeFile(pL, dL) && dL.valid;
+        const bool date = SheetContains(dL, L"Parquet_Data_Preview", L"2024-01-01") && !SheetContains(dL, L"Parquet_Data_Preview", L"19723");
+        const bool ts = SheetContains(dL, L"Parquet_Data_Preview", L"2024-01-01 12:34:56.789012");
+        const bool dec = SheetContains(dL, L"Parquet_Data_Preview", L"-123.45");
+        const bool fix = SheetContains(dL, L"Parquet_Data_Preview", L"1234.567");
+        tc.Record(okL && date && ts && dec && fix, L"DocsOffice.Parquet.LogicalDateTimestampDecimal",
+                  L"ok=" + std::to_wstring(okL) + L" date=" + std::to_wstring(date) + L" ts=" + std::to_wstring(ts) +
+                  L" dec=" + std::to_wstring(dec) + L" fix=" + std::to_wstring(fix));
     }
 
     // ------------------------------------------------------------------------
