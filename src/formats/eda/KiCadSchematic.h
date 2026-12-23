@@ -278,6 +278,76 @@ inline bool ParseKiCadSchematic(std::string_view txt, ParsedEdaBoard& out) {
             continue;
         }
 
+        // Hierarchical sheet: its box, name and file (KiCad 6 "Sheet name" / "Sheet file", 7+ "Sheetname" / "Sheetfile")
+        // and its pins; without it the root sheet of a hierarchical design showed almost nothing
+        if (isSch && kw == "sheet") {
+            size_t closeP = FindMatchingParen(txt, openP);
+            if (closeP == std::string_view::npos) break;
+            std::string_view blk = txt.substr(openP, closeP - openP + 1);
+            float sx = 0.0f, sy = 0.0f, sw = 0.0f, sh = 0.0f;
+            if (ExtractSExprFloats(blk, "(at ", sx, sy) && ExtractSExprFloats(blk, "(size ", sw, sh) && sw > 0.0f && sh > 0.0f) {
+                const float x0 = sx, y0 = -sy, x1 = sx + sw, y1 = -(sy + sh);
+                out.traces.push_back({ x0, y0, x1, y0, 0.30f, EdaLayerId::SchSymbol, 0 });
+                out.traces.push_back({ x1, y0, x1, y1, 0.30f, EdaLayerId::SchSymbol, 0 });
+                out.traces.push_back({ x1, y1, x0, y1, 0.30f, EdaLayerId::SchSymbol, 0 });
+                out.traces.push_back({ x0, y1, x0, y0, 0.30f, EdaLayerId::SchSymbol, 0 });
+                std::string sheetName = ExtractSExprQuotedOrAtom(blk, "(property \"Sheetname\" ");
+                if (sheetName.empty()) sheetName = ExtractSExprQuotedOrAtom(blk, "(property \"Sheet name\" ");
+                std::string sheetFile = ExtractSExprQuotedOrAtom(blk, "(property \"Sheetfile\" ");
+                if (sheetFile.empty()) sheetFile = ExtractSExprQuotedOrAtom(blk, "(property \"Sheet file\" ");
+                if (out.labels.size() < 2048) {
+                    if (!sheetName.empty()) out.labels.push_back({ x0, y0 + 1.0f, 1.3f, EdaLayerId::SchLabel, PathUtils::Utf8ToWide(sheetName) });
+                    if (!sheetFile.empty()) out.labels.push_back({ x0, y1 - 1.8f, 1.0f, EdaLayerId::SchLabel, L"File: " + PathUtils::Utf8ToWide(sheetFile) });
+                }
+                // (pin "NAME" input (at x y angle) ...): a small square on the edge, the name inside the box
+                for (size_t pp = blk.find("(pin "); pp != std::string_view::npos; pp = blk.find("(pin ", pp + 5)) {
+                    const size_t pe = FindMatchingParen(blk, pp);
+                    if (pe == std::string_view::npos) break;
+                    const std::string_view pinBlk = blk.substr(pp, pe - pp + 1);
+                    float px = 0.0f, py = 0.0f, pa = 0.0f;
+                    if (!ExtractSExprFloats(pinBlk, "(at ", px, py, &pa)) continue;
+                    const float cx = px, cy = -py, r = 0.5f;
+                    out.traces.push_back({ cx - r, cy - r, cx + r, cy - r, 0.20f, EdaLayerId::SchWire, 0 });
+                    out.traces.push_back({ cx + r, cy - r, cx + r, cy + r, 0.20f, EdaLayerId::SchWire, 0 });
+                    out.traces.push_back({ cx + r, cy + r, cx - r, cy + r, 0.20f, EdaLayerId::SchWire, 0 });
+                    out.traces.push_back({ cx - r, cy + r, cx - r, cy - r, 0.20f, EdaLayerId::SchWire, 0 });
+                    const std::string pinName = ExtractSExprQuotedOrAtom(pinBlk, "(pin ");
+                    if (!pinName.empty() && out.labels.size() < 2048) {
+                        const bool onRight = std::fabs(px - (sx + sw)) < std::fabs(px - sx);
+                        const float lx = onRight ? cx - 1.0f - 0.75f * static_cast<float>(pinName.size()) : cx + 1.0f;
+                        out.labels.push_back({ lx, cy + 0.35f, 1.0f, EdaLayerId::SchLabel, PathUtils::Utf8ToWide(pinName) });
+                    }
+                }
+            }
+            pos = closeP + 1;
+            continue;
+        }
+
+        if (isSch && kw == "no_connect") { // an X on the pin
+            size_t closeP = FindMatchingParen(txt, openP);
+            if (closeP == std::string_view::npos) break;
+            float nx = 0.0f, ny = 0.0f;
+            if (ExtractSExprFloats(txt.substr(openP, closeP - openP + 1), "(at ", nx, ny)) {
+                const float r = 0.65f;
+                out.traces.push_back({ nx - r, -ny - r, nx + r, -ny + r, 0.25f, EdaLayerId::SchWire, 0 });
+                out.traces.push_back({ nx - r, -ny + r, nx + r, -ny - r, 0.25f, EdaLayerId::SchWire, 0 });
+            }
+            pos = closeP + 1;
+            continue;
+        }
+
+        if (isSch && kw == "bus_entry") { // (bus_entry (at x y) (size dx dy)): the slanted stub between bus and wire
+            size_t closeP = FindMatchingParen(txt, openP);
+            if (closeP == std::string_view::npos) break;
+            const std::string_view blk = txt.substr(openP, closeP - openP + 1);
+            float bx = 0.0f, by = 0.0f, dx = 0.0f, dy = 0.0f;
+            if (ExtractSExprFloats(blk, "(at ", bx, by) && ExtractSExprFloats(blk, "(size ", dx, dy)) {
+                out.traces.push_back({ bx, -by, bx + dx, -(by + dy), 0.30f, EdaLayerId::SchWire, 0 });
+            }
+            pos = closeP + 1;
+            continue;
+        }
+
         if (isSch && kw == "junction") {
             size_t closeP = FindMatchingParen(txt, openP);
             if (closeP == std::string_view::npos) break;

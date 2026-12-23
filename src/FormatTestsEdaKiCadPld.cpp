@@ -274,6 +274,37 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
                   L" nets=" + std::to_wstring(zb.netCount));
     }
 
+    // 8. KiCad schematic: a hierarchical sheet (box, name, file, pin), a no-connect cross and a bus entry
+    {
+        const char* sch =
+            "(kicad_sch (version 20230121) (generator eeschema)\n"
+            "  (lib_symbols)\n"
+            "  (sheet (at 20 30) (size 40 25) (fields_autoplaced)\n"
+            "    (stroke (width 0.1524) (type solid)) (fill (color 0 0 0 0.0000)) (uuid \"a1\")\n"
+            "    (property \"Sheetname\" \"Power Supply\" (at 20 29.3 0))\n"
+            "    (property \"Sheetfile\" \"power.kicad_sch\" (at 20 55.6 0))\n"
+            "    (pin \"VBUS\" input (at 20 40 180) (uuid \"b2\"))\n"
+            "  )\n"
+            "  (no_connect (at 100 50) (uuid \"c3\"))\n"
+            "  (bus_entry (at 120 60) (size 2.54 2.54) (stroke (width 0)) (uuid \"d4\"))\n"
+            "  (wire (pts (xy 0 0) (xy 10 0)) (stroke (width 0)) (uuid \"e5\"))\n"
+            ")\n";
+        ParsedEdaBoard sb;
+        const bool okS = EdaViewer::InspectEdaFile(writeText(L"root.kicad_sch", sch), sb) && sb.valid;
+        auto hasSeg = [&](float ax, float ay, float bx, float by) {
+            for (const auto& t : sb.traces) {
+                if (std::fabs(t.x1 - ax) < 0.01f && std::fabs(t.y1 - ay) < 0.01f && std::fabs(t.x2 - bx) < 0.01f && std::fabs(t.y2 - by) < 0.01f) return true;
+            }
+            return false;
+        };
+        const bool sheetOk = hasSeg(20, -30, 60, -30) && BoardHasLabel(sb, L"Power Supply") && BoardHasLabel(sb, L"power.kicad_sch") &&
+                             BoardHasLabel(sb, L"VBUS");
+        const bool ncOk = hasSeg(99.35f, -50.65f, 100.65f, -49.35f);
+        const bool busOk = hasSeg(120, -60, 122.54f, -62.54f);
+        tc.Record(okS && sheetOk && ncOk && busOk, L"Stage15.EDA.KiCadSch_HierarchicalSheetNoConnectBusEntry",
+                  L"sheet=" + std::to_wstring(sheetOk) + L" nc=" + std::to_wstring(ncOk) + L" bus=" + std::to_wstring(busOk));
+    }
+
     // 7. VCD past the events kept per signal: a clock with 20000 changes ends the time axis where its first change was
     //    left out (and says so), instead of drawing it flat over the rest of the simulation
     {
