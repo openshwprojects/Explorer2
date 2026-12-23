@@ -89,6 +89,7 @@ a drawing wider than 16,384 dots. The checksums in the tests come from libtiff's
 
 `docs/djvu_*_made_by_djvulibre.djvu` were put together with the tools of DjVuLibre 3.5.27 from
 pictures and texts made for the test; the checksums are of the pages as its `ddjvu` shows them.
+`docs/djvu_fax_letters.djvu` holds fax Group 4 strips packed by libtiff; the checksums are of the drawn picture.
 
 ## Adding a sample
 

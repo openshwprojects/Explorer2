@@ -2,9 +2,10 @@
 // DjVuPage.h — DjVu documents: pages, their text and their outline (.djvu / .djv)
 //
 // A page is put together from layers: a mask of the text, packed with JB2 (Sjbz, with letter shapes shared by
-// several pages in Djbz), pictures packed with IW44 wavelets for the paper (BG44) and the ink (FG44), a list of
-// ink colours (FGbz) and, rarely, JPEG pictures (BGjp, FGjp). Page text (TXTz), the directory of a book (DIRM),
-// notes (ANTz) and the outline (NAVM) are packed with BZZ. All of these rest on one arithmetic coder, "ZP".
+// several pages in Djbz) or, rarely, like a Group 4 fax (Smmr), pictures packed with IW44 wavelets for the paper (BG44)
+// and the ink (FG44), a list of ink colours (FGbz) and, rarely, JPEG pictures (BGjp, FGjp). Page text (TXTz), the
+// directory of a book (DIRM), notes (ANTz) and the outline (NAVM) are packed with BZZ. JB2, IW44 and BZZ rest on one
+// arithmetic coder, "ZP".
 // Rows of pictures and masks run from the bottom up, as in the format.
 
 namespace Formats {
@@ -639,6 +640,50 @@ public:
         const bool fine = ReadRecords(shared);
         m_zp = nullptr;
         return fine || !m_marks.empty() || !m_library.empty();
+    }
+
+    // Reads a page's mask that is packed like a Group 4 fax (Smmr). It becomes one shape as large as the page.
+    bool ReadFax(const uint8_t* data, size_t size) {
+        if (size < 10 || data[0] != 'M' || data[1] != 'M' || data[2] != 'R' || data[3] > 3) return false;
+        const bool inverted = (data[3] & 1) != 0;
+        const bool strips = (data[3] & 2) != 0;     // each with its length in front, and packed on its own
+        auto two = [&](size_t at) { return data[at] << 8 | data[at + 1]; };
+        const int w = two(4), h = two(6);
+        const int stripRows = strips ? two(8) : h;
+        if (w == 0 || h == 0 || stripRows == 0 || static_cast<uint64_t>(w) * h > 600ULL * 1000 * 1000) return false;
+        auto s = std::make_shared<Shape>();
+        s->width = w;
+        s->height = h;
+        s->stride = (static_cast<size_t>(w) + 7) / 8;
+        s->bits.resize(s->stride * h);
+        const uint8_t lastByte = static_cast<uint8_t>(0xFF00 >> (((w - 1) & 7) + 1));
+        std::vector<uint8_t> strip;
+        size_t at = strips ? 10 : 8;
+        bool any = false;
+        for (int y = 0; y < h && at < size; y += stripRows) {
+            size_t length = size - at;
+            if (strips) {
+                if (length < 4) break;
+                const size_t told = static_cast<size_t>(two(at)) << 16 | static_cast<size_t>(two(at + 2));
+                at += 4;
+                length = std::min(told, length - 4);
+            }
+            const int got = ::Explorer2::Fax::Decode(::Explorer2::Fax::Coding::Group4, data + at, length, false, w, std::min(stripRows, h - y), strip);
+            for (int r = 0; r < got; ++r) {
+                const uint8_t* from = strip.data() + static_cast<size_t>(r) * s->stride;
+                uint8_t* to = s->bits.data() + static_cast<size_t>(h - 1 - y - r) * s->stride;
+                for (size_t i = 0; i < s->stride; ++i) to[i] = static_cast<uint8_t>(inverted ? ~from[i] : from[i]);
+                to[s->stride - 1] &= lastByte;
+            }
+            any = any || got > 0;
+            at += length;
+        }
+        if (!any) return false;
+        m_width = w;
+        m_height = h;
+        m_marks.push_back({ 0, 0, static_cast<uint32_t>(m_shapes.size()) });
+        m_shapes.push_back(std::move(s));
+        return true;
     }
 
     int Width() const { return m_width; }
@@ -1448,13 +1493,13 @@ public:
         PageLayers layers;
         WaveletPicture paper, ink;
         bool hasInfo = false;
-        bool faxed = false;
         const std::vector<uint8_t>* mask = nullptr;
+        const std::vector<uint8_t>* fax = nullptr;
         std::vector<const std::vector<uint8_t>*> shared;
         for (const auto& [id, data] : chunks) {
             if (id == "INFO" && !hasInfo) hasInfo = layers.info.Read(data.data(), data.size());
             else if (id == "Sjbz" && !mask) mask = &data;
-            else if (id == "Smmr") faxed = true;
+            else if (id == "Smmr" && !fax) fax = &data;
             else if (id == "Djbz") shared.push_back(&data);
             else if (id == "FGbz" && layers.inks.bgr.empty()) layers.inks.Read(data.data(), data.size());
             else if (id == "BG44" || id == "PM44" || id == "BM44") paper.AddPart(data.data(), data.size());
@@ -1462,8 +1507,6 @@ public:
             else if (id == "BGjp" && readJpeg && layers.paper.Empty()) readJpeg(data.data(), data.size(), layers.paper);
             else if (id == "FGjp" && readJpeg && layers.ink.Empty()) readJpeg(data.data(), data.size(), layers.ink);
         }
-        // The letters as a fax picture cannot be read yet, and the bare paper would look like an empty page
-        if (faxed && !mask) return false;
         if (mask) {
             // A list of shapes can build on the next one (a page's own list on the one it shares)
             std::unique_ptr<LetterMask> known;
@@ -1472,6 +1515,8 @@ public:
                 if (list->Read(shared[i]->data(), shared[i]->size(), known.get())) known = std::move(list);
             }
             layers.mask.Read(mask->data(), mask->size(), known.get());
+        } else if (fax && !layers.mask.ReadFax(fax->data(), fax->size())) {
+            return false;           // the bare paper would look like an empty page
         }
         if (!paper.Empty()) {
             const int across = static_cast<int>(std::min<uint32_t>(wantedWidth, 65535));

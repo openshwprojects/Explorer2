@@ -2334,7 +2334,28 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
                       L"DocsSystem.DjVu.JpegPaper", std::to_wstring(w) + L"x" + std::to_wstring(h));
         }
 
-        // Letters stored as a fax picture cannot be read: such a page is refused, not shown as empty paper
+        // Letters stored like a fax picture, in strips; the second time with the flag that swaps ink and paper
+        {
+            std::vector<uint8_t> page;
+            PathUtils::ReadFileBytes(TestDataDir() + L"\\docs\\djvu_fax_letters.djvu", 1024 * 1024, page);
+            const uint8_t mmr[4] = { 'M', 'M', 'R', 2 };
+            const auto at = std::search(page.begin(), page.end(), mmr, mmr + 4);
+            bool ok = at != page.end();
+            const std::wstring path = dir + L"\\fax_letters_shown.djvu";
+            uint32_t crc[2] = {}, w = 0, h = 0;
+            for (int swapped = 0; ok && swapped < 2; ++swapped) {
+                at[3] = static_cast<uint8_t>(2 + swapped);
+                PathUtils::WriteFileBytes(path, page.data(), page.size());
+                std::vector<uint8_t> bgra;
+                ok = PdfViewer::RenderPdfPageToBgra(path, 0, 420, bgra, w, h) && w == 420 && h == 130;
+                crc[swapped] = Checksum::Crc32(bgra.data(), bgra.size());
+            }
+            DeleteFileW(path.c_str());
+            tc.Record(ok && crc[0] == 0xCC240424u && crc[1] == 0x26C3650Au, L"DocsSystem.DjVu.FaxLetters",
+                      std::to_wstring(crc[0]) + L" " + std::to_wstring(crc[1]));
+        }
+
+        // Letters stored like a fax picture that cannot be read: such a page is refused, not shown as empty paper
         {
             std::vector<uint8_t> page;
             PathUtils::ReadFileBytes(TestDataDir() + L"\\docs\\djvu_jpeg_paper_made_by_djvulibre.djvu", 1024 * 1024, page);

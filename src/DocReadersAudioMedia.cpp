@@ -5,6 +5,7 @@
 #include "ReaderGuard.h"
 #include "PathUtils.h"
 #include "ZipDeflate.h"
+#include "FaxDecoder.h"
 #include "Ole2Compound.h"
 #ifdef _WIN32
 #include <wincrypt.h>

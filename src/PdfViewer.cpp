@@ -1,6 +1,7 @@
 #include "PdfViewer.h"
 #include "ReaderGuard.h"
 #include "ZipDeflate.h"
+#include "FaxDecoder.h"
 #include "PathUtils.h"
 #include "ThemeColors.h"
 #include "FileEngine.h"
