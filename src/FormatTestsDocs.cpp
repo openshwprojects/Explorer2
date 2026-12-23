@@ -1462,6 +1462,103 @@ static std::vector<uint8_t> BuildTfLiteModel(std::string_view tensorName, int32_
     return fb.buf;
 }
 
+// A quantized TFLite model: operators past the old short name list (GELU = 150 behind the deprecated 127 placeholder,
+// RESIZE_NEAREST_NEIGHBOR = 97), an INT8 input with scale / zero point, a UINT16 output (type 16), the subgraph's
+// inputs and outputs, a signature def and a min_runtime_version metadata entry
+static std::vector<uint8_t> BuildTfLiteQuantModel() {
+    ForwardFbBuilder fb("TFL3");
+    auto model = fb.EmitTable(8, { {0, 4}, {1, 4}, {2, 4}, {3, 4}, {4, 4}, {6, 4}, {7, 4} });
+    fb.PatchRoot(model.tablePos);
+    PutU32LE(fb.buf.data() + model.slotAddrs[0], 3);
+    fb.PatchUOffset(model.slotAddrs[3], fb.EmitString("quant"));
+
+    auto [ocVec, ocSlot0] = fb.EmitOffsetVec(2);
+    fb.PatchUOffset(model.slotAddrs[1], ocVec);
+    auto ocA = fb.EmitTable(4, { {0, 1}, {3, 4} });
+    fb.PatchUOffset(ocSlot0, ocA.tablePos);
+    fb.buf[ocA.slotAddrs[0]] = 127; // PLACEHOLDER_FOR_GREATER_OP_CODES
+    PutU32LE(fb.buf.data() + ocA.slotAddrs[3], 150);
+    auto ocB = fb.EmitTable(4, { {0, 1} });
+    fb.PatchUOffset(ocSlot0 + 4, ocB.tablePos);
+    fb.buf[ocB.slotAddrs[0]] = 97;
+
+    auto [bufVec, bufSlot0] = fb.EmitOffsetVec(2);
+    fb.PatchUOffset(model.slotAddrs[4], bufVec);
+    auto b0 = fb.EmitTable(1, {});
+    fb.PatchUOffset(bufSlot0, b0.tablePos);
+    auto b1 = fb.EmitTable(1, { {0, 4} });
+    fb.PatchUOffset(bufSlot0 + 4, b1.tablePos);
+    const char ver[] = "1.14.0";
+    fb.PatchUOffset(b1.slotAddrs[0], fb.EmitBytesVec(reinterpret_cast<const uint8_t*>(ver), 7)); // with its NUL
+
+    auto [sgVec, sgSlot0] = fb.EmitOffsetVec(1);
+    fb.PatchUOffset(model.slotAddrs[2], sgVec);
+    auto sg = fb.EmitTable(5, { {0, 4}, {1, 4}, {2, 4}, {3, 4}, {4, 4} });
+    fb.PatchUOffset(sgSlot0, sg.tablePos);
+    fb.PatchUOffset(sg.slotAddrs[4], fb.EmitString("main"));
+    fb.PatchUOffset(sg.slotAddrs[1], fb.EmitI32Vec({ 0 }));
+    fb.PatchUOffset(sg.slotAddrs[2], fb.EmitI32Vec({ 1 }));
+
+    auto [tVec, tSlot0] = fb.EmitOffsetVec(2);
+    fb.PatchUOffset(sg.slotAddrs[0], tVec);
+    auto t0 = fb.EmitTable(5, { {0, 4}, {1, 1}, {3, 4}, {4, 4} });
+    fb.PatchUOffset(tSlot0, t0.tablePos);
+    fb.PatchUOffset(t0.slotAddrs[0], fb.EmitI32Vec({ 1, 8 }));
+    fb.buf[t0.slotAddrs[1]] = 9; // INT8
+    fb.PatchUOffset(t0.slotAddrs[3], fb.EmitString("input"));
+    auto q = fb.EmitTable(6, { {2, 4}, {3, 4} });
+    fb.PatchUOffset(t0.slotAddrs[4], q.tablePos);
+    fb.Align(4);
+    const size_t scaleVec = fb.buf.size();
+    AppendU32LE(fb.buf, 1);
+    AppendF32LE(fb.buf, 0.5f);
+    fb.PatchUOffset(q.slotAddrs[2], scaleVec);
+    while (((fb.buf.size() + 4) % 8) != 0) fb.buf.push_back(0);
+    const size_t zeroVec = fb.buf.size();
+    AppendU32LE(fb.buf, 1);
+    AppendI64LE(fb.buf, -3);
+    fb.PatchUOffset(q.slotAddrs[3], zeroVec);
+    auto t1 = fb.EmitTable(4, { {0, 4}, {1, 1}, {3, 4} });
+    fb.PatchUOffset(tSlot0 + 4, t1.tablePos);
+    fb.PatchUOffset(t1.slotAddrs[0], fb.EmitI32Vec({ 1, 8 }));
+    fb.buf[t1.slotAddrs[1]] = 16; // UINT16
+    fb.PatchUOffset(t1.slotAddrs[3], fb.EmitString("output"));
+
+    auto [opVec, opSlot0] = fb.EmitOffsetVec(2);
+    fb.PatchUOffset(sg.slotAddrs[3], opVec);
+    for (uint32_t k = 0; k < 2; ++k) {
+        auto op = fb.EmitTable(3, { {0, 4}, {1, 4}, {2, 4} });
+        fb.PatchUOffset(opSlot0 + k * 4, op.tablePos);
+        PutU32LE(fb.buf.data() + op.slotAddrs[0], k);
+        fb.PatchUOffset(op.slotAddrs[1], fb.EmitI32Vec({ 0 }));
+        fb.PatchUOffset(op.slotAddrs[2], fb.EmitI32Vec({ 1 }));
+    }
+
+    auto [mdVec, mdSlot0] = fb.EmitOffsetVec(1);
+    fb.PatchUOffset(model.slotAddrs[6], mdVec);
+    auto md = fb.EmitTable(2, { {0, 4}, {1, 4} });
+    fb.PatchUOffset(mdSlot0, md.tablePos);
+    fb.PatchUOffset(md.slotAddrs[0], fb.EmitString("min_runtime_version"));
+    PutU32LE(fb.buf.data() + md.slotAddrs[1], 1);
+
+    auto [sdVec, sdSlot0] = fb.EmitOffsetVec(1);
+    fb.PatchUOffset(model.slotAddrs[7], sdVec);
+    auto sd = fb.EmitTable(5, { {0, 4}, {1, 4}, {2, 4}, {4, 4} });
+    fb.PatchUOffset(sdSlot0, sd.tablePos);
+    fb.PatchUOffset(sd.slotAddrs[2], fb.EmitString("serving_default"));
+    PutU32LE(fb.buf.data() + sd.slotAddrs[4], 0);
+    const char* mapNames[2] = { "x", "y" };
+    for (uint16_t side = 0; side < 2; ++side) {
+        auto [mVec, mSlot0] = fb.EmitOffsetVec(1);
+        fb.PatchUOffset(sd.slotAddrs[side], mVec);
+        auto tm = fb.EmitTable(2, { {0, 4}, {1, 4} });
+        fb.PatchUOffset(mSlot0, tm.tablePos);
+        fb.PatchUOffset(tm.slotAddrs[0], fb.EmitString(mapNames[side]));
+        PutU32LE(fb.buf.data() + tm.slotAddrs[1], side);
+    }
+    return fb.buf;
+}
+
 // 12. Apache Arrow IPC Random-Access File (.arrow — "ARROW1" + RecordBatch + Footer)
 static std::vector<uint8_t> BuildArrowIpcFile(std::string_view colName, int32_t i0, int32_t i1, double d0, double d1) {
     // Build RecordBatch Message FlatBuffer
@@ -3636,6 +3733,36 @@ void RunFormatTestsDocs(TestCounter& tc) {
                   SheetContains(tdB, L"TFLite_Operators", L"FULLY_CONNECTED") &&
                   HashParsedDoc(tdA) != HashParsedDoc(tdB) && InspectFails(tfBad),
             L"DocsOffice.TfLite.FlatBufferSubgraphAndOps");
+        {
+            // every built-in operator has its name (GELU sits behind the deprecated 127 placeholder), type 16 is UINT16,
+            // quantization, the subgraph's inputs / outputs, signature names and metadata are shown
+            std::wstring tq = tmp.Write(L"quant.tflite", BuildTfLiteQuantModel());
+            ParsedOfficeDocument qd;
+            const bool qOk = SpreadsheetDocViewer::InspectOfficeFile(tq, qd);
+            const SpreadsheetSheet* ts = nullptr;
+            const SpreadsheetSheet* os = nullptr;
+            for (const auto& sh : qd.sheets) {
+                if (sh.name == L"TFLite_Tensors") ts = &sh;
+                if (sh.name == L"TFLite_Operators") os = &sh;
+            }
+            auto rowNamed = [](const SpreadsheetSheet* sh, size_t col, const std::wstring& v) -> const std::vector<std::wstring>* {
+                if (!sh) return nullptr;
+                for (const auto& r : sh->rows) if (r.size() > col && r[col] == v) return &r;
+                return nullptr;
+            };
+            const auto* inRow = rowNamed(ts, 2, L"input");
+            const auto* outRow = rowNamed(ts, 2, L"output");
+            const auto* mdRow = rowNamed(ts, 2, L"min_runtime_version");
+            const bool tensorsOk = inRow && outRow && mdRow && inRow->size() >= 8 && outRow->size() >= 8 &&
+                                   (*inRow)[3] == L"INT8" && (*outRow)[3] == L"UINT16" &&
+                                   (*inRow)[6].find(L"scale=0.5") != std::wstring::npos && (*inRow)[6].find(L"zero=-3") != std::wstring::npos &&
+                                   (*inRow)[7] == L"input [serving_default:x]" && (*outRow)[7] == L"output [serving_default:y]" &&
+                                   (*mdRow)[5] == L"1.14.0";
+            const bool opsOk = rowNamed(os, 2, L"GELU") && rowNamed(os, 2, L"RESIZE_NEAREST_NEIGHBOR");
+            tc.Record(qOk && tensorsOk && opsOk, L"DocsOffice.TfLite.AllOperatorNamesTypesQuantizationAndSignatures",
+                      L"ok=" + std::to_wstring(qOk) + L" tensors=" + std::to_wstring(tensorsOk) + L" ops=" + std::to_wstring(opsOk) +
+                      (inRow && inRow->size() >= 8 ? (L" in=" + (*inRow)[3] + L"|" + (*inRow)[6] + L"|" + (*inRow)[7]) : L""));
+        }
 
         std::wstring arA = tmp.Write(L"batch_a.arrow", BuildArrowIpcFile("user_id", 42, 43, 99.5, 87.25));
         std::wstring arB = tmp.Write(L"batch_b.arrow", BuildArrowIpcFile("order_id", 9001, 9002, 14.75, 29.5));
