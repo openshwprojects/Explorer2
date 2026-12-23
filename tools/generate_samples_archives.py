@@ -21,6 +21,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
  17. zip64_multicodec.zip         - ZIP64 archive (EOCD64 + 0x0001 extra) with BZip2 (12), LZMA (14), Deflate (8), 0-byte file
  18. hybrid_udf_bridge.iso        - Hybrid ISO 9660 bridge stub + full UDF 1.02 optical disc image
  19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files
+ 20. lharc_old_methods.lzh        - LHarc 1.x -lh1- entries, header levels 0 and 3, Shift-JIS name, symbolic link
 
 Usage:
     python tools/generate_samples_archives.py [output_dir]
@@ -2953,6 +2954,135 @@ def gen_19_warcraft_map(out_dir: Path) -> str:
     return fname
 
 
+class _Lh1Tree:
+    """The adaptive Huffman tree of LHarc 1.x: nodes sorted by frequency, children of a pair next to each other."""
+
+    LEAVES, NODES = 314, 627
+
+    def __init__(self) -> None:
+        self.freq = [1] * self.LEAVES
+        self.kid = [(True, i) for i in range(self.LEAVES)]
+        for i in range(0, self.NODES - 1, 2):
+            if len(self.freq) < self.NODES:
+                self.freq.append(self.freq[i] + self.freq[i + 1])
+                self.kid.append((False, i))
+        self._link()
+
+    def _link(self) -> None:
+        self.parent, self.leaf = [0] * self.NODES, [0] * self.LEAVES
+        for n in range(self.NODES):
+            self._link_node(n)
+
+    def _link_node(self, n: int) -> None:
+        is_leaf, v = self.kid[n]
+        if is_leaf:
+            self.leaf[v] = n
+        else:
+            self.parent[v] = self.parent[v + 1] = n
+
+    def code(self, sym: int) -> list[int]:
+        n, bits = self.leaf[sym], []
+        while n != self.NODES - 1:
+            bits.append(n & 1)
+            n = self.parent[n]
+        return bits[::-1]
+
+    def count(self, sym: int) -> None:
+        if self.freq[-1] == 0x8000:
+            nodes = [((f + 1) // 2, k) for f, k in zip(self.freq, self.kid) if k[0]]
+            for i in range(0, self.NODES - 1, 2):
+                if len(nodes) == self.NODES:
+                    break
+                f, k = nodes[i][0] + nodes[i + 1][0], len(nodes)
+                while f < nodes[k - 1][0]:
+                    k -= 1
+                nodes.insert(k, (f, (False, i)))
+            self.freq, self.kid = [f for f, _ in nodes], [k for _, k in nodes]
+            self._link()
+        n = self.leaf[sym]
+        while True:
+            last = n
+            while last + 1 < self.NODES and self.freq[last + 1] == self.freq[n]:
+                last += 1
+            if last != n:
+                self.kid[n], self.kid[last] = self.kid[last], self.kid[n]
+                self._link_node(n)
+                self._link_node(last)
+                n = last
+            self.freq[n] += 1
+            if n == self.NODES - 1:
+                return
+            n = self.parent[n]
+
+
+def encode_lh1(data: bytes, matches: bool = True) -> bytes:
+    lens = [3] + [4] * 3 + [5] * 8 + [6] * 12 + [7] * 24 + [8] * 16
+    upper, code = [], 0
+    for k, n in enumerate(lens):
+        code <<= n - lens[max(k - 1, 0)]
+        upper.append(format(code, "0%db" % n))
+        code += 1
+    tree, bits, seen, i = _Lh1Tree(), [], {}, 0
+    while i < len(data):
+        best = at = 0
+        for p in reversed(seen.get(data[i:i + 3], [])[-40:]) if matches else ():
+            n = 0
+            while n < 60 and i + n < len(data) and data[p + n] == data[i + n]:
+                n += 1
+            if n > best and i - p <= 4036:
+                best, at = n, i - p - 1
+        sym = 253 + best if best >= 3 else data[i]
+        bits += tree.code(sym)
+        tree.count(sym)
+        if best >= 3:
+            bits += map(int, upper[at >> 6] + format(at & 63, "06b"))
+        for p in range(i, i + (best if best >= 3 else 1)):
+            seen.setdefault(data[p:p + 3], []).append(p)
+        i += best if best >= 3 else 1
+    bits += [0] * (-len(bits) % 8)
+    return bytes(sum(b << (7 - j) for j, b in enumerate(bits[k:k + 8])) for k in range(0, len(bits), 8))
+
+
+def gen_20_lharc(out_dir: Path) -> str:
+    """LHarc 1.x -lh1- entries behind level 0 and level 3 headers, a Shift-JIS name, a symbolic link and a damaged entry.
+    WinRAR unpacks the -lh1- entries of the level 0 headers to the same bytes."""
+    fname = "lharc_old_methods.lzh"
+
+    def level0(name: bytes, method: bytes, packed: bytes, data: bytes) -> bytes:
+        dos = (((1991 - 1980) << 9 | 5 << 5 | 17) << 16) | (13 << 11 | 45 << 5 | 10)
+        h = method + struct.pack("<IIIBB", len(packed), len(data), dos, 0x20, 0) + bytes([len(name)]) + name
+        h += struct.pack("<H", crc16_arc(data))
+        return bytes([len(h), sum(h) & 255]) + h + packed
+
+    def level3(name: bytes, folder: bytes, method: bytes, packed: bytes, data: bytes, more: list[bytes]) -> bytes:
+        ext = [b"\x01" + name, b"\x02" + folder] + more + [b"\x00\0\0"]
+        sizes = [len(e) + 4 for e in ext] + [0]
+        body = b"".join(e + struct.pack("<I", n) for e, n in zip(ext, sizes[1:]))
+        h = bytearray(struct.pack("<H", 4) + method + struct.pack("<IIIBBH", len(packed), len(data), 1000000000, 0x20, 3,
+                      crc16_arc(data)) + b"U" + struct.pack("<II", 32 + len(body), sizes[0]) + body)
+        struct.pack_into("<H", h, len(h) - 6, crc16_arc(bytes(h)))
+        return bytes(h) + packed
+
+    text = b"".join(b"%5d  LHarc 1.x packed this line, %d and %d\r\n" % (k, k * k % 977, k * 7 % 131) for k in range(200))
+    # 36,000 symbols, so that the frequencies are halved once; the frequent bytes change on the way
+    skew, x = bytearray(), 1
+    for k in range(36000):
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        r = (x >> 16) & 0xFF
+        skew.append((k // 9000) * 3 + 65 + (0 if r < 200 else 1 if r < 240 else 2 + (r & 7)))
+    note = b"short note\r\n"
+    broken = bytearray(encode_lh1(text))
+    broken[300] ^= 0x10
+    arc = level0(b"TEXT.TXT", b"-lh1-", encode_lh1(text), text)
+    arc += level0(b"SKEWED.DAT", b"-lh1-", encode_lh1(bytes(skew), matches=False), bytes(skew))
+    arc += level0("日本語.txt".encode("cp932"), b"-lh0-", note, note)
+    arc += level0(b"DAMAGED.TXT", b"-lh1-", bytes(broken), text)
+    arc += level3(b"new.txt", b"docs\xffold\xff", b"-lh1-", encode_lh1(text), text, [])
+    arc += level3(b"link|new.txt", b"docs\xff", b"-lhd-", b"", b"", [b"\x50" + struct.pack("<H", 0o120777)])
+    (out_dir / fname).write_bytes(arc + b"\0")
+    return fname
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "testdata" / "archives")
@@ -2976,6 +3106,7 @@ def main() -> int:
     generated.append(gen_17_zip64_multicodec(out_dir))
     generated.append(gen_18_hybrid_udf_iso(out_dir))
     generated.append(gen_19_warcraft_map(out_dir))
+    generated.append(gen_20_lharc(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:

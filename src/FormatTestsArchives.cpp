@@ -3522,6 +3522,15 @@ std::vector<uint8_t> BuildLzhLevel1Archive(
     auto compLh5 = EncodeLhaArjBlockHuffForTest(
         reinterpret_cast<const uint8_t*>(plainBody.data()), plainBody.size(), 14u, 4u, 8192u);
 
+    auto crc16 = [](const std::string& s) {
+        uint16_t c = 0;
+        for (char ch : s) {
+            c = static_cast<uint16_t>(c ^ static_cast<uint8_t>(ch));
+            for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>((c & 1u) ? (c >> 1) ^ 0xA001u : c >> 1);
+        }
+        return c;
+    };
+
     // Extended header 0x02 (directory name with 0xFF separator): [0x02][dir + 0xFF][u16 nextExt = 0]
     std::vector<uint8_t> extDir = { 0x02u };
     extDir.insert(extDir.end(), dirPart.begin(), dirPart.end());
@@ -3541,6 +3550,7 @@ std::vector<uint8_t> BuildLzhLevel1Archive(
     h1[20] = 1u; // Level 1
     h1[21] = fnLen;
     std::memcpy(h1.data() + 22, filePart.data(), fnLen);
+    PutU16LE(h1.data() + 22 + fnLen, crc16(plainBody));
     h1[24 + fnLen] = 'M';
     PutU16LE(h1.data() + 25 + fnLen, static_cast<uint16_t>(extDir.size()));
     uint8_t csum = 0u;
@@ -3559,6 +3569,7 @@ std::vector<uint8_t> BuildLzhLevel1Archive(
     h2[20] = 0u; // Level 0
     h2[21] = fn2Len;
     std::memcpy(h2.data() + 22, storedFile.data(), fn2Len);
+    PutU16LE(h2.data() + 22 + fn2Len, crc16(storedBody));
     uint8_t csum2 = 0u;
     for (size_t i = 2; i < h2.size(); ++i) csum2 = static_cast<uint8_t>(csum2 + h2[i]);
     h2[1] = csum2;

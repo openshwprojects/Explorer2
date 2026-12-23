@@ -2376,6 +2376,48 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                   L"Stage15.Archives.AlzipAlz.RejectCorruptEntryCrc32");
     }
 
+    // 3.4b LHarc 1.x (-lh1-), header level 3, Shift-JIS names, CRC-16 check
+    {
+        const std::wstring lzhPath = JoinFsPath(sampleArcDir, L"lharc_old_methods.lzh");
+        std::string text, skewed;
+        for (int k = 0; k < 200; ++k) {
+            char line[80];
+            std::snprintf(line, sizeof(line), "%5d  LHarc 1.x packed this line, %d and %d\r\n", k, k * k % 977, k * 7 % 131);
+            text += line;
+        }
+        uint32_t x = 1;
+        for (int k = 0; k < 36000; ++k) {
+            x = (x * 1103515245u + 12345u) & 0x7FFFFFFFu;
+            const uint32_t r = (x >> 16) & 0xFFu;
+            skewed.push_back(static_cast<char>((k / 9000) * 3 + 65 + (r < 200u ? 0u : r < 240u ? 1u : 2u + (r & 7u))));
+        }
+        ArchiveSummaryInfo lzhInfo;
+        const bool listed = ArchiveReaders::InspectArchiveFile(lzhPath, lzhInfo) && lzhInfo.entries.size() == 6u;
+        const std::pair<const wchar_t*, const std::string> want[] = {
+            { L"TEXT.TXT", text }, { L"SKEWED.DAT", skewed }, { L"docs/old/new.txt", text },
+            { L"\u65E5\u672C\u8A9E.txt", "short note\r\n" } };
+        int read = 0;
+        for (const auto& [name, plain] : want) {
+            std::vector<uint8_t> got;
+            if (ArchiveReaders::ExtractSingleEntryToMemory(lzhPath, name, got) && BytesEqualStr(got, plain)) ++read;
+        }
+        std::vector<uint8_t> none;
+        const bool damagedRefused = FindEntryCaseInsensitive(lzhInfo, L"DAMAGED.TXT") != nullptr &&
+                                    !ArchiveReaders::ExtractSingleEntryToMemory(lzhPath, L"DAMAGED.TXT", none);
+        // 17 May 1991 13:45:20 as DOS time; second 1,000,000,000 of Unix time = 9 September 2001 01:46:40 UTC, shown as
+        // local time
+        const auto* dos = FindEntryCaseInsensitive(lzhInfo, L"TEXT.TXT");
+        const auto* unixT = FindEntryCaseInsensitive(lzhInfo, L"docs/old/new.txt");
+        const bool dates = dos && unixT && dos->dosDate == ((11u << 9) | (5u << 5) | 17u) && dos->dosTime == ((13u << 11) | (45u << 5) | 10u) &&
+                           (unixT->dosDate >> 5) == ((21u << 4) | 9u) && (unixT->dosDate & 31u) >= 8u && (unixT->dosDate & 31u) <= 9u &&
+                           (unixT->dosTime & 31u) == 20u;
+        const auto* link = FindEntryCaseInsensitive(lzhInfo, L"docs/link");
+        tc.Record(listed && read == 4 && damagedRefused && dates && link && !link->isDirectory,
+                  L"Stage15.Archives.LhaArchive.Lh1Level3ShiftJisAndCrc",
+                  L"entries=" + std::to_wstring(lzhInfo.entries.size()) + L" read=" + std::to_wstring(read) + L" damagedRefused=" +
+                      std::to_wstring(damagedRefused) + L" dates=" + std::to_wstring(dates) + L" link=" + std::to_wstring(link != nullptr));
+    }
+
     // 3.5 Rahul Dhesi ZOO 2.x (.zoo — ZooArchive.h)
     {
         tc.Record(ArchiveReaders::IsArchiveExtension(L".zoo"),
