@@ -3601,8 +3601,9 @@ std::vector<uint8_t> BuildArjTestArchive(
         basic[0] = 30u; // first_hdr_size
         basic[1] = 6u;  // archiver version
         basic[2] = 1u;  // min version
-        basic[3] = method;
-        basic[4] = fileType;
+        basic[3] = 0u; // made under DOS
+        basic[5] = method;
+        basic[6] = fileType;
         PutU32LE(basic.data() + 12, static_cast<uint32_t>(compSz));
         PutU32LE(basic.data() + 16, static_cast<uint32_t>(origSz));
         PutU32LE(basic.data() + 20, fileCrc);

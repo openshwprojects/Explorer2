@@ -2508,6 +2508,80 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                           writeArcBytes(L"trunc.arc", badArc));
     }
 
+    // 3.6b ARJ (.arj — ArjArchive.h): an archive made by the ARJ32 program itself, and one over two volumes
+    {
+        const std::wstring arjPath = JoinFsPath(sampleArcDir, L"arj32_made_by_arj.arj");
+        std::string lines, bytes;
+        for (int k = 0; k < 400; ++k) {
+            char line[64];
+            std::snprintf(line, sizeof(line), "%4d  ARJ kept this line for number %d\r\n", k, k * k % 991);
+            lines += line;
+        }
+        for (int k = 0; k < 256; ++k) bytes.push_back(static_cast<char>(k));
+        ArchiveSummaryInfo arjInfo;
+        const bool listed = ArchiveReaders::InspectArchiveFile(arjPath, arjInfo) && arjInfo.totalFiles == 4;
+        std::vector<uint8_t> m1, m4, m0, locked;
+        const bool same = ArchiveReaders::ExtractSingleEntryToMemory(arjPath, L"docs/lines.txt", m1) && BytesEqualStr(m1, lines) &&
+                          ArchiveReaders::ExtractSingleEntryToMemory(arjPath, L"fast.txt", m4) && BytesEqualStr(m4, lines.substr(5000)) &&
+                          ArchiveReaders::ExtractSingleEntryToMemory(arjPath, L"bytes.bin", m0) && BytesEqualStr(m0, bytes);
+        const bool refused = !ArchiveReaders::ExtractSingleEntryToMemory(arjPath, L"secret.txt", locked);
+        // ARJ under Unix keeps Unix times: 1996-05-17 13:45:20 UTC, shown in local time
+        const ArchiveItemEntry* dated = FindEntryCaseInsensitive(arjInfo, L"fast.txt");
+        const bool yearRight = dated && (dated->dosDate >> 9) == 16 && ((dated->dosDate >> 5) & 15) == 5;
+        tc.Record(listed && same && refused && yearRight, L"Stage15.Archives.Arj.MadeByArj32",
+                  L"listed=" + std::to_wstring(listed) + L" same=" + std::to_wstring(same) + L" lockedRefused=" + std::to_wstring(refused) +
+                  L" year=" + std::to_wstring(yearRight));
+
+        auto addHeader = [](std::vector<uint8_t>& arc, uint8_t flags, uint8_t type, const std::string& name, const std::string& body) {
+            std::vector<uint8_t> h(30u, 0u);
+            h[0] = 30u;
+            h[1] = 6u;
+            h[2] = 1u;
+            h[4] = flags;
+            h[6] = type;
+            PutU32LE(h.data() + 8u, 0x20B16DAAu); // 1996-05-17 13:45:20 as DOS date and time
+            if (type != 2u) {
+                PutU32LE(h.data() + 12u, static_cast<uint32_t>(body.size()));
+                PutU32LE(h.data() + 16u, static_cast<uint32_t>(body.size()));
+                PutU32LE(h.data() + 20u, Checksum::Crc32(reinterpret_cast<const uint8_t*>(body.data()), body.size()));
+            }
+            h.insert(h.end(), name.begin(), name.end());
+            h.push_back(0u);
+            h.push_back(0u);
+            arc.push_back(0x60u);
+            arc.push_back(0xEAu);
+            AppendU16LE(arc, static_cast<uint16_t>(h.size()));
+            arc.insert(arc.end(), h.begin(), h.end());
+            AppendU32LE(arc, Checksum::Crc32(h.data(), h.size()));
+            AppendU16LE(arc, 0u);
+            arc.insert(arc.end(), body.begin(), body.end());
+        };
+        const std::vector<uint8_t> endMark = { 0x60u, 0xEAu, 0u, 0u };
+        std::vector<uint8_t> vol1, vol2;
+        addHeader(vol1, 0x04u, 2u, "SPLIT.ARJ", "");
+        addHeader(vol1, 0u, 0u, "WHOLE.TXT", "all in volume one");
+        addHeader(vol1, 0x04u, 0u, "PARTS\\D\x8E.TXT", "first part, ");
+        vol1.insert(vol1.end(), endMark.begin(), endMark.end());
+        addHeader(vol2, 0u, 2u, "SPLIT.A01", "");
+        addHeader(vol2, 0x08u, 0u, "PARTS\\D\x8E.TXT", "second part");
+        addHeader(vol2, 0u, 0u, "LAST.TXT", "all in volume two");
+        vol2.insert(vol2.end(), endMark.begin(), endMark.end());
+        const std::wstring alone = writeArcBytes(L"alone.arj", vol1);
+        const std::wstring split = writeArcBytes(L"split.arj", vol1);
+        writeArcBytes(L"split.a01", vol2);
+        ArchiveSummaryInfo splitInfo;
+        std::vector<uint8_t> joined, last, broken;
+        const std::wstring partName = L"PARTS/D\u00C4.TXT"; // byte 8E is this letter in the code pages 437, 850 and 852
+        const bool splitListed = ArchiveReaders::InspectArchiveFile(split, splitInfo) && splitInfo.totalFiles == 3;
+        const ArchiveItemEntry* part = FindEntryCaseInsensitive(splitInfo, partName.c_str());
+        const bool partRight = part && part->uncompressedSize == 23u && part->dosDate == 0x20B1u && part->dosTime == 0x6DAAu;
+        const bool splitRead = ArchiveReaders::ExtractSingleEntryToMemory(split, partName, joined) && BytesEqualStr(joined, "first part, second part") &&
+                               ArchiveReaders::ExtractSingleEntryToMemory(split, L"LAST.TXT", last) && BytesEqualStr(last, "all in volume two") &&
+                               !ArchiveReaders::ExtractSingleEntryToMemory(alone, partName, broken); // the second volume is missing
+        tc.Record(splitListed && partRight && splitRead, L"Stage15.Archives.Arj.TwoVolumesAndDosNames",
+                  L"files=" + std::to_wstring(splitInfo.totalFiles) + L" part=" + std::to_wstring(partRight) + L" read=" + std::to_wstring(splitRead));
+    }
+
     // 3.7 Aladdin StuffIt Classic (.sit — StuffItSitArchive.h)
     {
         tc.Record(ArchiveReaders::IsArchiveExtension(L".sit"),

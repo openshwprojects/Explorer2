@@ -73,6 +73,9 @@ Domain-organized sample files live in semantic subdirectories matching `src/form
 - [`tools/generate_samples_archives.py`](../tools/generate_samples_archives.py)
 - [`tools/generate_samples_docs_data.py`](../tools/generate_samples_docs_data.py)
 
+`archives/arj32_made_by_arj.arj` was packed with the ARJ32 3.10 program from text written for the
+test, so it shows what a genuine ARJ header looks like.
+
 ## Adding a sample
 
 Add a file here only if you made it yourself or its licence clearly allows redistribution, and

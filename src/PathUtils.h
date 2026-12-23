@@ -240,6 +240,16 @@ inline std::wstring Utf8ToWide(std::string_view utf8) {
     return w.empty() ? convert(CP_UTF8, 0, utf8) : w;
 }
 
+// A name written by DOS or by an older Windows packer: UTF-8 where it is valid, else the OEM code page
+inline std::wstring OemNameToWide(std::string_view name) {
+    if (name.empty() || ValidUtf8PrefixLength(name) == name.size()) return Utf8ToWide(name);
+    const int wlen = MultiByteToWideChar(CP_OEMCP, 0, name.data(), static_cast<int>(name.size()), nullptr, 0);
+    if (wlen <= 0) return Utf8ToWide(name);
+    std::wstring out(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_OEMCP, 0, name.data(), static_cast<int>(name.size()), out.data(), wlen);
+    return out;
+}
+
 inline std::string WideToUtf8(std::wstring_view wide) {
     if (wide.empty()) return "";
     int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);

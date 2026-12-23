@@ -965,7 +965,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
                  Formats::InspectUnixCoffAr(data, size, extLower, outInfo) ||
                  Formats::InspectAppleXarPkg(data, size, extLower, outInfo) ||
                  Formats::InspectLhaArchive(data, size, outInfo) ||
-                 Formats::InspectArjArchive(data, size, outInfo) ||
+                 Formats::InspectArjArchive(archivePath, data, size, outInfo) ||
                  Formats::InspectWinAceArchive(data, size, outInfo) ||
                  Formats::InspectIsoOrHybridUdf(data, size, outInfo) ||
                  Formats::InspectCabinetMscf(data, size, outInfo) ||
@@ -1187,7 +1187,7 @@ try {
             return Formats::ExtractLhaArchiveEntry(data, size, normTarget, outBytes);
         }
         if (size >= 34 && data[0] == 0x60 && data[1] == 0xEA) {
-            return Formats::ExtractArjArchiveEntry(data, size, normTarget, outBytes);
+            return Formats::ExtractArjArchiveEntry(archivePath, data, size, normTarget, outBytes);
         }
         if ((size >= 96 && std::memcmp(data, "GDPC", 4) == 0) ||
             (size >= 108 && std::memcmp(data + size - 4, "GDPC", 4) == 0))
