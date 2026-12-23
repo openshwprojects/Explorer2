@@ -1016,6 +1016,19 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
         AssertArcRejected(tc, L"Stage15.Archives.WestwoodMIX_DeclineEncryptedHeaderCleanly",
                           writeArcBytes(L"encrypted.mix", encMix));
 
+        // The same flag with a whole index: the names come from the reader's own list and the TD hash
+        const std::wstring lockedPath = JoinFsPath(sampleArcDir, L"redalert_encrypted_index.mix");
+        ArchiveSummaryInfo locked;
+        const bool lockedOk = ArchiveReaders::InspectArchiveFile(lockedPath, locked) && locked.entries.size() == 4u;
+        std::vector<uint8_t> rulesIni, innerMix;
+        const bool lockedRead = ArchiveReaders::ExtractSingleEntryToMemory(lockedPath, L"rules.ini", rulesIni) &&
+                                BytesEqualStr(rulesIni, "[General]\r\nCrateMinimum=1\r\n") &&
+                                ArchiveReaders::ExtractSingleEntryToMemory(lockedPath, L"conquer.mix", innerMix) &&
+                                innerMix.size() == 768u && innerMix[767] == 0xFFu && innerMix[256] == 0u &&
+                                FindEntryCaseInsensitive(locked, L"temperat.pal") != nullptr;
+        tc.Record(lockedOk && lockedRead, L"Stage15.Archives.WestwoodMIX_EncryptedIndex",
+                  L"entries=" + std::to_wstring(locked.entries.size()) + L" read=" + std::to_wstring(lockedRead));
+
         std::vector<uint8_t> badMix = mixClassic;
         badMix[14] = 0xFFu;
         AssertArcRejected(tc, L"Stage15.Archives.WestwoodMIX_RejectSubBlockOverflow",

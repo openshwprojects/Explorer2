@@ -22,6 +22,7 @@ in testdata/archives/ covering all 10 new archive/FS formats plus upgraded codec
  18. hybrid_udf_bridge.iso        - Hybrid ISO 9660 bridge stub + full UDF 1.02 optical disc image
  19. war3_map_methods.w3x         - Warcraft III map: MPQ with imploded, LZMA, sparse, bzip2 and nameless encrypted files
  20. lharc_old_methods.lzh        - LHarc 1.x -lh1- entries, header levels 0 and 3, Shift-JIS name, symbolic link
+ 21. redalert_encrypted_index.mix - Red Alert MIX archive with a Blowfish-encrypted index and SHA-1 trailer
 
 Usage:
     python tools/generate_samples_archives.py [output_dir]
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import bz2
+import hashlib
 import lzma
 import struct
 import sys
@@ -3083,6 +3085,67 @@ def gen_20_lharc(out_dir: Path) -> str:
     return fname
 
 
+def gen_21_encrypted_mix(out_dir: Path) -> str:
+    """A Red Alert MIX archive with the usual encrypted index and SHA-1 trailer. Any 80 bytes serve as a key source; the
+    Blowfish key follows from them with Westwood's public key, as OpenRA, XCC and ccmix compute it."""
+    fname = "redalert_encrypted_index.mix"
+    modulus = 0x51BCDA086D39FCE4565160D651713FA2E8AA54FA6682B04AABDD0E6AF8B0C1E6D1FB4F3DAA437F15
+
+    # Blowfish starts out with the fraction of pi in hexadecimal
+    words, guard = 18 + 1024, 64
+    one = 1 << (32 * words + guard)
+
+    def arctan_inverse(x: int) -> int:
+        total, power, k = 0, one // x, 0
+        while power:
+            total += -(power // (2 * k + 1)) if k & 1 else power // (2 * k + 1)
+            power //= x * x
+            k += 1
+        return total
+
+    pi = (16 * arctan_inverse(5) - 4 * arctan_inverse(239) - 3 * one) >> guard
+    frac = [(pi >> (32 * (words - 1 - k))) & 0xFFFFFFFF for k in range(words)]
+    assert frac[:2] == [0x243F6A88, 0x85A308D3]
+    box_p, box_s = frac[:18], [frac[18 + 256 * k:18 + 256 * (k + 1)] for k in range(4)]
+
+    def encrypt_block(left: int, right: int) -> tuple[int, int]:
+        for k in range(16):
+            left ^= box_p[k]
+            f = (box_s[0][left >> 24] + box_s[1][(left >> 16) & 255]) & 0xFFFFFFFF
+            right ^= ((f ^ box_s[2][(left >> 8) & 255]) + box_s[3][left & 255]) & 0xFFFFFFFF
+            left, right = right, left
+        return right ^ box_p[17], left ^ box_p[16]
+
+    key_source = bytes((k * 37 + 11) & 0xFF if k % 40 != 39 else 0x35 for k in range(80))
+    halves = [pow(int.from_bytes(key_source[k:k + 40], "little"), 0x10001, modulus) for k in (0, 40)]
+    key = b"".join((h & ((1 << 312) - 1)).to_bytes(39, "little") for h in halves)[:56]
+    for k in range(18):
+        box_p[k] ^= int.from_bytes(bytes(key[(4 * k + j) % 56] for j in range(4)), "big")
+    left = right = 0
+    for box in (box_p, *box_s):
+        for k in range(0, len(box), 2):
+            left, right = encrypt_block(left, right)
+            box[k], box[k + 1] = left, right
+
+    def name_id(name: str) -> int:
+        up, h = name.upper().encode("ascii"), 0
+        for p in range(0, len(up), 4):
+            h = (((h << 1) | (h >> 31)) + int.from_bytes(up[p:p + 4], "little")) & 0xFFFFFFFF
+        return h
+
+    files = [("rules.ini", b"[General]\r\nCrateMinimum=1\r\n"), ("conquer.mix", bytes(range(256)) * 3),
+             ("nobody_knows.shp", b"\x05\x00shape"), ("temperat.pal", bytes(k & 63 for k in range(768)))]
+    body, records = b"", []
+    for name, data in files:
+        records.append((name_id(name), len(body), len(data)))
+        body += data
+    index = struct.pack("<HI", len(files), len(body)) + b"".join(struct.pack("<3I", *r) for r in sorted(records))
+    index += bytes(-len(index) % 8)
+    blocks = b"".join(struct.pack(">2I", *encrypt_block(*struct.unpack_from(">2I", index, p))) for p in range(0, len(index), 8))
+    (out_dir / fname).write_bytes(struct.pack("<I", 0x00030000) + key_source + blocks + body + hashlib.sha1(body).digest())
+    return fname
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "testdata" / "archives")
@@ -3107,6 +3170,7 @@ def main() -> int:
     generated.append(gen_18_hybrid_udf_iso(out_dir))
     generated.append(gen_19_warcraft_map(out_dir))
     generated.append(gen_20_lharc(out_dir))
+    generated.append(gen_21_encrypted_mix(out_dir))
 
     print(f"Generated {len(generated)} deterministic archive/FS samples in {out_dir}:")
     for fn in generated:
