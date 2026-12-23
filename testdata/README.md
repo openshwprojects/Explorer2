@@ -80,6 +80,9 @@ writes Deflate64 or PPMd. `archives/rar?_*_made_by_winrar.rar` were packed with 
 files generated for the test. `archives/rar20_solid.rar` comes from a packer written for the test,
 as no current program writes RAR 2.0; WinRAR unpacks it to the same files.
 
+`images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
+test; the checksums in the tests come from libwebp's own decoder.
+
 ## Adding a sample
 
 Add a file here only if you made it yourself or its licence clearly allows redistribution, and

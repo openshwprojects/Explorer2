@@ -1,6 +1,7 @@
 // FormatTestsImagesStudioRaw.cpp: Stage 15 self-tests for studio layered/HDR/RAW/palette/typography
 // decoders and workstation & retro computer raster formats.
 #include "SelfTestCommon.h"
+#include "Crc32.h"
 #include "Types.h"
 #include "ImageFormatLoader.h"
 #include "PathUtils.h"
@@ -1108,14 +1109,13 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                   ImageFormatLoader::IsExtendedImageExtension(L".webp"),
                   L"Stage15.Images.TiffWebp_ExtensionsRegistered");
 
-        ExtendedImageInfo tifInfo, btfInfo, tf8Info, demInfo, wpL1Info, wpPalInfo, wpLossyInfo;
+        ExtendedImageInfo tifInfo, btfInfo, tf8Info, demInfo, wpL1Info, wpPalInfo;
         bool okTif     = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\tiff_lzw_pred2_16bit.tif", 0, tifInfo);
         bool okBtf     = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\bigtiff_deflate_tiles_hdr.btf", 0, btfInfo);
         bool okTf8     = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\bigtiff_packbits_cmyk.tf8", 0, tf8Info);
         bool okDem     = ImageFormatLoader::DecodeImageFile(gisDir + L"\\alpine_dem.tif", 0, demInfo);
         bool okWpL1    = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\webp_vp8l_transforms_alpha.webp", 0, wpL1Info);
         bool okWpPal   = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\webp_vp8l_palette_bundled.webp", 0, wpPalInfo);
-        bool okWpLossy = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\webp_vp8_lossy_alph.webp", 0, wpLossyInfo);
 
         bool tifOk = okTif && tifInfo.valid && tifInfo.width == 8 && tifInfo.height == 8 && tifInfo.bitsPerChannel == 16 &&
                      okDem && demInfo.valid && demInfo.width == 4 && demInfo.height == 4 && demInfo.bitsPerChannel == 32 &&
@@ -1155,12 +1155,30 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         }
         bool wpPalOk = okWpPal && wpPalInfo.valid && wpPalInfo.width == 8 && wpPalInfo.height == 8 &&
                        wpPalInfo.bgraPixels[0 * 4 + 2] == 245 && wpPalInfo.bgraPixels[1 * 4 + 0] == 205;
-        bool wpLossyOk = okWpLossy && wpLossyInfo.valid && wpLossyInfo.width == 16 && wpLossyInfo.height == 16 &&
-                         wpLossyInfo.bgraPixels[(4 * 16 + 2) * 4 + 3] == 255 &&
-                         wpLossyInfo.bgraPixels[(4 * 16 + 2) * 4 + 2] > 175 &&
-                         wpLossyInfo.bgraPixels[(4 * 16 + 12) * 4 + 3] == 128;
-        tc.Record(wpL1Ok && wpPalOk && wpLossyOk && HashBgraBytes(wpL1Info.bgraPixels) != HashBgraBytes(wpPalInfo.bgraPixels),
-                  L"Stage15.Images.TiffWebp_SampleWebpVp8lPaletteAndVp8Alph");
+        tc.Record(wpL1Ok && wpPalOk && HashBgraBytes(wpL1Info.bgraPixels) != HashBgraBytes(wpPalInfo.bgraPixels),
+                  L"Stage15.Images.TiffWebp_SampleWebpVp8lTransformsAndPalette");
+
+        // Encoded by libwebp; the checksums are of the pixels libwebp decodes them to (as premultiplied BGRA)
+        struct WebpWant { const wchar_t* file; uint32_t width, height, crc; const wchar_t* format; };
+        static constexpr WebpWant kWebp[] = {
+            // four segments, four partitions, normal loop filter with sharpness
+            { L"webp_lossy_made_by_libwebp.webp", 150, 110, 0xE4E845EDu, L"WebP Lossy VP8 (.webp)" },
+            // simple loop filter, a filtered alpha plane
+            { L"webp_lossy_simple_filter_alpha_made_by_libwebp.webp", 150, 110, 0x233ED65Du, L"WebP Lossy + ALPH (.webp)" },
+            { L"webp_lossless_made_by_libwebp.webp", 130, 95, 0x1BED80D5u, L"WebP Lossless VP8L (.webp)" },
+        };
+        for (const WebpWant& want : kWebp) {
+            ExtendedImageInfo info;
+            const bool ok = ImageFormatLoader::DecodeImageFile(imagesDir + L"\\" + want.file, 0, info) && info.valid;
+            const uint32_t crc = ok ? Checksum::Crc32(info.bgraPixels.data(), info.bgraPixels.size()) : 0u;
+            tc.Record(ok && info.width == want.width && info.height == want.height && crc == want.crc && info.formatName == want.format,
+                      (std::wstring(L"Stage15.Images.Webp_SameAsLibwebp.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
+        }
+
+        std::vector<uint8_t> whole;
+        PathUtils::ReadFileBytes(imagesDir + L"\\webp_lossy_made_by_libwebp.webp", 1024 * 1024, whole);
+        whole.resize(std::min<size_t>(whole.size(), 1000u));
+        AssertImgRejected(tc, L"Stage15.Images.Webp_RejectCutPicture", whole, L".webp");
 
         std::vector<uint8_t> badBtf = { 'I','I', 43,0, 8,0, 0,0, 0xFF,0xFF,0,0,0,0,0,0 };
         std::vector<uint8_t> badWebp = { 'R','I','F','F', 16,0,0,0, 'W','E','B','P', 'V','P','8','L', 4,0,0,0, 0x2F,0,0,0 };

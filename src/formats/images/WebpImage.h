@@ -474,43 +474,33 @@ inline bool DecodeWebpAlphaChunk(const uint8_t* ptr, size_t len, uint32_t w, uin
     return true;
 }
 
-// RFC 6386 VP8 BoolDecoder & Baseline Keyframe Intra Decoder (for 'VP8 ' lossy chunks without needing WIC!)
+// VP8 key frames (RFC 6386), the lossy kind of WebP
 struct Vp8BoolDecoder {
-    const uint8_t* buf = nullptr;
-    size_t len = 0;
-    size_t pos = 0;
-    uint32_t range = 255;
-    uint32_t value = 0;
-    int bitCount = 0;
+    const uint8_t* p = nullptr;
+    const uint8_t* end = nullptr;
+    uint64_t value = 0;
+    int bits = -8;       // bits in value beyond the 8 the next decision looks at
+    uint32_t range = 254; // less one
 
-    void Init(const uint8_t* b, size_t n) {
-        buf = b; len = n; pos = 0; range = 255u;
-        uint32_t b0 = (pos < len) ? buf[pos++] : 0u;
-        uint32_t b1 = (pos < len) ? buf[pos++] : 0u;
-        value = (b0 << 8u) | b1;
-        bitCount = 0;
-    }
+    void Init(const uint8_t* b, size_t n) { *this = {}; p = b; end = b + n; }
 
     uint32_t ReadBool(uint8_t prob) {
-        uint32_t split = 1u + (((range - 1u) * prob) >> 8u);
-        uint32_t bigSplit = split << 8u;
-        uint32_t bit = 0u;
-        if (value >= bigSplit) {
-            range -= split;
-            value -= bigSplit;
-            bit = 1u;
+        while (bits < 0) { // zeros follow the end of the data
+            value = (value << 8u) | (p < end ? *p++ : 0u);
+            bits += 8;
+        }
+        const uint32_t split = (range * prob) >> 8u;
+        const bool bit = (value >> bits) > split;
+        if (bit) {
+            range -= split + 1u;
+            value -= static_cast<uint64_t>(split + 1u) << bits;
         } else {
             range = split;
         }
-        while (range < 128u) {
-            value <<= 1u;
-            range <<= 1u;
-            if (++bitCount == 8) {
-                bitCount = 0;
-                value |= (pos < len) ? buf[pos++] : 0u;
-            }
-        }
-        return bit;
+        const int shift = std::countl_zero(static_cast<uint8_t>(range + 1u));
+        range = ((range + 1u) << shift) - 1u;
+        bits -= shift;
+        return bit ? 1u : 0u;
     }
 
     uint32_t ReadLit(int n) {
@@ -521,6 +511,56 @@ struct Vp8BoolDecoder {
     int32_t ReadSignedLit(int n) {
         int32_t v = static_cast<int32_t>(ReadLit(n));
         return ReadBool(128u) ? -v : v;
+    }
+};
+
+// Section 15: smooths the edges between blocks. Prediction reads the picture as it was before, so this runs last.
+struct Vp8LoopFilter {
+    uint8_t limit = 0;   // 0 = off
+    uint8_t interior = 0;
+    uint8_t highVariance = 0;
+    bool inner = false;  // the edges inside the macroblock too
+
+    static int S8(int v) { return std::clamp(v, -128, 127); }
+    static uint8_t U8(int v) { return static_cast<uint8_t>(std::clamp(v, 0, 255)); }
+
+    // An edge of n pixels: q is the first one behind it, step leads across the edge and along to the next pixel
+    static void Simple(uint8_t* q, ptrdiff_t step, ptrdiff_t along, int n, int limit) {
+        for (; n > 0; --n, q += along) {
+            const int p1 = q[-2 * step], p0 = q[-step], q0 = q[0], q1 = q[step];
+            if (4 * std::abs(p0 - q0) + std::abs(p1 - q1) > 2 * limit + 1) continue;
+            Two(q, step, p1, p0, q0, q1);
+        }
+    }
+    void Normal(uint8_t* q, ptrdiff_t step, ptrdiff_t along, int n, bool macroblockEdge) const {
+        const int most = 2 * (limit + (macroblockEdge ? 4 : 0)) + 1;
+        for (; n > 0; --n, q += along) {
+            const int p3 = q[-4 * step], p2 = q[-3 * step], p1 = q[-2 * step], p0 = q[-step];
+            const int q0 = q[0], q1 = q[step], q2 = q[2 * step], q3 = q[3 * step];
+            if (4 * std::abs(p0 - q0) + std::abs(p1 - q1) > most) continue;
+            if (std::abs(p3 - p2) > interior || std::abs(p2 - p1) > interior || std::abs(p1 - p0) > interior ||
+                std::abs(q3 - q2) > interior || std::abs(q2 - q1) > interior || std::abs(q1 - q0) > interior) continue;
+            if (std::abs(p1 - p0) > highVariance || std::abs(q1 - q0) > highVariance) {
+                Two(q, step, p1, p0, q0, q1);
+            } else if (macroblockEdge) {
+                const int w = S8(3 * (q0 - p0) + S8(p1 - q1));
+                const int a = (27 * w + 63) >> 7, b = (18 * w + 63) >> 7, c = (9 * w + 63) >> 7;
+                q[-3 * step] = U8(p2 + c); q[-2 * step] = U8(p1 + b); q[-step] = U8(p0 + a);
+                q[0] = U8(q0 - a); q[step] = U8(q1 - b); q[2 * step] = U8(q2 - c);
+            } else {
+                const int w = 3 * (q0 - p0);
+                const int a = S8(w + 4) >> 3, b = S8(w + 3) >> 3, c = (a + 1) >> 1;
+                q[-2 * step] = U8(p1 + c); q[-step] = U8(p0 + b);
+                q[0] = U8(q0 - a); q[step] = U8(q1 - c);
+            }
+        }
+    }
+
+private:
+    static void Two(uint8_t* q, ptrdiff_t step, int p1, int p0, int q0, int q1) {
+        const int w = 3 * (q0 - p0) + S8(p1 - q1);
+        q[-step] = U8(p0 + (S8(w + 3) >> 3));
+        q[0] = U8(q0 - (S8(w + 4) >> 3));
     }
 };
 
@@ -542,25 +582,16 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
     bool segEnabled = bd0.ReadBool(128) != 0u;
     bool updateMbSegMap = false;
     bool segAbsMode = false;
-    bool segHasQuant[4] = { false, false, false, false };
     int  segQuantVal[4] = { 0, 0, 0, 0 };
+    int  segFilterVal[4] = { 0, 0, 0, 0 };
     uint8_t segTreeProbs[3] = { 255u, 255u, 255u };
     if (segEnabled) {
         updateMbSegMap = bd0.ReadBool(128) != 0u;
         bool updateSegFeatureData = bd0.ReadBool(128) != 0u;
         if (updateSegFeatureData) {
             segAbsMode = bd0.ReadBool(128) != 0u; // 0 = delta, 1 = absolute value
-            for (int s = 0; s < 4; ++s) {
-                if (bd0.ReadBool(128) != 0u) {
-                    segHasQuant[s] = true;
-                    segQuantVal[s] = bd0.ReadSignedLit(7);
-                }
-            }
-            for (int s = 0; s < 4; ++s) {
-                if (bd0.ReadBool(128) != 0u) {
-                    (void)bd0.ReadSignedLit(6); // loop_filter_level feature
-                }
-            }
+            for (int& v : segQuantVal) v = bd0.ReadBool(128) ? bd0.ReadSignedLit(7) : 0;
+            for (int& v : segFilterVal) v = bd0.ReadBool(128) ? bd0.ReadSignedLit(6) : 0;
         }
         if (updateMbSegMap) {
             for (int s = 0; s < 3; ++s) {
@@ -568,15 +599,14 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             }
         }
     }
-    (void)bd0.ReadBool(128);      // filter_type
-    (void)bd0.ReadLit(6);         // loop_filter_level
-    (void)bd0.ReadLit(3);         // sharpness_level
-    if (bd0.ReadBool(128) != 0u) { // loop_filter_adj_enable
-        if (bd0.ReadBool(128) != 0u) {
-            for (int i = 0; i < 8; ++i) {
-                if (bd0.ReadBool(128) != 0u) (void)bd0.ReadSignedLit(6);
-            }
-        }
+    const bool simpleFilter = bd0.ReadBool(128) != 0u;
+    const int filterLevel = static_cast<int>(bd0.ReadLit(6));
+    const int sharpness = static_cast<int>(bd0.ReadLit(3));
+    int refDelta[4] = {}, modeDelta[4] = {}; // changes of the level; key frames use the first of each
+    const bool filterDeltas = bd0.ReadBool(128) != 0u;
+    if (filterDeltas && bd0.ReadBool(128) != 0u) {
+        for (int& v : refDelta) if (bd0.ReadBool(128)) v = bd0.ReadSignedLit(6);
+        for (int& v : modeDelta) if (bd0.ReadBool(128)) v = bd0.ReadSignedLit(6);
     }
     uint32_t log2NbrPartitions = bd0.ReadLit(2);
     uint32_t numParts = 1u << log2NbrPartitions; // 1, 2, 4, or 8 token partitions
@@ -608,9 +638,7 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
     Vp8QuantFactors segQuant[4];
     for (int s = 0; s < 4; ++s) {
         int qi = yAcQi;
-        if (segEnabled && segHasQuant[s]) {
-            qi = segAbsMode ? segQuantVal[s] : (yAcQi + segQuantVal[s]);
-        }
+        if (segEnabled) qi = segAbsMode ? segQuantVal[s] : (yAcQi + segQuantVal[s]);
         qi = std::clamp(qi, 0, 127);
         segQuant[s].yDcQ  = kDcQ[std::clamp(qi + yDcDelta, 0, 127)];
         segQuant[s].yAcQ  = kAcQ[qi];
@@ -620,11 +648,28 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
         segQuant[s].uvAcQ = kAcQ[std::clamp(qi + uvAcDelta, 0, 127)];
     }
 
-    // Default keyframe token probabilities (RFC 6386 Section 13.4)
+    Vp8LoopFilter segFilter[4][2]; // [segment][predicted in 4x4 blocks]
+    for (int s = 0; s < 4 && filterLevel > 0; ++s) {
+        for (int sub = 0; sub < 2; ++sub) {
+            int level = segEnabled ? segFilterVal[s] + (segAbsMode ? 0 : filterLevel) : filterLevel;
+            if (filterDeltas) level += refDelta[0] + (sub ? modeDelta[0] : 0);
+            level = std::clamp(level, 0, 63);
+            if (level == 0) continue;
+            int interior = level;
+            if (sharpness > 0) interior = std::min(level >> (sharpness > 4 ? 2 : 1), 9 - sharpness);
+            interior = std::max(interior, 1);
+            Vp8LoopFilter& f = segFilter[s][sub];
+            f.interior = static_cast<uint8_t>(interior);
+            f.limit = static_cast<uint8_t>(2 * level + interior);
+            f.highVariance = level >= 40 ? 2u : level >= 15 ? 1u : 0u;
+        }
+    }
+
+    // Default keyframe token probabilities (RFC 6386 Section 13.5)
     static constexpr uint8_t kDefCoeffProbs[4][8][3][11] = {
         { // type 0: Y after Y2
           {{128,128,128,128,128,128,128,128,128,128,128},{128,128,128,128,128,128,128,128,128,128,128},{128,128,128,128,128,128,128,128,128,128,128}},
-          {{253,136,254,255,228,219,128,128,128,128,128},{189,129,242,255,227,213,254,219,128,128,128},{106,126,227,252,214,209,254,253,128,128,128}},
+          {{253,136,254,255,228,219,128,128,128,128,128},{189,129,242,255,227,213,255,219,128,128,128},{106,126,227,252,214,209,255,255,128,128,128}},
           {{1,98,248,255,236,226,255,255,128,128,128},{181,133,238,254,221,234,255,154,128,128,128},{78,134,202,247,198,180,255,219,128,128,128}},
           {{1,185,249,255,243,255,128,128,128,128,128},{184,150,247,255,236,224,128,128,128,128,128},{77,110,216,255,236,230,128,128,128,128,128}},
           {{1,101,251,255,241,255,128,128,128,128,128},{170,139,241,252,236,209,255,255,128,128,128},{37,116,196,243,228,255,255,255,128,128,128}},
@@ -663,13 +708,56 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
           {{1,1,255,128,128,128,128,128,128,128,128},{244,1,255,128,128,128,128,128,128,128,128},{238,1,255,128,128,128,128,128,128,128,128}}
         }
     };
+    // How likely each of them is to stay as it is (Section 13.4)
+    static constexpr uint8_t kCoeffUpdateProbs[4][8][3][11] = {
+        {
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{176,246,255,255,255,255,255,255,255,255,255},{223,241,252,255,255,255,255,255,255,255,255},{249,253,253,255,255,255,255,255,255,255,255}},
+          {{255,244,252,255,255,255,255,255,255,255,255},{234,254,254,255,255,255,255,255,255,255,255},{253,255,255,255,255,255,255,255,255,255,255}},
+          {{255,246,254,255,255,255,255,255,255,255,255},{239,253,254,255,255,255,255,255,255,255,255},{254,255,254,255,255,255,255,255,255,255,255}},
+          {{255,248,254,255,255,255,255,255,255,255,255},{251,255,254,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,253,254,255,255,255,255,255,255,255,255},{251,254,254,255,255,255,255,255,255,255,255},{254,255,254,255,255,255,255,255,255,255,255}},
+          {{255,254,253,255,254,255,255,255,255,255,255},{250,255,254,255,254,255,255,255,255,255,255},{254,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}}
+        },
+        {
+          {{217,255,255,255,255,255,255,255,255,255,255},{225,252,241,253,255,255,254,255,255,255,255},{234,250,241,250,253,255,253,254,255,255,255}},
+          {{255,254,255,255,255,255,255,255,255,255,255},{223,254,254,255,255,255,255,255,255,255,255},{238,253,254,254,255,255,255,255,255,255,255}},
+          {{255,248,254,255,255,255,255,255,255,255,255},{249,254,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,253,255,255,255,255,255,255,255,255,255},{247,254,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,253,254,255,255,255,255,255,255,255,255},{252,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,254,254,255,255,255,255,255,255,255,255},{253,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,254,253,255,255,255,255,255,255,255,255},{250,255,255,255,255,255,255,255,255,255,255},{254,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}}
+        },
+        {
+          {{186,251,250,255,255,255,255,255,255,255,255},{234,251,244,254,255,255,255,255,255,255,255},{251,251,243,253,254,255,254,255,255,255,255}},
+          {{255,253,254,255,255,255,255,255,255,255,255},{236,253,254,255,255,255,255,255,255,255,255},{251,253,253,254,254,255,255,255,255,255,255}},
+          {{255,254,254,255,255,255,255,255,255,255,255},{254,254,254,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,254,255,255,255,255,255,255,255,255,255},{254,254,255,255,255,255,255,255,255,255,255},{254,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{254,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}}
+        },
+        {
+          {{248,255,255,255,255,255,255,255,255,255,255},{250,254,252,254,255,255,255,255,255,255,255},{248,254,249,253,255,255,255,255,255,255,255}},
+          {{255,253,253,255,255,255,255,255,255,255,255},{246,253,253,255,255,255,255,255,255,255,255},{252,254,251,254,254,255,255,255,255,255,255}},
+          {{255,254,252,255,255,255,255,255,255,255,255},{248,254,253,255,255,255,255,255,255,255,255},{253,255,254,254,255,255,255,255,255,255,255}},
+          {{255,251,254,255,255,255,255,255,255,255,255},{245,251,254,255,255,255,255,255,255,255,255},{253,253,254,255,255,255,255,255,255,255,255}},
+          {{255,251,253,255,255,255,255,255,255,255,255},{252,253,254,255,255,255,255,255,255,255,255},{255,254,255,255,255,255,255,255,255,255,255}},
+          {{255,252,255,255,255,255,255,255,255,255,255},{249,255,254,255,255,255,255,255,255,255,255},{255,255,254,255,255,255,255,255,255,255,255}},
+          {{255,255,253,255,255,255,255,255,255,255,255},{250,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}},
+          {{255,255,255,255,255,255,255,255,255,255,255},{254,255,255,255,255,255,255,255,255,255,255},{255,255,255,255,255,255,255,255,255,255,255}}
+        }
+    };
     uint8_t probs[4][8][3][11];
     std::memcpy(probs, kDefCoeffProbs, sizeof(probs));
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 8; ++j)
             for (int k = 0; k < 3; ++k)
                 for (int l = 0; l < 11; ++l)
-                    if (bd0.ReadBool(252)) probs[i][j][k][l] = static_cast<uint8_t>(bd0.ReadLit(8));
+                    if (bd0.ReadBool(kCoeffUpdateProbs[i][j][k][l])) probs[i][j][k][l] = static_cast<uint8_t>(bd0.ReadLit(8));
 
     bool mbNoSkipCoeff = bd0.ReadBool(128) != 0u;
     uint8_t probSkipFalse = mbNoSkipCoeff ? static_cast<uint8_t>(bd0.ReadLit(8)) : 0u;
@@ -762,21 +850,19 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
     std::vector<uint8_t> aboveNzY(mbW * 4u, 0u), aboveNzY2(mbW, 0u), aboveNzU(mbW * 2u, 0u), aboveNzV(mbW * 2u, 0u);
     std::vector<uint8_t> aboveBMode(mbW * 4u, 0u); // B_DC_PRED = 0
 
+    std::vector<Vp8LoopFilter> mbFilter(static_cast<size_t>(mbW) * mbH);
+
     static constexpr uint8_t kBands[16] = { 0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7 };
     static constexpr uint8_t kZigzag4[16] = { 0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15 };
 
-    auto decodeBlock = [&](Vp8BoolDecoder& tokenBd, int type, int firstIdx, int initCtx, int16_t dcQ, int16_t acQ, int16_t outBlk[16]) -> bool {
+    // Returns the position behind the last coefficient coded, firstIdx if there is none
+    auto decodeBlock = [&](Vp8BoolDecoder& tokenBd, int type, int firstIdx, int initCtx, int16_t dcQ, int16_t acQ, int16_t outBlk[16]) -> int {
         int ctx = initCtx;
-        bool hasNz = false;
         for (int i = firstIdx; i < 16; ++i) {
             const uint8_t* p = probs[type][kBands[i]][ctx];
-            if (i == firstIdx || outBlk[kZigzag4[i - 1]] != 0) {
-                if (!tokenBd.ReadBool(p[0])) break; // DCT_EOB
-            }
-            while (!tokenBd.ReadBool(p[1])) { // DCT_0
-                ctx = 0;
-                ++i;
-                if (i >= 16) return hasNz;
+            if (!tokenBd.ReadBool(p[0])) return i; // DCT_EOB
+            while (!tokenBd.ReadBool(p[1])) { // DCT_0, which no DCT_EOB can follow
+                if (++i >= 16) return 16;
                 p = probs[type][kBands[i]][0];
             }
             int mag = 1;
@@ -810,9 +896,8 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             ctx = (mag == 1) ? 1 : 2;
             int sign = tokenBd.ReadBool(128) ? -mag : mag;
             outBlk[kZigzag4[i]] = static_cast<int16_t>(sign * ((i == 0) ? dcQ : acQ));
-            hasNz = true;
         }
-        return hasNz;
+        return 16;
     };
 
     auto iwht4x4 = [](const int16_t in[16], int16_t out[16]) {
@@ -834,6 +919,13 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
     };
 
     auto idct4x4Add = [](const int16_t in[16], uint8_t* dst, uint32_t stride) {
+        if (std::all_of(in + 1, in + 16, [](int16_t v) { return v == 0; })) {
+            const int dc = (in[0] + 4) >> 3;
+            for (int y = 0; dc != 0 && y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) dst[y * stride + x] = static_cast<uint8_t>(std::clamp(dst[y * stride + x] + dc, 0, 255));
+            }
+            return;
+        }
         int tmp[16];
         for (int i = 0; i < 4; ++i) {
             int a = in[i] + in[8 + i], b = in[i] - in[8 + i];
@@ -1048,9 +1140,7 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             if (!bd0.ReadBool(145)) {
                 yMode = 4; // B_PRED
             } else if (!bd0.ReadBool(156)) {
-                yMode = 0; // DC_PRED
-            } else if (!bd0.ReadBool(163)) {
-                yMode = 1; // V_PRED
+                yMode = bd0.ReadBool(163) ? 1 : 0; // V_PRED : DC_PRED
             } else {
                 yMode = bd0.ReadBool(128) ? 3 : 2; // TM_PRED : H_PRED
             }
@@ -1088,6 +1178,10 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             else if (!bd0.ReadBool(114)) uvMode = 1;
             else uvMode = bd0.ReadBool(183) ? 3 : 2;
 
+            Vp8LoopFilter& filter = mbFilter[static_cast<size_t>(mby) * mbW + mbx];
+            filter = segFilter[segId][yMode == 4];
+            filter.inner = yMode == 4; // or if there are coefficients, see below
+
             pred16Or8(uPlane.data(), cStride, mbx * 8u, mby * 8u, 8u, uvMode);
             pred16Or8(vPlane.data(), cStride, mbx * 8u, mby * 8u, 8u, uvMode);
 
@@ -1101,7 +1195,7 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
                 }
 
                 int16_t y2In[16] = {}, y2Out[16] = {};
-                bool nz2 = decodeBlock(tokenBd, 1, 0, aboveNzY2[mbx] + leftNzY2, qf.y2DcQ, qf.y2AcQ, y2In);
+                const bool nz2 = decodeBlock(tokenBd, 1, 0, aboveNzY2[mbx] + leftNzY2, qf.y2DcQ, qf.y2AcQ, y2In) > 0;
                 aboveNzY2[mbx] = leftNzY2 = nz2 ? 1u : 0u;
                 iwht4x4(y2In, y2Out);
 
@@ -1109,7 +1203,8 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
                     for (int bx = 0; bx < 4; ++bx) {
                         int16_t yBlk[16] = {};
                         yBlk[0] = y2Out[by * 4 + bx];
-                        bool nz = decodeBlock(tokenBd, 0, 1, aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] + leftNzY[by], qf.yDcQ, qf.yAcQ, yBlk);
+                        const bool nz = decodeBlock(tokenBd, 0, 1, aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] + leftNzY[by], qf.yDcQ, qf.yAcQ, yBlk) > 1;
+                        filter.inner |= nz || yBlk[0] != 0;
                         aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] = leftNzY[by] = nz ? 1u : 0u;
                         idct4x4Add(yBlk, &yPlane[(mby * 16u + static_cast<uint32_t>(by) * 4u) * yStride + (mbx * 16u + static_cast<uint32_t>(bx) * 4u)], yStride);
                     }
@@ -1124,7 +1219,7 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
                             aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] = leftNzY[by] = 0u;
                         } else {
                             int16_t yBlk[16] = {};
-                            bool nz = decodeBlock(tokenBd, 3, 0, aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] + leftNzY[by], qf.yDcQ, qf.yAcQ, yBlk);
+                            const bool nz = decodeBlock(tokenBd, 3, 0, aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] + leftNzY[by], qf.yDcQ, qf.yAcQ, yBlk) > 0;
                             aboveNzY[mbx * 4u + static_cast<uint32_t>(bx)] = leftNzY[by] = nz ? 1u : 0u;
                             idct4x4Add(yBlk, &yPlane[(mby * 16u + static_cast<uint32_t>(by) * 4u) * yStride + (mbx * 16u + static_cast<uint32_t>(bx) * 4u)], yStride);
                         }
@@ -1139,7 +1234,8 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             for (int by = 0; by < 2; ++by) {
                 for (int bx = 0; bx < 2; ++bx) {
                     int16_t uBlk[16] = {};
-                    bool nz = decodeBlock(tokenBd, 2, 0, aboveNzU[mbx * 2u + static_cast<uint32_t>(bx)] + leftNzU[by], qf.uvDcQ, qf.uvAcQ, uBlk);
+                    const bool nz = decodeBlock(tokenBd, 2, 0, aboveNzU[mbx * 2u + static_cast<uint32_t>(bx)] + leftNzU[by], qf.uvDcQ, qf.uvAcQ, uBlk) > 0;
+                    filter.inner |= nz;
                     aboveNzU[mbx * 2u + static_cast<uint32_t>(bx)] = leftNzU[by] = nz ? 1u : 0u;
                     idct4x4Add(uBlk, &uPlane[(mby * 8u + static_cast<uint32_t>(by) * 4u) * cStride + (mbx * 8u + static_cast<uint32_t>(bx) * 4u)], cStride);
                 }
@@ -1147,9 +1243,37 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
             for (int by = 0; by < 2; ++by) {
                 for (int bx = 0; bx < 2; ++bx) {
                     int16_t vBlk[16] = {};
-                    bool nz = decodeBlock(tokenBd, 2, 0, aboveNzV[mbx * 2u + static_cast<uint32_t>(bx)] + leftNzV[by], qf.uvDcQ, qf.uvAcQ, vBlk);
+                    const bool nz = decodeBlock(tokenBd, 2, 0, aboveNzV[mbx * 2u + static_cast<uint32_t>(bx)] + leftNzV[by], qf.uvDcQ, qf.uvAcQ, vBlk) > 0;
+                    filter.inner |= nz;
                     aboveNzV[mbx * 2u + static_cast<uint32_t>(bx)] = leftNzV[by] = nz ? 1u : 0u;
                     idct4x4Add(vBlk, &vPlane[(mby * 8u + static_cast<uint32_t>(by) * 4u) * cStride + (mbx * 8u + static_cast<uint32_t>(bx) * 4u)], cStride);
+                }
+            }
+        }
+    }
+
+    for (uint32_t mby = 0; mby < mbH; ++mby) {
+        for (uint32_t mbx = 0; mbx < mbW; ++mbx) {
+            const Vp8LoopFilter& f = mbFilter[static_cast<size_t>(mby) * mbW + mbx];
+            if (f.limit == 0u) continue;
+            uint8_t* y = &yPlane[static_cast<size_t>(mby) * 16u * yStride + mbx * 16u];
+            uint8_t* uv[2] = { &uPlane[static_cast<size_t>(mby) * 8u * cStride + mbx * 8u], &vPlane[static_cast<size_t>(mby) * 8u * cStride + mbx * 8u] };
+            const ptrdiff_t ys = static_cast<ptrdiff_t>(yStride), cs = static_cast<ptrdiff_t>(cStride);
+            for (const bool down : { false, true }) { // edges between columns, then those between rows
+                const ptrdiff_t step = down ? ys : 1, along = down ? 1 : ys, cStep = down ? cs : 1, cAlong = down ? 1 : cs;
+                const bool outer = (down ? mby : mbx) > 0u;
+                if (simpleFilter) {
+                    if (outer) Vp8LoopFilter::Simple(y, step, along, 16, f.limit + 4);
+                    for (int i = 4; f.inner && i < 16; i += 4) Vp8LoopFilter::Simple(y + i * step, step, along, 16, f.limit);
+                    continue;
+                }
+                if (outer) {
+                    f.Normal(y, step, along, 16, true);
+                    for (uint8_t* c : uv) f.Normal(c, cStep, cAlong, 8, true);
+                }
+                if (f.inner) {
+                    for (int i = 4; i < 16; i += 4) f.Normal(y + i * step, step, along, 16, false);
+                    for (uint8_t* c : uv) f.Normal(c + 4 * cStep, cStep, cAlong, 8, false);
                 }
             }
         }
@@ -1161,29 +1285,26 @@ inline bool DecodeVp8LossyKeyframe(const uint8_t* ptr, size_t len, uint32_t& out
     auto multHi = [](int v, int coeff) { return (v * coeff) >> 8; };
     auto clip8 = [](int v) { return ((v & ~16383) == 0) ? (v >> 6) : (v < 0) ? 0 : 255; };
     const int cw = static_cast<int>((outW + 1u) / 2u), ch = static_cast<int>((outH + 1u) / 2u);
-    auto chromaAt = [&](const uint8_t* plane, int x, int y) {
-        // nearest chroma sample and the one on the far side in x and in y
-        const int cx = x >> 1, cy = y >> 1;
-        const int nx = std::clamp((x & 1) ? cx + 1 : cx - 1, 0, cw - 1);
-        const int ny = std::clamp((y & 1) ? cy + 1 : cy - 1, 0, ch - 1);
-        const int a = plane[static_cast<size_t>(cy) * cStride + static_cast<size_t>(cx)];
-        const int b = plane[static_cast<size_t>(cy) * cStride + static_cast<size_t>(nx)];
-        const int c = plane[static_cast<size_t>(ny) * cStride + static_cast<size_t>(cx)];
-        const int d = plane[static_cast<size_t>(ny) * cStride + static_cast<size_t>(nx)];
-        return (9 * a + 3 * b + 3 * c + d + 8) >> 4;
-    };
+    std::vector<int> uRow(static_cast<size_t>(cw)), vRow(static_cast<size_t>(cw)); // three parts of the nearer row, one of the farther
     outRgb.resize(static_cast<size_t>(outW) * outH * 3u);
-    for (uint32_t y = 0; y < outH; ++y) {
-        for (uint32_t x = 0; x < outW; ++x) {
-            const int yv = yPlane[y * yStride + x];
-            const int u = chromaAt(uPlane.data(), static_cast<int>(x), static_cast<int>(y));
-            const int v = chromaAt(vPlane.data(), static_cast<int>(x), static_cast<int>(y));
-            const int r = clip8(multHi(yv, 19077) + multHi(v, 26149) - 14234);
-            const int g = clip8(multHi(yv, 19077) - multHi(u, 6419) - multHi(v, 13320) + 8708);
-            const int b = clip8(multHi(yv, 19077) + multHi(u, 33050) - 17685);
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 0u] = static_cast<uint8_t>(r);
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 1u] = static_cast<uint8_t>(g);
-            outRgb[(static_cast<size_t>(y) * outW + x) * 3u + 2u] = static_cast<uint8_t>(b);
+    uint8_t* to = outRgb.data();
+    for (int y = 0; y < static_cast<int>(outH); ++y) {
+        const size_t rowNear = static_cast<size_t>(y >> 1) * cStride;
+        const size_t rowFar = static_cast<size_t>(std::clamp((y & 1) ? (y >> 1) + 1 : (y >> 1) - 1, 0, ch - 1)) * cStride;
+        for (int c = 0; c < cw; ++c) {
+            uRow[static_cast<size_t>(c)] = 3 * uPlane[rowNear + static_cast<size_t>(c)] + uPlane[rowFar + static_cast<size_t>(c)];
+            vRow[static_cast<size_t>(c)] = 3 * vPlane[rowNear + static_cast<size_t>(c)] + vPlane[rowFar + static_cast<size_t>(c)];
+        }
+        const uint8_t* yRow = &yPlane[static_cast<size_t>(y) * yStride];
+        for (int x = 0; x < static_cast<int>(outW); ++x, to += 3) {
+            const size_t c = static_cast<size_t>(x >> 1);
+            const size_t n = static_cast<size_t>(std::clamp((x & 1) ? (x >> 1) + 1 : (x >> 1) - 1, 0, cw - 1));
+            const int yy = multHi(yRow[x], 19077);
+            const int u = (3 * uRow[c] + uRow[n] + 8) >> 4;
+            const int v = (3 * vRow[c] + vRow[n] + 8) >> 4;
+            to[0] = static_cast<uint8_t>(clip8(yy + multHi(v, 26149) - 14234));
+            to[1] = static_cast<uint8_t>(clip8(yy - multHi(u, 6419) - multHi(v, 13320) + 8708));
+            to[2] = static_cast<uint8_t>(clip8(yy + multHi(u, 33050) - 17685));
         }
     }
     return true;
