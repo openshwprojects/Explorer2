@@ -5006,6 +5006,121 @@ void RunFormatTestsImages(TestCounter& tc) {
         tc.Record(emfOk && wmfOk && metaPxOk, L"Stage15.Images.EmfAndWmf_PureCppExactColorsAndObjectReuse");
     }
 
+    // 26b. What programs really write: clipping, raster operations, paths, text, GDI+ drawings, an EMF inside of a WMF
+    {
+        using Words = std::vector<uint32_t>;
+        const auto bitsOf = [](float v) { uint32_t u = 0; std::memcpy(&u, &v, 4); return u; };
+        const auto emf = [](const std::vector<std::pair<uint32_t, std::vector<uint32_t>>>& records) {        // 100 x 100 pixels
+            std::vector<uint8_t> f;
+            const auto add = [&](uint32_t type, const std::vector<uint32_t>& words) {
+                PushU32LE(f, type);
+                PushU32LE(f, static_cast<uint32_t>(8u + words.size() * 4u));
+                for (const uint32_t w : words) PushU32LE(f, w);
+            };
+            add(1u, { 0u, 0u, 99u, 99u, 0u, 0u, 2646u, 2646u, 0x464D4520u, 0x10000u, 0u, static_cast<uint32_t>(records.size() + 2u), 8u, 0u, 0u, 0u, 960u, 960u, 254u, 254u });
+            for (const auto& r : records) add(r.first, r.second);
+            add(14u, { 0u, 16u, 20u });
+            const uint32_t total = static_cast<uint32_t>(f.size());
+            std::memcpy(f.data() + 48, &total, 4);
+            return f;
+        };
+        const auto colorAt = [](const ExtendedImageInfo& i, int x, int y) {            // of a picture 400 pixels wide
+            const uint8_t* p = &i.bgraPixels[(static_cast<size_t>(y) * 4u * i.width + static_cast<size_t>(x) * 4u) * 4u];
+            return static_cast<uint32_t>(p[2]) << 16 | static_cast<uint32_t>(p[1]) << 8 | p[0];
+        };
+        const Words invert{ 0u, 0u, 99u, 99u, 60u, 10u, 30u, 30u, 0x00550009u, 0u, 0u, bitsOf(1.0f), 0u, 0u, bitsOf(1.0f), 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+        Words invertRed = invert;
+        invertRed[4] = 30u;
+        Words font(24u, 0u);
+        font[0] = 2u;
+        font[1] = static_cast<uint32_t>(-40);
+        font[5] = 700u;
+        const char* face = "Arial";
+        for (size_t i = 0; i < 5u; ++i) font[8u + i / 2u] |= static_cast<uint32_t>(static_cast<uint8_t>(face[i])) << (i % 2u * 16u);
+        const std::vector<uint8_t> plain = emf({
+            { 39u, { 1u, 0u, 0x000000FFu, 0u } }, { 37u, { 1u } }, { 37u, { 0x80000008u } },          // red brush, no pen
+            { 33u, {} }, { 30u, { 10u, 10u, 50u, 50u } }, { 43u, { 0u, 0u, 100u, 100u } }, { 34u, { 0xFFFFFFFFu } },
+            { 76u, invert }, { 76u, invertRed },
+            { 19u, { 1u } }, { 59u, {} }, { 43u, { 10u, 60u, 51u, 91u } }, { 43u, { 20u, 70u, 41u, 81u } }, { 60u, {} }, { 62u, { 0u, 0u, 99u, 99u } },
+            { 82u, font }, { 37u, { 2u } }, { 24u, { 0x00800000u } }, { 18u, { 1u } }, { 22u, { 0u } },
+            { 84u, { 0u, 0u, 99u, 99u, 2u, bitsOf(1.0f), bitsOf(1.0f), 60u, 45u, 1u, 76u, 0u, 0u, 0u, 0u, 0u, 80u, static_cast<uint32_t>('H'), 28u } } });
+        ExtendedImageInfo a;
+        const bool okA = ImageFormatLoader::DecodeImageMemory(plain.data(), plain.size(), L".emf", 400, a) && a.width == 400u && a.height == 400u && a.origWidth == 100u;
+        tc.Record(okA && colorAt(a, 5, 5) == 0xFFFFFFu && colorAt(a, 20, 20) == 0xFF0000u && colorAt(a, 20, 53) == 0xFFFFFFu, L"Stage15.Images.Emf_ClipRectangle");
+        tc.Record(okA && colorAt(a, 40, 20) == 0x00FFFFu && colorAt(a, 75, 20) == 0x000000u && colorAt(a, 75, 45) == 0xFFFFFFu, L"Stage15.Images.Emf_RasterOperations");
+        tc.Record(okA && colorAt(a, 15, 65) == 0xFF0000u && colorAt(a, 30, 75) == 0xFFFFFFu && colorAt(a, 45, 85) == 0xFF0000u, L"Stage15.Images.Emf_PathWithHole");
+        size_t inside = 0, outside = 0;
+        for (int y = 42; okA && y < 100; ++y) {
+            for (int x = 52; x < 100; ++x) {
+                const uint32_t c = colorAt(a, x, y);
+                if ((c & 0xFF0000u) < 0x800000u && (c & 0xFFu) >= 0x80u && (c & 0xFFu) < 0xC0u) ++(x >= 60 && x < 92 && y >= 50 && y < 84 ? inside : outside);
+            }
+        }
+        tc.Record(inside > 250u && inside < 800u && outside == 0u, L"Stage15.Images.Emf_Text", L"points of the letter: " + std::to_wstring(inside));
+
+        // GDI+: the plain records around it only repeat the drawing and must not show
+        std::vector<uint8_t> plus{ 'E', 'M', 'F', '+' };
+        const auto addPlus = [&](uint16_t type, uint16_t flags, const std::vector<uint32_t>& words) {
+            PushU16LE(plus, type);
+            PushU16LE(plus, flags);
+            PushU32LE(plus, static_cast<uint32_t>(12u + words.size() * 4u));
+            PushU32LE(plus, static_cast<uint32_t>(words.size() * 4u));
+            for (const uint32_t w : words) PushU32LE(plus, w);
+        };
+        addPlus(0x4001u, 1u, { 0xDBC01002u, 1u, 96u, 96u });
+        addPlus(0x401Eu, 3u, {});
+        addPlus(0x4008u, 0x100u, { 0xDBC01002u, 4u, 0u, 0u, 0u, 0u, bitsOf(100.0f), bitsOf(100.0f), 0xFFFF0000u, 0xFF0000FFu, 0u, 0u });
+        addPlus(0x400Au, 0u, { 0u, 1u, 0u, 0u, bitsOf(100.0f), bitsOf(50.0f) });
+        addPlus(0x400Eu, 0x8000u, { 0x80000000u, bitsOf(25.0f), bitsOf(60.0f), bitsOf(50.0f), bitsOf(30.0f) });
+        addPlus(0x4002u, 0u, {});
+        Words comment{ static_cast<uint32_t>(plus.size()) };
+        for (size_t i = 0; i + 4u <= plus.size(); i += 4u) { uint32_t w = 0; std::memcpy(&w, &plus[i], 4); comment.push_back(w); }
+        const std::vector<uint8_t> gdiPlus = emf({ { 70u, comment }, { 39u, { 1u, 0u, 0u, 0u } }, { 37u, { 1u } }, { 43u, { 0u, 0u, 100u, 100u } } });
+        ExtendedImageInfo g;
+        const bool okG = ImageFormatLoader::DecodeImageMemory(gdiPlus.data(), gdiPlus.size(), L".emf", 400, g) && g.width == 400u && g.height == 400u;
+        const auto close = [](uint32_t c, int r2, int g2, int b2) {
+            return std::abs(static_cast<int>(c >> 16) - r2) < 9 && std::abs(static_cast<int>(c >> 8 & 255u) - g2) < 9 && std::abs(static_cast<int>(c & 255u) - b2) < 9;
+        };
+        tc.Record(okG && close(colorAt(g, 2, 20), 250, 0, 5) && close(colorAt(g, 50, 20), 127, 0, 127) && close(colorAt(g, 97, 20), 8, 0, 247), L"Stage15.Images.EmfPlus_Gradient");
+        tc.Record(okG && close(colorAt(g, 50, 75), 127, 127, 127) && colorAt(g, 10, 75) == 0xFFFFFFu && colorAt(g, 27, 62) == 0xFFFFFFu, L"Stage15.Images.EmfPlus_TransparentEllipse");
+
+        // A WMF that carries the better EMF in comments, in two pieces
+        std::vector<uint8_t> wmf;
+        for (const uint16_t v : { 0xCDD7, 0x9AC6, 0, 0, 0, 100, 100, 96, 0, 0, 0 }) PushU16LE(wmf, v);
+        for (const uint16_t v : { 1, 9, 0x300, 0, 0, 1, 0, 0, 0 }) PushU16LE(wmf, v);
+        const size_t cut = plain.size() / 2u & ~size_t{ 1 };
+        for (int part = 0; part < 2; ++part) {
+            const size_t from = part == 0 ? 0u : cut, count = part == 0 ? cut : plain.size() - cut;
+            const size_t bytes = 34u + count;
+            PushU32LE(wmf, static_cast<uint32_t>((10u + bytes) / 2u));
+            PushU16LE(wmf, 0x0626u);
+            PushU16LE(wmf, 15u);
+            PushU16LE(wmf, static_cast<uint16_t>(bytes));
+            PushU32LE(wmf, 0x43464D57u);
+            PushU32LE(wmf, 1u);
+            PushU32LE(wmf, 0x10000u);
+            PushU16LE(wmf, 0u);
+            PushU32LE(wmf, 0u);
+            PushU32LE(wmf, 2u);
+            PushU32LE(wmf, static_cast<uint32_t>(count));
+            PushU32LE(wmf, static_cast<uint32_t>(part == 0 ? plain.size() - cut : 0u));
+            PushU32LE(wmf, static_cast<uint32_t>(plain.size()));
+            wmf.insert(wmf.end(), plain.begin() + static_cast<ptrdiff_t>(from), plain.begin() + static_cast<ptrdiff_t>(from + count));
+        }
+        PushU32LE(wmf, 3u);
+        PushU16LE(wmf, 0u);
+        ExtendedImageInfo w, packed;
+        tc.Record(okA && ImageFormatLoader::DecodeImageMemory(wmf.data(), wmf.size(), L".wmf", 400, w) && w.bgraPixels == a.bgraPixels, L"Stage15.Images.Wmf_EnhancedMetafileInside");
+        const std::vector<uint8_t> gz = CompressGzipTest(plain);
+        tc.Record(okA && ImageFormatLoader::DecodeImageMemory(gz.data(), gz.size(), L".emz", 400, packed) && packed.bgraPixels == a.bgraPixels && ImageFormatLoader::IsExtendedImageExtension(L".wmz"), L"Stage15.Images.Emz_Packed");
+
+        // An empty page is a picture, a file that breaks off before it draws anything is not
+        const std::vector<uint8_t> empty = emf({});
+        ExtendedImageInfo e;
+        const bool okE = ImageFormatLoader::DecodeImageMemory(empty.data(), empty.size(), L".emf", 400, e) && colorAt(e, 50, 50) == 0xFFFFFFu;
+        tc.Record(okE && !ImageFormatLoader::DecodeImageMemory(empty.data(), empty.size() - 8u, L".emf", 400, e), L"Stage15.Images.Emf_EmptyAndTruncated");
+    }
+
     // 27. Blizzard Warcraft III BLP1 (.blp): Paletted + 8-bit Alpha (Offsets 28 & 92) AND 4-Channel Split-JPEG BGRA
     {
         // A. Paletted BLP1 (compression=1, flags=0x8, pictureType=4, w=16, h=16, mip0Off@28 = 1180, mip0Len@92 = 512)

@@ -43,6 +43,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -117,6 +118,11 @@ namespace {
 #include "formats/common/VectorCanvas.h"
 #include "formats/common/TextOutline.h"
 #include "formats/images/Svg.h"
+#include "formats/images/MetafileCanvas.h"
+#include "formats/images/GdiPlayer.h"
+#include "formats/images/EmfPlus.h"
+#include "formats/images/WindowsEmf.h"
+#include "formats/images/WindowsWmf.h"
 #include "formats/images/WindowsCursorCur.h"
 #include "formats/raw/CanonCr2.h"
 #include "formats/raw/CanonCr3.h"
@@ -127,8 +133,6 @@ namespace {
 #include "formats/raw/OlympusOrf.h"
 #include "formats/raw/PanasonicRw2.h"
 #include "formats/raw/PentaxPef.h"
-#include "formats/images/WindowsEmf.h"
-#include "formats/images/WindowsWmf.h"
 #include "formats/images/PostScriptEps.h"
 #include "formats/images/AdobeIllustratorAi.h"
 #include "formats/images/CorelDrawCdr.h"
@@ -445,15 +449,8 @@ try {
         ok = Formats::DecodeCorelDrawCdr(data, size, outInfo);
     } else if (extLower == L".afphoto" || extLower == L".afdesign" || extLower == L".afpub") {
         ok = Formats::DecodeAffinityImage(data, size, extLower, outInfo);
-    } else if (extLower == L".emf" || extLower == L".wmf") {
-        if (size >= 88 && ReadU32LE(data) == 1u && ReadU32LE(data + 40) == 0x464D4520u) {
-            ok = Formats::DecodeWindowsEmf(data, size, outInfo);
-        } else if (extLower == L".wmf" || (size >= 18 && (ReadU32LE(data) == 0x9AC6CDD7u ||
-                   ((ReadU16LE(data) == 1u || ReadU16LE(data) == 2u) && ReadU16LE(data + 2) == 9u)))) {
-            ok = Formats::DecodeWindowsWmf(data, size, outInfo);
-        } else {
-            ok = Formats::DecodeWindowsEmf(data, size, outInfo);
-        }
+    } else if (extLower == L".emf" || extLower == L".wmf" || extLower == L".emz" || extLower == L".wmz") {
+        ok = Formats::DecodeWindowsMetafile(data, size, maxDimension, outInfo);
     } else if (extLower == L".cgm") {
         ok = Formats::DecodeCgmVector(data, size, outInfo);
     } else if (extLower == L".dst") {

@@ -1,627 +1,448 @@
 #pragma once
-// WindowsEmf.h — [MS-EMF] Windows Enhanced Metafile Vector, Path, Transform & DIB Interpreter (.emf)
+// WindowsEmf.h — [MS-EMF] Windows Enhanced Metafile (.emf): a list of the GDI functions a program called, with their
+// parameters. The drawing is done by GdiPlayer.h, GDI+ commands inside of comments by EmfPlus.h.
 
-namespace Formats {
+namespace Formats::Metafile {
 
-namespace DetailEmfWmf {
+class EmfReader {
+public:
+    EmfReader(Data d, Canvas& canvas, const Mat& unit, const ClipPtr& clip, int depth)
+        : m_data(d), m_canvas(canvas), m_base(BaseOf(d, unit)), m_gdi(canvas, m_base, PixelsPerMm(d, 0), PixelsPerMm(d, 1), clip), m_plus(canvas, m_base, clip, depth) {}
 
-// Pure-C++20 [MS-EMF] Enhanced Metafile Interpreter
-inline bool DecodeEmfPureCpp(const uint8_t* data, size_t size, ExtendedImageInfo& outInfo) {
-    if (!data || size < 88) return false;
-    if (DetailLayeredAndHdrImg::RdU32LE(data) != 1u || DetailLayeredAndHdrImg::RdU32LE(data + 40) != 0x464D4520u) return false;
-    uint32_t hdrSize = DetailLayeredAndHdrImg::RdU32LE(data + 4);
-    if (hdrSize < 88u || hdrSize > size) return false;
+    // The frame the picture was made for, in pixels of the device it was made with
+    static RectD FrameOf(Data d) {
+        const double kx = PixelsPerMm(d, 0) / 100.0, ky = PixelsPerMm(d, 1) / 100.0;
+        RectD f{ d.S32(24) * kx, d.S32(28) * ky, (static_cast<double>(d.S32(32)) - d.S32(24)) * kx, (static_cast<double>(d.S32(36)) - d.S32(28)) * ky };
+        const size_t second = d.U32(4);
+        if (f.w >= 1.0 && f.h >= 1.0 && d.U32(second) == 70u && d.U32(second + 12u) == 0x2B464D45u) { f.w += 1.0; f.h += 1.0; }      // GDI+ gives the last pixel, not the end
+        const RectD b{ static_cast<double>(d.S32(8)), static_cast<double>(d.S32(12)), static_cast<double>(d.S32(16)) - d.S32(8) + 1.0, static_cast<double>(d.S32(20)) - d.S32(12) + 1.0 };
+        if (f.w >= 1.0 && f.h >= 1.0) return f;
+        if (b.w >= 2.0 && b.h >= 2.0) return b;
+        return { 0.0, 0.0, 0.0, 0.0 };
+    }
+    static double PixelsPerMm(Data d, size_t axis) {
+        const double px = d.S32(72u + axis * 4u), mm = d.S32(80u + axis * 4u);
+        return px > 0.0 && mm > 0.0 ? px / mm : 96.0 / 25.4;
+    }
 
-    int32_t bLeft   = DetailVectorAndRawImg::RdS32(data + 8,  false);
-    int32_t bTop    = DetailVectorAndRawImg::RdS32(data + 12, false);
-    int32_t bRight  = DetailVectorAndRawImg::RdS32(data + 16, false);
-    int32_t bBottom = DetailVectorAndRawImg::RdS32(data + 20, false);
-    int32_t fLeft   = DetailVectorAndRawImg::RdS32(data + 24, false);
-    int32_t fTop    = DetailVectorAndRawImg::RdS32(data + 28, false);
-    int32_t fRight  = DetailVectorAndRawImg::RdS32(data + 32, false);
-    int32_t fBottom = DetailVectorAndRawImg::RdS32(data + 36, false);
+    void Play() {
+        for (size_t at = m_data.U32(4), n = 0; m_data.Has(at, 8u); ++n) {
+            const uint32_t type = m_data.U32(at), size = m_data.U32(at + 4u);
+            if (type == 14u || size < 8u || (size & 3u) != 0u || size > m_data.n - at) return;
+            if ((n & 63u) == 0u && m_canvas.OutOfTime()) return;
+            const Data r = m_data.Sub(at, size);
+            if (type == 70u) Comment(r);
+            else if (m_plus.PlainCounts()) Record(type, r);
+            at += size;
+        }
+    }
 
-    float devMinX = static_cast<float>(bLeft);
-    float devMinY = static_cast<float>(bTop);
-    float devW    = static_cast<float>(bRight - bLeft);
-    float devH    = static_cast<float>(bBottom - bTop);
-    if (devW < 2.0f || devH < 2.0f) {
-        float fw = static_cast<float>(fRight - fLeft) / 26.458f;
-        float fh = static_cast<float>(fBottom - fTop) / 26.458f;
-        if (fw >= 2.0f && fh >= 2.0f) {
-            devMinX = static_cast<float>(fLeft) / 26.458f;
-            devMinY = static_cast<float>(fTop)  / 26.458f;
-            devW = fw;
-            devH = fh;
+private:
+    Data m_data;
+    Canvas& m_canvas;
+    Mat m_base;
+    GdiPlayer m_gdi;
+    EmfPlusPlayer m_plus;
+
+    static Mat BaseOf(Data d, const Mat& unit) {
+        const RectD f = FrameOf(d);
+        return unit * Mat::Scaling(1.0 / std::max(1.0, f.w), 1.0 / std::max(1.0, f.h)) * Mat::Translate(-f.x, -f.y);
+    }
+    void Comment(Data r) {
+        if (r.U32(12) == 0x2B464D45u) m_plus.Play(r.Sub(16u, r.U32(8) >= 4u ? r.U32(8) - 4u : 0u));
+    }
+
+    // ---- pieces of records ------------------------------------------------------------------------------------------
+    static Pt Point(Data r, size_t at) { return { static_cast<double>(r.S32(at)), static_cast<double>(r.S32(at + 4u)) }; }
+    static std::vector<Pt> Points(Data r, size_t at, size_t count, bool words16) {
+        std::vector<Pt> p;
+        const size_t each = words16 ? 4u : 8u;
+        if (count > r.n / each) return p;
+        p.reserve(count);
+        for (size_t i = 0; i < count && r.Has(at + i * each, each); ++i) {
+            if (words16) p.push_back({ static_cast<double>(r.S16(at + i * 4u)), static_cast<double>(r.S16(at + i * 4u + 2u)) });
+            else p.push_back(Point(r, at + i * 8u));
+        }
+        return p;
+    }
+    static std::vector<RectD> RegionRects(Data r, size_t at) {
+        std::vector<RectD> out;
+        const size_t head = r.U32(at), count = r.U32(at + 8u);
+        if (head < 16u || count > r.n / 16u) return out;
+        for (size_t i = 0; i < count && r.Has(at + head + i * 16u, 16u); ++i) {
+            const Pt a = Point(r, at + head + i * 16u), b = Point(r, at + head + i * 16u + 8u);
+            out.push_back({ a.x, a.y, b.x - a.x, b.y - a.y });
+        }
+        return out;
+    }
+    BitmapPtr Dib(Data r, size_t at, uint32_t usage, bool alpha = false) const {        // offset and size of the head, then of the pixels
+        const size_t head = r.U32(at), headLen = r.U32(at + 4u), bits = r.U32(at + 8u), bitsLen = r.U32(at + 12u);
+        if (headLen < 12u || !r.Has(head, headLen)) return {};
+        return ReadDib(r.Sub(head, headLen), bitsLen > 0u ? r.Sub(bits, bitsLen) : Data{}, usage, m_gdi.dc.palette.get(), alpha);
+    }
+    static Mat Matrix(Data r, size_t at) { return { r.F32(at), r.F32(at + 4u), r.F32(at + 8u), r.F32(at + 12u), r.F32(at + 16u), r.F32(at + 20u) }; }
+    // The source rectangle, which went through the map of its own device context
+    static RectD Source(const Mat& m, double x, double y, double w, double h) {
+        const Pt a = m.Apply(x, y), b = m.Apply(x + w, y + h);
+        return { a.x, a.y, b.x - a.x, b.y - a.y };
+    }
+    const GdiObject* Find(uint32_t handle) const {
+        const auto it = m_gdi.objects.find(handle);
+        return it == m_gdi.objects.end() ? nullptr : &it->second;
+    }
+    void Keep(uint32_t handle, GdiObject&& o) {
+        if (m_gdi.objects.size() < 65536u || m_gdi.objects.count(handle) != 0u) m_gdi.objects[handle] = std::move(o);
+    }
+    GdiBrush BrushOf(uint32_t style, uint32_t color, uint32_t hatch) const {
+        GdiBrush b;
+        b.kind = style == 1u ? GdiBrush::Hollow : style == 2u ? GdiBrush::Hatch : GdiBrush::Solid;
+        b.color = m_gdi.Color(color);
+        b.hatch = hatch;
+        return b;
+    }
+    // An EMRTEXT structure at `at`; offsets inside count from the record
+    void Text(Data r, size_t at, bool wide, uint32_t graphicsMode) {
+        GdiPlayer::TextCall t;
+        t.x = r.S32(at);
+        t.y = r.S32(at + 4u);
+        const size_t count = r.U32(at + 8u), from = r.U32(at + 12u), dx = r.U32(at + 36u);
+        t.options = r.U32(at + 16u);
+        t.upright = graphicsMode != 2u;
+        const Pt a = Point(r, at + 20u), b = Point(r, at + 28u);
+        t.box = { a.x, a.y, b.x - a.x, b.y - a.y };
+        if (count > r.n) return;
+        if (dx != 0u) {
+            const bool pairs = (t.options & GdiPlayer::kPairs) != 0u;
+            const size_t each = pairs ? 8u : 4u;
+            for (size_t i = 0; i < count && r.Has(dx + i * each, each); ++i) {
+                t.dx.push_back(r.S32(dx + i * each));
+                if (pairs) t.dy.push_back(r.S32(dx + i * each + 4u));
+            }
+            if (std::all_of(t.dx.begin(), t.dx.end(), [](double v) { return v == 0.0; })) t.dx.clear();
+        }
+        if (wide || (t.options & GdiPlayer::kGlyphNumbers) != 0u) {
+            for (size_t i = 0; i < count && r.Has(from + i * 2u, 2u); ++i) t.text.push_back(static_cast<wchar_t>(r.U16(from + i * 2u)));
         } else {
-            devMinX = 0.0f; devMinY = 0.0f; devW = 512.0f; devH = 384.0f;
+            t.text = m_gdi.Decode(r.Sub(from, count), &t.dx);
         }
+        m_gdi.Text(t);
     }
 
-    float aspect = devW / std::max(1.0f, devH);
-    uint32_t outW = 512u, outH = 512u;
-    if (aspect >= 1.0f) outH = std::clamp(static_cast<uint32_t>(std::lround(512.0f / aspect)), 64u, 512u);
-    else                outW = std::clamp(static_cast<uint32_t>(std::lround(512.0f * aspect)), 64u, 512u);
-
-    const float devToCanvasX = static_cast<float>(outW) / std::max(1.0f, devW);
-    const float devToCanvasY = static_cast<float>(outH) / std::max(1.0f, devH);
-    const float devToCanvasS = 0.5f * (devToCanvasX + devToCanvasY);
-
-    std::vector<uint8_t> canvas(static_cast<size_t>(outW) * outH * 4u, 255u);
-    GdiDcState dc;
-    std::vector<GdiDcState> dcStack;
-    std::unordered_map<uint32_t, GdiObjectSlot> objTable;
-
-    bool inPath = false;
-    std::vector<PathSubfigure> activePath;
-    size_t drawnCount = 0;
-
-    auto mapPt = [&](float lx, float ly) -> DetailVectorAndRawImg::Pt2f {
-        float wx = lx * dc.world.m11 + ly * dc.world.m21 + dc.world.dx;
-        float wy = lx * dc.world.m12 + ly * dc.world.m22 + dc.world.dy;
-        float dx = wx - dc.winOrgX + dc.vpOrgX;
-        float dy = wy - dc.winOrgY + dc.vpOrgY;
-        if (dc.hasWinExt && dc.hasVpExt && std::abs(dc.winExtX) > 1e-6f && std::abs(dc.winExtY) > 1e-6f) {
-            dx = (wx - dc.winOrgX) * (dc.vpExtX / dc.winExtX) + dc.vpOrgX;
-            dy = (wy - dc.winOrgY) * (dc.vpExtY / dc.winExtY) + dc.vpOrgY;
-        } else if (dc.mapMode >= 2u && dc.mapMode <= 6u) {
-            // Metric/Twips GDI mapping modes have Y-up logical axes if viewport was not overridden
-            dy = -(wy - dc.winOrgY) + dc.vpOrgY;
+    void Record(uint32_t type, Data r) {
+        GdiPlayer& gdi = m_gdi;
+        GdiPlayer::State& dc = gdi.dc;
+        switch (type) {
+        case 2u: case 85u:   gdi.Curves(Points(r, 28u, r.U32(24), type >= 85u), false, true); break;
+        case 3u: case 86u:   gdi.Polygons({ Points(r, 28u, r.U32(24), type >= 85u) }, true); break;
+        case 4u: case 87u:   gdi.Curves(Points(r, 28u, r.U32(24), type >= 85u), false, false); break;
+        case 5u: case 88u:   gdi.Curves(Points(r, 28u, r.U32(24), type >= 85u), true, true); break;
+        case 6u: case 89u:   gdi.Curves(Points(r, 28u, r.U32(24), type >= 85u), true, false); break;
+        case 7u: case 8u: case 90u: case 91u: {
+            const size_t rings = r.U32(24), total = r.U32(28);
+            const bool words16 = type >= 90u;
+            if (rings > r.n / 4u || total > r.n / (words16 ? 4u : 8u)) break;
+            std::vector<std::vector<Pt>> list;
+            size_t at = 32u + rings * 4u;
+            for (size_t i = 0; i < rings; ++i) {
+                const size_t n = r.U32(32u + i * 4u);
+                list.push_back(Points(r, at, n, words16));
+                if (n > r.n) break;
+                at += n * (words16 ? 4u : 8u);
+            }
+            gdi.Polygons(list, type == 8u || type == 91u);
+            break;
         }
-        return {
-            (dx - devMinX) * devToCanvasX,
-            (dy - devMinY) * devToCanvasY
-        };
-    };
-
-    auto mapPenWidth = [&]() -> float {
-        float wScale = std::sqrt(0.5f * (dc.world.m11 * dc.world.m11 + dc.world.m12 * dc.world.m12 +
-                                         dc.world.m21 * dc.world.m21 + dc.world.m22 * dc.world.m22));
-        float vpScale = 1.0f;
-        if (dc.hasWinExt && dc.hasVpExt && std::abs(dc.winExtX) > 1e-6f) {
-            vpScale = std::abs(dc.vpExtX / dc.winExtX);
+        case 9u:  gdi.SetWindowExt(r.S32(8), r.S32(12)); break;
+        case 10u: dc.windowOrg = Point(r, 8); break;
+        case 11u: gdi.SetViewportExt(r.S32(8), r.S32(12)); break;
+        case 12u: dc.viewportOrg = Point(r, 8); break;
+        case 13u: dc.brushOrg = Point(r, 8); break;
+        case 15u: gdi.SetPixel(r.S32(8), r.S32(12), gdi.Color(r.U32(16))); break;
+        case 17u: gdi.SetMapMode(r.U32(8)); break;
+        case 18u: dc.opaque = r.U32(8) != 1u; break;
+        case 19u: dc.alternate = r.U32(8) != 2u; break;
+        case 20u: dc.rop2 = r.U32(8); break;
+        case 21u: dc.stretchMode = r.U32(8); break;
+        case 22u: dc.align = r.U32(8); break;
+        case 24u: dc.text = gdi.Color(r.U32(8)); break;
+        case 25u: dc.back = gdi.Color(r.U32(8)); break;
+        case 26u: gdi.MoveClip(r.S32(8), r.S32(12)); break;
+        case 27u: gdi.MoveTo(r.S32(8), r.S32(12)); break;
+        case 28u: dc.meta = Vector::IntersectClips(dc.meta, dc.clip); dc.clip.reset(); break;
+        case 29u: case 30u: gdi.ClipRect(r.S32(8), r.S32(12), r.S32(16), r.S32(20), type == 29u); break;
+        case 31u: case 32u: {
+            const double xn = r.S32(8), xd = r.S32(12), yn = r.S32(16), yd = r.S32(20);
+            if (xn == 0.0 || xd == 0.0 || yn == 0.0 || yd == 0.0) break;
+            if (type == 31u) gdi.SetViewportExt(dc.viewportW * xn / xd, dc.viewportH * yn / yd);
+            else gdi.SetWindowExt(dc.windowW * xn / xd, dc.windowH * yn / yd);
+            break;
         }
-        return std::max(1.0f, dc.pen.width * wScale * vpScale * devToCanvasS);
-    };
-
-    auto ensureSubpathAtCur = [&]() -> PathSubfigure& {
-        DetailVectorAndRawImg::Pt2f cp = mapPt(dc.curX, dc.curY);
-        if (activePath.empty() || activePath.back().closed) {
-            activePath.push_back({ { cp }, false });
-        } else if (activePath.back().pts.empty()) {
-            activePath.back().pts.push_back(cp);
+        case 33u: gdi.Save(); break;
+        case 34u: gdi.Restore(r.S32(8)); break;
+        case 35u: dc.world = Matrix(r, 8); break;
+        case 36u: {
+            const uint32_t mode = r.U32(32);
+            if (mode == 1u) dc.world = {};
+            else if (mode == 2u) dc.world = dc.world * Matrix(r, 8);
+            else if (mode == 3u) dc.world = Matrix(r, 8) * dc.world;
+            else if (mode == 4u) dc.world = Matrix(r, 8);
+            if (!dc.world.Finite()) dc.world = {};
+            break;
         }
-        return activePath.back();
-    };
-
-    auto emitClosedShape = [&](std::vector<DetailVectorAndRawImg::Pt2f>&& ring) {
-        if (ring.size() < 3u) return;
-        if (inPath) {
-            activePath.push_back({ std::move(ring), true });
-            return;
+        case 37u: {
+            const uint32_t handle = r.U32(8);
+            if ((handle & 0x80000000u) != 0u) gdi.SelectStock(handle & 0x7FFFFFFFu);
+            else if (const GdiObject* o = Find(handle)) gdi.Select(*o);
+            break;
         }
-        std::vector<std::vector<DetailVectorAndRawImg::Pt2f>> rings = { ring };
-        if (FillPolygons4x4AA(canvas, outW, outH, rings, dc.polyFillMode != 2u, dc.brush, dc.bkMode, dc.bkR, dc.bkG, dc.bkB)) {
-            ++drawnCount;
+        case 38u: {
+            GdiObject o;
+            o.kind = GdiObject::Pen;
+            o.pen.style = r.U32(12) & 15u;
+            o.pen.width = std::abs(static_cast<double>(r.S32(16)));
+            o.pen.brush.color = gdi.Color(r.U32(24));
+            Keep(r.U32(8), std::move(o));
+            break;
         }
-        if (StrokePolylineAA(canvas, outW, outH, ring, true, dc.pen, mapPenWidth())) {
-            ++drawnCount;
+        case 39u: {
+            GdiObject o;
+            o.kind = GdiObject::Brush;
+            o.brush = BrushOf(r.U32(12), r.U32(16), r.U32(20));
+            Keep(r.U32(8), std::move(o));
+            break;
         }
-    };
-
-    auto rdF32 = [](const uint8_t* p) -> float {
-        uint32_t u = DetailLayeredAndHdrImg::RdU32LE(p);
-        float f = 0.0f;
-        std::memcpy(&f, &u, 4);
-        return std::isfinite(f) ? f : 0.0f;
-    };
-
-    auto rdXForm = [&](const uint8_t* p) -> XForm2D {
-        return { rdF32(p + 0), rdF32(p + 4), rdF32(p + 8), rdF32(p + 12), rdF32(p + 16), rdF32(p + 20) };
-    };
-
-    size_t pos = hdrSize;
-    size_t guard = 0;
-    while (pos + 8u <= size && ++guard <= 262144u) {
-        const uint8_t* rec = data + pos;
-        uint32_t rType = DetailLayeredAndHdrImg::RdU32LE(rec + 0);
-        uint32_t rSize = DetailLayeredAndHdrImg::RdU32LE(rec + 4);
-        if (rSize < 8u || (rSize & 3u) != 0u || pos + rSize > size) break;
-        if (rType == 14u) break; // EMR_EOF
-
-        switch (rType) {
-        case 9: // EMR_SETWINDOWEXTEX
-            if (rSize >= 16u) {
-                dc.winExtX = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                dc.winExtY = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-                dc.hasWinExt = true;
+        case 40u: gdi.objects.erase(r.U32(8)); break;
+        case 41u: gdi.AngleArc(r.S32(8), r.S32(12), r.U32(16), r.F32(20), r.F32(24)); break;
+        case 42u: gdi.Ellipse(r.S32(8), r.S32(12), r.S32(16), r.S32(20)); break;
+        case 43u: gdi.Rectangle(r.S32(8), r.S32(12), r.S32(16), r.S32(20)); break;
+        case 44u: gdi.Rectangle(r.S32(8), r.S32(12), r.S32(16), r.S32(20), r.S32(24) * 0.5, r.S32(28) * 0.5); break;
+        case 45u: case 46u: case 47u: case 55u:
+            gdi.DrawArc(type == 45u ? GdiPlayer::Arc : type == 46u ? GdiPlayer::Chord : type == 47u ? GdiPlayer::Pie : GdiPlayer::ArcTo,
+                        r.S32(8), r.S32(12), r.S32(16), r.S32(20), Point(r, 24), Point(r, 32));
+            break;
+        case 48u: if (const GdiObject* o = Find(r.U32(8))) gdi.Select(*o); break;
+        case 49u: {
+            GdiObject o;
+            o.kind = GdiObject::Palette;
+            o.palette = std::make_shared<std::vector<uint32_t>>();
+            for (size_t i = 0, n = r.U16(14); i < n && r.Has(16u + i * 4u, 4u); ++i) o.palette->push_back(FromColorRef(r.U32(16u + i * 4u) & 0xFFFFFFu));
+            Keep(r.U32(8), std::move(o));
+            break;
+        }
+        case 54u: gdi.LineTo(r.S32(8), r.S32(12)); break;
+        case 56u: case 92u: {
+            const size_t n = r.U32(24), each = type == 92u ? 4u : 8u;
+            const std::vector<Pt> pts = Points(r, 28u, n, type == 92u);
+            if (pts.size() == n && r.Has(28u + n * each, n)) gdi.PolyDraw(pts, r.p + 28u + n * each);
+            break;
+        }
+        case 57u: dc.clockwise = r.U32(8) == 2u; break;
+        case 58u: {                                           // written as a floating-point number, documented as a whole one
+            const double f = r.F32(8);
+            dc.miterLimit = f >= 1.0 && f < 1e6 ? f : std::clamp(static_cast<double>(r.U32(8)), 1.0, 1e6);
+            break;
+        }
+        case 59u: gdi.BeginPath(); break;
+        case 60u: gdi.EndPath(); break;
+        case 61u: gdi.CloseFigure(); break;
+        case 62u: gdi.DrawPath(true, false); break;
+        case 63u: gdi.DrawPath(true, true); break;
+        case 64u: gdi.DrawPath(false, true); break;
+        case 66u: gdi.WidenPath(); break;
+        case 67u: gdi.ClipToPath(r.U32(8)); break;
+        case 68u: gdi.AbortPath(); break;
+        case 71u: if (const GdiObject* o = Find(r.U32(28))) gdi.FillRegion(RegionRects(r, 32u), o->brush); break;
+        case 72u: if (const GdiObject* o = Find(r.U32(28))) gdi.FrameRegion(RegionRects(r, 40u), o->brush, r.S32(32), r.S32(36)); break;
+        case 73u: gdi.InvertRegion(RegionRects(r, 28u)); break;
+        case 74u: gdi.FillRegion(RegionRects(r, 28u), dc.brush); break;
+        case 75u: {
+            const uint32_t mode = r.U32(12);
+            if (r.U32(8) == 0u) { if (mode == 5u) dc.clip.reset(); break; }
+            gdi.ClipRegion(RegionRects(r, 16u), true, mode);
+            break;
+        }
+        case 76u: case 77u: case 78u: case 114u: case 116u: {
+            const RectD dest{ static_cast<double>(r.S32(24)), static_cast<double>(r.S32(28)), static_cast<double>(r.S32(32)), static_cast<double>(r.S32(36)) };
+            const uint32_t op = r.U32(40);
+            GdiPlayer::BlitOptions o;
+            const bool alpha = type == 114u && (op >> 24) == 1u;
+            if (type == 114u) { o.alpha = alpha; o.opacity = (op >> 16) & 255u; }
+            else if (type == 116u) o.hole = FromColorRef(op);
+            else o.rop = static_cast<uint8_t>(op >> 16);
+            const bool sized = type == 77u || type == 114u || type == 116u;
+            const double w = sized ? r.S32(100) : dest.w, h = sized ? r.S32(104) : dest.h;
+            const BitmapPtr bmp = Dib(r, 84u, r.U32(80), alpha);
+            if (type == 78u) o.mask = Dib(r, 112u, r.U32(108));
+            RectD src = Source(Matrix(r, 52), r.S32(44), r.S32(48), w, h);
+            gdi.Blit(dest, bmp, src, o);
+            break;
+        }
+        case 79u: {
+            const Pt corner[3] = { Point(r, 24), Point(r, 32), Point(r, 40) };
+            GdiPlayer::BlitOptions o;
+            o.mask = Dib(r, 124u, r.U32(120));
+            gdi.Slant(corner, Dib(r, 96u, r.U32(92)), Source(Matrix(r, 64), r.S32(48), r.S32(52), r.S32(56), r.S32(60)), o);
+            break;
+        }
+        case 80u: case 81u: {
+            const BitmapPtr bmp = Dib(r, 48u, r.U32(64));
+            const double sx = r.S32(32), sw = r.S32(40), sh = r.S32(44);
+            double sy = r.S32(36);
+            if (bmp && !bmp->topDown) sy = bmp->h - sy - sh;      // counted from the bottom of the picture
+            RectD dest{ static_cast<double>(r.S32(24)), static_cast<double>(r.S32(28)), sw, sh };
+            GdiPlayer::BlitOptions o;
+            if (type == 81u) {
+                o.rop = static_cast<uint8_t>(r.U32(68) >> 16);
+                dest.w = r.S32(72);
+                dest.h = r.S32(76);
+            } else {                                          // one pixel of the bitmap a pixel of the device
+                const Mat m = gdi.Page() * dc.world;
+                const double kx = std::hypot(m.a, m.b), ky = std::hypot(m.c, m.d);
+                if (kx > 0.0 && ky > 0.0) { dest.w /= kx; dest.h /= ky; }
             }
+            gdi.Blit(dest, bmp, { sx, sy, sw, sh }, o);
             break;
-        case 10: // EMR_SETWINDOWORGEX
-            if (rSize >= 16u) {
-                dc.winOrgX = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                dc.winOrgY = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
+        }
+        case 82u: {
+            GdiObject o;
+            o.kind = GdiObject::Font;
+            GdiFont& f = o.font;
+            f.height = r.S32(12);
+            f.width = r.S32(16);
+            f.escapement = r.S32(20);
+            f.orientation = r.S32(24);
+            f.weight = std::clamp(r.S32(28), 0, 1000);
+            f.italic = r.U8(32) != 0u;
+            f.underline = r.U8(33) != 0u;
+            f.strikeOut = r.U8(34) != 0u;
+            f.charset = r.U8(35);
+            for (size_t i = 0; i < 32u && r.U16(40u + i * 2u) != 0u; ++i) f.face.push_back(static_cast<wchar_t>(r.U16(40u + i * 2u)));
+            Keep(r.U32(8), std::move(o));
+            break;
+        }
+        case 83u: case 84u: Text(r, 36u, type == 84u, r.U32(24)); break;
+        case 96u: case 97u:
+            for (size_t i = 0, n = r.U32(36); i < n && r.Has(40u + i * 40u, 40u); ++i) Text(r, 40u + i * 40u, type == 97u, r.U32(24));
+            break;
+        case 93u: case 94u: {
+            GdiObject o;
+            o.kind = GdiObject::Brush;
+            o.brush.kind = GdiBrush::Pattern;
+            const BitmapPtr bmp = Dib(r, 16u, r.U32(12));
+            if (bmp && type == 93u && !bmp->mono) { auto copy = std::make_shared<Bitmap>(*bmp); copy->mono = true; o.brush.pattern = copy; }
+            else if (bmp && type == 94u && bmp->mono) { auto copy = std::make_shared<Bitmap>(*bmp); copy->mono = false; o.brush.pattern = copy; }
+            else o.brush.pattern = bmp;
+            Keep(r.U32(8), std::move(o));
+            break;
+        }
+        case 95u: {
+            GdiObject o;
+            o.kind = GdiObject::Pen;
+            const uint32_t style = r.U32(28);
+            o.pen.style = style & 15u;
+            o.pen.geometric = (style & 0xF0000u) == 0x10000u;
+            o.pen.width = o.pen.geometric ? static_cast<double>(r.U32(32)) : 0.0;
+            o.pen.cap = (style & 0xF00u) == 0x100u ? Vector::StrokeStyle::Square : (style & 0xF00u) == 0x200u ? Vector::StrokeStyle::Butt : Vector::StrokeStyle::RoundCap;
+            o.pen.join = (style & 0xF000u) == 0x1000u ? Vector::StrokeStyle::Bevel : (style & 0xF000u) == 0x2000u ? Vector::StrokeStyle::Miter : Vector::StrokeStyle::RoundJoin;
+            o.pen.brush = BrushOf(r.U32(36), r.U32(40), r.U32(44));
+            const uint32_t kind = r.U32(36);
+            if (kind == 3u || kind == 5u || kind == 6u) {
+                if (const BitmapPtr bmp = Dib(r, 12u, r.U32(40) & 0xFFFFu)) { o.pen.brush.kind = GdiBrush::Pattern; o.pen.brush.pattern = bmp; }
             }
+            for (size_t i = 0, n = r.U32(48); i < n && i < 16u && r.Has(52u + i * 4u, 4u); ++i) o.pen.dash.push_back(r.U32(52u + i * 4u));
+            Keep(r.U32(8), std::move(o));
             break;
-        case 11: // EMR_SETVIEWPORTEXTEX
-            if (rSize >= 16u) {
-                dc.vpExtX = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                dc.vpExtY = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-                dc.hasVpExt = true;
-            }
-            break;
-        case 12: // EMR_SETVIEWPORTORGEX
-            if (rSize >= 16u) {
-                dc.vpOrgX = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                dc.vpOrgY = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-            }
-            break;
-        case 15: // EMR_SETPIXELV
-            if (rSize >= 20u) {
-                auto p = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false)),
-                               static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false)));
-                int px = static_cast<int>(std::lround(p.x));
-                int py = static_cast<int>(std::lround(p.y));
-                if (px >= 0 && px < static_cast<int>(outW) && py >= 0 && py < static_cast<int>(outH)) {
-                    uint8_t r = 0, g = 0, b = 0;
-                    UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 16), r, g, b);
-                    BlendPixelBgra(&canvas[(static_cast<size_t>(py) * outW + static_cast<size_t>(px)) * 4u], r, g, b, 1.0f);
-                    ++drawnCount;
-                }
-            }
-            break;
-        case 17: if (rSize >= 12u) dc.mapMode = DetailLayeredAndHdrImg::RdU32LE(rec + 8); break;       // EMR_SETMAPMODE
-        case 18: if (rSize >= 12u) dc.bkMode = DetailLayeredAndHdrImg::RdU32LE(rec + 8); break;        // EMR_SETBKMODE
-        case 19: if (rSize >= 12u) dc.polyFillMode = DetailLayeredAndHdrImg::RdU32LE(rec + 8); break;  // EMR_SETPOLYFILLMODE
-        case 22: if (rSize >= 12u) dc.textAlign = DetailLayeredAndHdrImg::RdU32LE(rec + 8); break;     // EMR_SETTEXTALIGN
-        case 24: if (rSize >= 12u) UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 8), dc.textR, dc.textG, dc.textB); break;
-        case 25: if (rSize >= 12u) UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 8), dc.bkR, dc.bkG, dc.bkB); break;
-        case 105: // EMR_SETDCPENCOLOR (0x69) & EMR_SETDCBRUSHCOLOR (0x6A = 106) -> check [MS-EMF]: 18=DC_BRUSH, 19=DC_PEN
-            break;
-        case 27: // EMR_MOVETOEX
-            if (rSize >= 16u) {
-                dc.curX = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                dc.curY = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-                if (inPath) {
-                    activePath.push_back({ { mapPt(dc.curX, dc.curY) }, false });
-                }
-            }
-            break;
-        case 54: // EMR_LINETO
-            if (rSize >= 16u) {
-                float nx = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                float ny = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-                if (inPath) {
-                    auto& sp = ensureSubpathAtCur();
-                    sp.pts.push_back(mapPt(nx, ny));
-                } else {
-                    std::vector<DetailVectorAndRawImg::Pt2f> seg = { mapPt(dc.curX, dc.curY), mapPt(nx, ny) };
-                    if (StrokePolylineAA(canvas, outW, outH, seg, false, dc.pen, mapPenWidth())) ++drawnCount;
-                }
-                dc.curX = nx; dc.curY = ny;
-            }
-            break;
-        case 33: // EMR_SAVEDC
-            if (dcStack.size() < 64u) dcStack.push_back(dc);
-            break;
-        case 34: // EMR_RESTOREDC
-            if (rSize >= 12u && !dcStack.empty()) {
-                int32_t rel = DetailVectorAndRawImg::RdS32(rec + 8, false);
-                size_t pops = (rel < 0) ? static_cast<size_t>(std::min<int64_t>(-static_cast<int64_t>(rel), dcStack.size())) : 1u;
-                for (size_t k = 0; k < pops && !dcStack.empty(); ++k) {
-                    dc = dcStack.back();
-                    dcStack.pop_back();
-                }
-            }
-            break;
-        case 35: // EMR_SETWORLDTRANSFORM
-            if (rSize >= 32u) dc.world = rdXForm(rec + 8);
-            break;
-        case 36: // EMR_MODIFYWORLDTRANSFORM
-            if (rSize >= 36u) {
-                XForm2D xf = rdXForm(rec + 8);
-                uint32_t mode = DetailLayeredAndHdrImg::RdU32LE(rec + 32);
-                if (mode == 1u)      dc.world = XForm2D{};
-                else if (mode == 2u) dc.world = XForm2D::Multiply(xf, dc.world);
-                else if (mode == 3u) dc.world = XForm2D::Multiply(dc.world, xf);
-                else if (mode == 4u) dc.world = xf;
-            }
-            break;
-        case 37: // EMR_SELECTOBJECT
-            if (rSize >= 12u) {
-                uint32_t ih = DetailLayeredAndHdrImg::RdU32LE(rec + 8);
-                if ((ih & 0x80000000u) != 0u) {
-                    ApplyStockObject(ih, dc);
-                } else {
-                    auto it = objTable.find(ih);
-                    if (it != objTable.end()) {
-                        if (it->second.kind == GdiObjectSlot::Pen)   { dc.pen   = it->second.pen;   dc.useDcPen   = false; }
-                        if (it->second.kind == GdiObjectSlot::Brush) { dc.brush = it->second.brush; dc.useDcBrush = false; }
-                        if (it->second.kind == GdiObjectSlot::Font)  { dc.font  = it->second.font; }
-                    }
-                }
-            }
-            break;
-        case 38: // EMR_CREATEPEN
-            if (rSize >= 28u && objTable.size() < 4096u) {
-                uint32_t ih = DetailLayeredAndHdrImg::RdU32LE(rec + 8);
-                GdiObjectSlot s;
-                s.kind = GdiObjectSlot::Pen;
-                s.pen.style = DetailLayeredAndHdrImg::RdU32LE(rec + 12);
-                s.pen.width = static_cast<float>(std::max(0, DetailVectorAndRawImg::RdS32(rec + 16, false)));
-                UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 24), s.pen.r, s.pen.g, s.pen.b);
-                objTable[ih] = s;
-            }
-            break;
-        case 95: // EMR_EXTCREATEPEN
-            if (rSize >= 48u && objTable.size() < 4096u) {
-                uint32_t ih = DetailLayeredAndHdrImg::RdU32LE(rec + 8);
-                GdiObjectSlot s;
-                s.kind = GdiObjectSlot::Pen;
-                s.pen.style = DetailLayeredAndHdrImg::RdU32LE(rec + 28);
-                s.pen.width = static_cast<float>(DetailLayeredAndHdrImg::RdU32LE(rec + 32));
-                uint32_t bStyle = DetailLayeredAndHdrImg::RdU32LE(rec + 36);
-                if (bStyle == 1u) s.pen.style = 5u; // BS_NULL pen
-                UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 40), s.pen.r, s.pen.g, s.pen.b);
-                objTable[ih] = s;
-            }
-            break;
-        case 39: // EMR_CREATEBRUSHINDIRECT
-            if (rSize >= 24u && objTable.size() < 4096u) {
-                uint32_t ih = DetailLayeredAndHdrImg::RdU32LE(rec + 8);
-                GdiObjectSlot s;
-                s.kind = GdiObjectSlot::Brush;
-                s.brush.style = DetailLayeredAndHdrImg::RdU32LE(rec + 12);
-                UnpackColorRef(DetailLayeredAndHdrImg::RdU32LE(rec + 16), s.brush.r, s.brush.g, s.brush.b);
-                s.brush.hatch = DetailLayeredAndHdrImg::RdU32LE(rec + 20);
-                objTable[ih] = s;
-            }
-            break;
-        case 82: // EMR_EXTCREATEFONTINDIRECTW
-            if (rSize >= 32u && objTable.size() < 4096u) {
-                uint32_t ih = DetailLayeredAndHdrImg::RdU32LE(rec + 8);
-                GdiObjectSlot s;
-                s.kind = GdiObjectSlot::Font;
-                s.font.height = static_cast<float>(std::abs(DetailVectorAndRawImg::RdS32(rec + 12, false)));
-                s.font.escapementDeg = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 20, false)) * 0.1f;
-                objTable[ih] = s;
-            }
-            break;
-        case 40: // EMR_DELETEOBJECT
-            if (rSize >= 12u) objTable.erase(DetailLayeredAndHdrImg::RdU32LE(rec + 8));
-            break;
-        case 2:  // EMR_POLYBEZIER (32-bit)
-        case 3:  // EMR_POLYGON (32-bit)
-        case 4:  // EMR_POLYLINE (32-bit)
-        case 5:  // EMR_POLYBEZIERTO (32-bit)
-        case 6:  // EMR_POLYLINETO (32-bit)
-        case 85: // EMR_POLYBEZIER16
-        case 86: // EMR_POLYGON16
-        case 87: // EMR_POLYLINE16
-        case 88: // EMR_POLYBEZIERTO16
-        case 89: // EMR_POLYLINETO16
-        {
-            if (rSize < 28u) break;
-            const bool is16 = (rType >= 85u);
-            const size_t ptBytes = is16 ? 4u : 8u;
-            uint32_t cpt = DetailLayeredAndHdrImg::RdU32LE(rec + 24);
-            if (cpt == 0u || cpt > 262144u || 28u + static_cast<size_t>(cpt) * ptBytes > rSize) break;
-
-            auto readPt = [&](uint32_t idx) -> std::pair<float, float> {
-                const uint8_t* p = rec + 28u + static_cast<size_t>(idx) * ptBytes;
-                if (is16) return { static_cast<float>(DetailVectorAndRawImg::RdS16(p, false)), static_cast<float>(DetailVectorAndRawImg::RdS16(p + 2, false)) };
-                return { static_cast<float>(DetailVectorAndRawImg::RdS32(p, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(p + 4, false)) };
-            };
-
-            const bool isBez  = (rType == 2u || rType == 5u || rType == 85u || rType == 88u);
-            const bool isTo   = (rType == 5u || rType == 6u || rType == 88u || rType == 89u);
-            const bool isPoly = (rType == 3u || rType == 86u);
-
-            std::vector<DetailVectorAndRawImg::Pt2f> pts;
-            if (isBez) {
-                if (isTo) {
-                    if (cpt < 3u) break;
-                    pts.push_back(mapPt(dc.curX, dc.curY));
-                    for (uint32_t i = 0; i + 2u < cpt; i += 3u) {
-                        auto c1 = readPt(i);
-                        auto c2 = readPt(i + 1u);
-                        auto ep = readPt(i + 2u);
-                        AppendCubicBezier(pts, pts.back(), mapPt(c1.first, c1.second), mapPt(c2.first, c2.second), mapPt(ep.first, ep.second));
-                        dc.curX = ep.first; dc.curY = ep.second;
-                    }
-                } else {
-                    if (cpt < 4u) break;
-                    auto p0 = readPt(0);
-                    pts.push_back(mapPt(p0.first, p0.second));
-                    for (uint32_t i = 1; i + 2u < cpt; i += 3u) {
-                        auto c1 = readPt(i);
-                        auto c2 = readPt(i + 1u);
-                        auto ep = readPt(i + 2u);
-                        AppendCubicBezier(pts, pts.back(), mapPt(c1.first, c1.second), mapPt(c2.first, c2.second), mapPt(ep.first, ep.second));
-                    }
-                }
+        }
+        case 108u: {                                          // short text: bytes or 16-bit letters, with or without a rectangle
+            GdiPlayer::TextCall t;
+            t.x = r.S32(8);
+            t.y = r.S32(12);
+            const size_t count = r.U32(16);
+            t.options = r.U32(20);
+            t.upright = r.U32(24) != 2u;
+            size_t at = 36u;
+            if ((t.options & 0x100u) == 0u) {
+                const Pt a = Point(r, 36), b = Point(r, 44);
+                t.box = { a.x, a.y, b.x - a.x, b.y - a.y };
+                at = 52u;
             } else {
-                if (isTo) pts.push_back(mapPt(dc.curX, dc.curY));
-                for (uint32_t i = 0; i < cpt; ++i) {
-                    auto lp = readPt(i);
-                    pts.push_back(mapPt(lp.first, lp.second));
-                    if (isTo && i + 1u == cpt) { dc.curX = lp.first; dc.curY = lp.second; }
-                }
+                t.options &= ~uint32_t{ GdiPlayer::kOpaque | GdiPlayer::kClipped };
             }
-
-            if (isPoly) {
-                emitClosedShape(std::move(pts));
-            } else if (inPath) {
-                if (isTo) {
-                    auto& sp = ensureSubpathAtCur();
-                    for (size_t k = 1u; k < pts.size(); ++k) sp.pts.push_back(pts[k]);
-                } else if (!pts.empty()) {
-                    activePath.push_back({ std::move(pts), false });
-                }
-            } else {
-                if (StrokePolylineAA(canvas, outW, outH, pts, false, dc.pen, mapPenWidth())) ++drawnCount;
+            const bool bytes = (t.options & 0x200u) != 0u;
+            for (size_t i = 0; i < count && r.Has(at + i * (bytes ? 1u : 2u), bytes ? 1u : 2u); ++i) {
+                t.text.push_back(static_cast<wchar_t>(bytes ? r.U8(at + i) : r.U16(at + i * 2u)));
+            }
+            t.options &= ~uint32_t{ GdiPlayer::kPairs };
+            gdi.Text(t);
+            break;
+        }
+        case 118u: {
+            const size_t vertices = r.U32(24), count = r.U32(28);
+            const uint32_t mode = r.U32(32);
+            if (vertices > r.n / 16u || count > r.n / 8u) break;
+            std::vector<GdiPlayer::Vertex> v(vertices);
+            for (size_t i = 0; i < vertices; ++i) {
+                v[i].at = Point(r, 36u + i * 16u);
+                for (size_t c = 0; c < 3u; ++c) v[i].c[c] = r.U16(44u + i * 16u + c * 2u) / 256.0;
+            }
+            const size_t list = 36u + vertices * 16u, each = mode == 2u ? 12u : 8u;
+            for (size_t i = 0; i < count && r.Has(list + i * each, each); ++i) {
+                const size_t a = r.U32(list + i * each), b = r.U32(list + i * each + 4u), c = mode == 2u ? r.U32(list + i * each + 8u) : 0u;
+                if (a >= vertices || b >= vertices || c >= vertices) continue;
+                if (mode == 2u) gdi.GradientTriangle(v[a], v[b], v[c]); else gdi.GradientRect(v[a], v[b], mode == 1u);
             }
             break;
         }
-        case 7:  // EMR_POLYPOLYLINE
-        case 8:  // EMR_POLYPOLYGON
-        case 90: // EMR_POLYPOLYLINE16
-        case 91: // EMR_POLYPOLYGON16
-        {
-            if (rSize < 36u) break;
-            const bool is16 = (rType >= 90u);
-            const bool isPoly = (rType == 8u || rType == 91u);
-            const size_t ptBytes = is16 ? 4u : 8u;
-            uint32_t nPolys = DetailLayeredAndHdrImg::RdU32LE(rec + 24);
-            uint32_t cpts   = DetailLayeredAndHdrImg::RdU32LE(rec + 28);
-            if (nPolys == 0u || nPolys > 65536u || cpts > 262144u) break;
-            size_t ptsOff = 32u + static_cast<size_t>(nPolys) * 4u;
-            if (ptsOff + static_cast<size_t>(cpts) * ptBytes > rSize) break;
-
-            std::vector<std::vector<DetailVectorAndRawImg::Pt2f>> rings;
-            uint32_t curIdx = 0;
-            for (uint32_t p = 0; p < nPolys; ++p) {
-                uint32_t cnt = DetailLayeredAndHdrImg::RdU32LE(rec + 32u + static_cast<size_t>(p) * 4u);
-                if (curIdx + cnt > cpts) break;
-                std::vector<DetailVectorAndRawImg::Pt2f> ring;
-                ring.reserve(cnt);
-                for (uint32_t k = 0; k < cnt; ++k) {
-                    const uint8_t* pp = rec + ptsOff + static_cast<size_t>(curIdx + k) * ptBytes;
-                    float lx = is16 ? static_cast<float>(DetailVectorAndRawImg::RdS16(pp, false)) : static_cast<float>(DetailVectorAndRawImg::RdS32(pp, false));
-                    float ly = is16 ? static_cast<float>(DetailVectorAndRawImg::RdS16(pp + 2, false)) : static_cast<float>(DetailVectorAndRawImg::RdS32(pp + 4, false));
-                    ring.push_back(mapPt(lx, ly));
-                }
-                curIdx += cnt;
-                rings.push_back(std::move(ring));
-            }
-            if (inPath) {
-                for (auto& r : rings) activePath.push_back({ std::move(r), isPoly });
-            } else if (isPoly) {
-                if (FillPolygons4x4AA(canvas, outW, outH, rings, dc.polyFillMode != 2u, dc.brush, dc.bkMode, dc.bkR, dc.bkG, dc.bkB)) ++drawnCount;
-                for (const auto& r : rings) {
-                    if (StrokePolylineAA(canvas, outW, outH, r, true, dc.pen, mapPenWidth())) ++drawnCount;
-                }
-            } else {
-                for (const auto& r : rings) {
-                    if (StrokePolylineAA(canvas, outW, outH, r, false, dc.pen, mapPenWidth())) ++drawnCount;
-                }
-            }
-            break;
+        default: break;
         }
-        case 42: // EMR_ELLIPSE
-            if (rSize >= 24u) {
-                auto p0 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false)),  static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false)));
-                auto p1 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 16, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 20, false)));
-                std::vector<DetailVectorAndRawImg::Pt2f> ring;
-                BuildEllipseRing(p0.x, p0.y, p1.x, p1.y, ring);
-                emitClosedShape(std::move(ring));
-            }
-            break;
-        case 43: // EMR_RECTANGLE
-            if (rSize >= 24u) {
-                float x0 = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false));
-                float y0 = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false));
-                float x1 = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 16, false));
-                float y1 = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 20, false));
-                emitClosedShape({ mapPt(x0, y0), mapPt(x1, y0), mapPt(x1, y1), mapPt(x0, y1) });
-            }
-            break;
-        case 44: // EMR_ROUNDRECT
-            if (rSize >= 32u) {
-                auto p0 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false)),  static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false)));
-                auto p1 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 16, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 20, false)));
-                auto c0 = mapPt(0.0f, 0.0f);
-                auto c1 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 24, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 28, false)));
-                std::vector<DetailVectorAndRawImg::Pt2f> ring;
-                BuildRoundRectRing(p0.x, p0.y, p1.x, p1.y, std::abs(c1.x - c0.x), std::abs(c1.y - c0.y), ring);
-                emitClosedShape(std::move(ring));
-            }
-            break;
-        case 45: // EMR_ARC
-        case 46: // EMR_CHORD
-        case 47: // EMR_PIE
-        case 55: // EMR_ARCTO
-            if (rSize >= 40u) {
-                auto b0 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 8, false)),  static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 12, false)));
-                auto b1 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 16, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 20, false)));
-                auto sP = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 24, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 28, false)));
-                auto eP = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 32, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 36, false)));
-                std::vector<DetailVectorAndRawImg::Pt2f> arcPts;
-                BuildEllipticalArcPoints(b0.x, b0.y, b1.x, b1.y, sP.x, sP.y, eP.x, eP.y, true, arcPts);
-                if (rType == 47u && arcPts.size() >= 2u) { // PIE includes center
-                    arcPts.push_back({ (b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f });
-                    emitClosedShape(std::move(arcPts));
-                } else if (rType == 46u && arcPts.size() >= 3u) { // CHORD closes endpoints
-                    emitClosedShape(std::move(arcPts));
-                } else if (!arcPts.empty()) {
-                    if (inPath) activePath.push_back({ std::move(arcPts), false });
-                    else if (StrokePolylineAA(canvas, outW, outH, arcPts, false, dc.pen, mapPenWidth())) ++drawnCount;
-                }
-            }
-            break;
-        case 59: // EMR_BEGINPATH
-            inPath = true;
-            activePath.clear();
-            break;
-        case 60: // EMR_ENDPATH
-            inPath = false;
-            break;
-        case 61: // EMR_CLOSEFIGURE
-            if (!activePath.empty()) activePath.back().closed = true;
-            break;
-        case 68: // EMR_ABORTPATH
-            inPath = false;
-            activePath.clear();
-            break;
-        case 62: // EMR_FILLPATH
-        case 63: // EMR_STROKEANDFILLPATH
-        case 64: // EMR_STROKEPATH
-        {
-            inPath = false;
-            if (rType == 62u || rType == 63u) {
-                std::vector<std::vector<DetailVectorAndRawImg::Pt2f>> rings;
-                for (const auto& sp : activePath) {
-                    if (sp.pts.size() >= 3u) rings.push_back(sp.pts);
-                }
-                if (FillPolygons4x4AA(canvas, outW, outH, rings, dc.polyFillMode != 2u, dc.brush, dc.bkMode, dc.bkR, dc.bkG, dc.bkB)) ++drawnCount;
-            }
-            if (rType == 63u || rType == 64u) {
-                float pw = mapPenWidth();
-                for (const auto& sp : activePath) {
-                    if (StrokePolylineAA(canvas, outW, outH, sp.pts, sp.closed, dc.pen, pw)) ++drawnCount;
-                }
-            }
-            activePath.clear();
-            break;
-        }
-        case 76: // EMR_BITBLT
-            if (rSize >= 100u) {
-                float xd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 24, false));
-                float yd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 28, false));
-                float wd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 32, false));
-                float hd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 36, false));
-                uint32_t rop = DetailLayeredAndHdrImg::RdU32LE(rec + 40);
-                int32_t xs = DetailVectorAndRawImg::RdS32(rec + 44, false);
-                int32_t ys = DetailVectorAndRawImg::RdS32(rec + 48, false);
-                uint32_t offBmi  = DetailLayeredAndHdrImg::RdU32LE(rec + 84);
-                uint32_t cbBmi   = DetailLayeredAndHdrImg::RdU32LE(rec + 88);
-                uint32_t offBits = DetailLayeredAndHdrImg::RdU32LE(rec + 92);
-                uint32_t cbBits  = DetailLayeredAndHdrImg::RdU32LE(rec + 96);
-                auto d0 = mapPt(xd, yd);
-                auto d1 = mapPt(xd + wd, yd + hd);
-                if (cbBmi >= 40u && cbBits > 0u && offBmi + cbBmi <= rSize && offBits + cbBits <= rSize) {
-                    if (BlitSplitOrPackedDib(canvas, outW, outH, d0.x, d0.y, d1.x, d1.y,
-                                             xs, ys, static_cast<int32_t>(wd), static_cast<int32_t>(hd),
-                                             rec + offBmi, cbBmi, rec + offBits, cbBits)) {
-                        ++drawnCount;
-                    }
-                } else if (rop == 0x00F00021u || rop == 0x00000042u || rop == 0x00FF0062u) { // PATCOPY / BLACKNESS / WHITENESS
-                    GdiBrush b = dc.brush;
-                    if (rop == 0x00000042u)      b = { 0u, 0u, 0u, 0u, 0u };
-                    else if (rop == 0x00FF0062u) b = { 0u, 255u, 255u, 255u, 0u };
-                    std::vector<std::vector<DetailVectorAndRawImg::Pt2f>> rr = { { {d0.x, d0.y}, {d1.x, d0.y}, {d1.x, d1.y}, {d0.x, d1.y} } };
-                    if (FillPolygons4x4AA(canvas, outW, outH, rr, true, b, dc.bkMode, dc.bkR, dc.bkG, dc.bkB)) ++drawnCount;
-                }
-            }
-            break;
-        case 81: // EMR_STRETCHDIBITS
-            if (rSize >= 80u) {
-                float xd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 24, false));
-                float yd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 28, false));
-                int32_t xs = DetailVectorAndRawImg::RdS32(rec + 32, false);
-                int32_t ys = DetailVectorAndRawImg::RdS32(rec + 36, false);
-                int32_t ws = DetailVectorAndRawImg::RdS32(rec + 40, false);
-                int32_t hs = DetailVectorAndRawImg::RdS32(rec + 44, false);
-                uint32_t offBmi  = DetailLayeredAndHdrImg::RdU32LE(rec + 48);
-                uint32_t cbBmi   = DetailLayeredAndHdrImg::RdU32LE(rec + 52);
-                uint32_t offBits = DetailLayeredAndHdrImg::RdU32LE(rec + 56);
-                uint32_t cbBits  = DetailLayeredAndHdrImg::RdU32LE(rec + 60);
-                float wd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 72, false));
-                float hd = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 76, false));
-                if (cbBmi >= 40u && cbBits > 0u && offBmi + cbBmi <= rSize && offBits + cbBits <= rSize) {
-                    auto d0 = mapPt(xd, yd);
-                    auto d1 = mapPt(xd + wd, yd + hd);
-                    if (BlitSplitOrPackedDib(canvas, outW, outH, d0.x, d0.y, d1.x, d1.y,
-                                             xs, ys, ws, hs, rec + offBmi, cbBmi, rec + offBits, cbBits)) {
-                        ++drawnCount;
-                    }
-                }
-            }
-            break;
-        case 83: // EMR_EXTTEXTOUTA
-        case 84: // EMR_EXTTEXTOUTW
-            if (rSize >= 76u) {
-                float rx = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 36, false));
-                float ry = static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 40, false));
-                uint32_t nChars = DetailLayeredAndHdrImg::RdU32LE(rec + 44);
-                uint32_t offStr = DetailLayeredAndHdrImg::RdU32LE(rec + 48);
-                uint32_t opts   = DetailLayeredAndHdrImg::RdU32LE(rec + 52);
-                if ((opts & 0x02u) != 0u) { // ETO_OPAQUE background box
-                    auto b0 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 56, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 60, false)));
-                    auto b1 = mapPt(static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 64, false)), static_cast<float>(DetailVectorAndRawImg::RdS32(rec + 68, false)));
-                    GdiBrush bgB{ 0u, dc.bkR, dc.bkG, dc.bkB, 0u };
-                    std::vector<std::vector<DetailVectorAndRawImg::Pt2f>> rr = { { {b0.x, b0.y}, {b1.x, b0.y}, {b1.x, b1.y}, {b0.x, b1.y} } };
-                    if (FillPolygons4x4AA(canvas, outW, outH, rr, true, bgB, 2u, dc.bkR, dc.bkG, dc.bkB)) ++drawnCount;
-                }
-                const size_t chBytes = (rType == 84u) ? 2u : 1u;
-                if (nChars > 0u && nChars <= 4096u && offStr + static_cast<size_t>(nChars) * chBytes <= rSize) {
-                    std::string ascii;
-                    ascii.reserve(nChars);
-                    for (uint32_t i = 0; i < nChars; ++i) {
-                        uint16_t cp = (rType == 84u) ? DetailLayeredAndHdrImg::RdU16LE(rec + offStr + i * 2u) : rec[offStr + i];
-                        ascii.push_back((cp >= 32u && cp < 127u) ? static_cast<char>(cp) : '?');
-                    }
-                    auto p0 = mapPt(rx, ry);
-                    auto pH = mapPt(rx, ry + std::max(8.0f, dc.font.height));
-                    int scale = std::clamp(static_cast<int>(std::round(std::abs(pH.y - p0.y) / 8.0f)), 1, 6);
-                    int tx = static_cast<int>(std::lround(p0.x));
-                    int ty = static_cast<int>(std::lround(p0.y));
-                    if (tx < static_cast<int>(outW) && ty < static_cast<int>(outH)) {
-                        DetailLayeredAndHdrImg::DrawBitmapText5x7(
-                            canvas, outW, outH,
-                            static_cast<uint32_t>(std::max(0, tx)),
-                            static_cast<uint32_t>(std::max(0, ty)),
-                            ascii, scale, dc.textR, dc.textG, dc.textB);
-                        ++drawnCount;
-                    }
-                }
-            }
-            break;
-        default:
-            break;
-        }
-        pos += rSize;
     }
+};
 
-    if (drawnCount == 0u) return false;
+inline void PlayEmf(Data d, Canvas& canvas, const Mat& unit, const ClipPtr& clip, int depth) {
+    if (!LooksLikeEmf(d) || depth > 8) return;
+    EmfReader(d, canvas, unit, clip, depth).Play();
+}
 
-    outInfo.width = outW;
-    outInfo.height = outH;
-    outInfo.origWidth = static_cast<uint32_t>(std::max(1.0f, std::round(devW)));
-    outInfo.origHeight = static_cast<uint32_t>(std::max(1.0f, std::round(devH)));
-    outInfo.channels = 4;
-    outInfo.bitsPerChannel = 8;
-    outInfo.formatName = L"Windows Enhanced Metafile (.emf)";
-    outInfo.bgraPixels = std::move(canvas);
-    outInfo.valid = true;
+// The size to draw a picture of w x h pixels at
+inline bool PictureSize(double w, double h, uint32_t maxDimension, int& outW, int& outH) {
+    if (!(w > 0.0) || !(h > 0.0) || !std::isfinite(w) || !std::isfinite(h)) return false;
+    const double longest = std::max(w, h);
+    const double want = maxDimension > 0u && maxDimension <= 1024u ? static_cast<double>(maxDimension) : std::clamp(longest, 512.0, 2048.0);
+    outW = std::max(1, static_cast<int>(std::lround(want * w / longest)));
+    outH = std::max(1, static_cast<int>(std::lround(want * h / longest)));
     return true;
 }
 
+} // namespace Formats::Metafile
 
-} // namespace DetailEmfWmf
+namespace Formats {
 
-inline bool DecodeWindowsEmf(const uint8_t* data, size_t size, ExtendedImageInfo& outInfo) {
-    if (!data || size < 18) return false;
-    if (size >= 88 && DetailLayeredAndHdrImg::RdU32LE(data) == 1u && DetailLayeredAndHdrImg::RdU32LE(data + 40) == 0x464D4520u) {
-        if (DetailEmfWmf::DecodeEmfPureCpp(data, size, outInfo)) return true;
+inline bool DecodeWindowsEmf(const uint8_t* data, size_t size, uint32_t maxDimension, ExtendedImageInfo& outInfo) {
+    using namespace Metafile;
+    const Data d{ data, size };
+    if (!data || !LooksLikeEmf(d)) return false;
+    RectD frame = EmfReader::FrameOf(d);
+    Mat unit = Mat::Scaling(1.0, 1.0);
+    if (!(frame.w > 0.0)) {                                   // neither frame nor bounds: look where the drawing lies
+        Canvas look = Canvas::Measuring();
+        PlayEmf(d, look, {}, {}, 0);
+        if (!look.Seen().Valid()) return false;
+        frame = { look.Seen().x0, look.Seen().y0, std::max(1.0, look.Seen().W()), std::max(1.0, look.Seen().H()) };
+        unit = Mat::Scaling(1.0 / frame.w, 1.0 / frame.h) * Mat::Translate(-frame.x, -frame.y);
     }
-#if !defined(_WIN32) && !defined(E2_WIN32_HAL)
-    return false;
-#else
-    if (size < 22) return false;
-    HENHMETAFILE hEmf = SetEnhMetaFileBits(static_cast<UINT>(size), data);
-    return DetailEmfWmf::RenderEnhMetaFileViaGdi(hEmf, L"Windows Enhanced Metafile (.emf)", outInfo);
-#endif
+    int w = 0, h = 0;
+    if (!PictureSize(frame.w, frame.h, maxDimension, w, h)) return false;
+    Canvas canvas(w, h);
+    PlayEmf(d, canvas, Mat::Scaling(canvas.W(), canvas.H()) * unit, {}, 0);
+    if (!canvas.Drawn()) {                                    // an empty page, unless the file breaks off
+        const size_t whole = d.U32(48), last = whole >= 4u ? d.U32(whole - 4u) : 0u;
+        if (last < 20u || last > whole || d.U32(whole - last) != 14u) return false;
+    }
+    canvas.Finish(outInfo);
+    outInfo.origWidth = static_cast<uint32_t>(std::clamp(std::lround(frame.w), 1L, 1000000L));
+    outInfo.origHeight = static_cast<uint32_t>(std::clamp(std::lround(frame.h), 1L, 1000000L));
+    outInfo.formatName = L"Windows Enhanced Metafile (.emf)";
+    return true;
 }
 
 } // namespace Formats

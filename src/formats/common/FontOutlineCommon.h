@@ -23,6 +23,7 @@ struct ParsedSfnt {
     int16_t indexToLocFormat = 0;
     int16_t ascent = 800;
     int16_t descent = -200;
+    int16_t yMin = -200, yMax = 800;             // of all glyphs together
     uint16_t numHMetrics = 0;
     std::wstring familyName;
     std::wstring subfamilyName;
@@ -130,6 +131,8 @@ inline bool ParseSfntAtOffset(const uint8_t* data, size_t size, size_t hdrOff, P
         uint16_t upem = DetailLayeredAndHdrImg::RdU16BE(h + 18u);
         if (upem >= 16u && upem <= 16384u) out.unitsPerEm = upem;
         out.indexToLocFormat = DetailLayeredAndHdrImg::RdI16BE(h + 50u);
+        out.yMin = DetailLayeredAndHdrImg::RdI16BE(h + 38u);
+        out.yMax = DetailLayeredAndHdrImg::RdI16BE(h + 42u);
     }
     if (out.tblMaxp.valid && out.tblMaxp.length >= 6u) {
         out.numGlyphs = DetailLayeredAndHdrImg::RdU16BE(data + out.tblMaxp.offset + 4u);

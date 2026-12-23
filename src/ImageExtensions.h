@@ -50,7 +50,7 @@ inline bool IsExtendedImageExt(std::wstring_view extLower) {
            extLower == L".dng" || extLower == L".raf" || extLower == L".orf" || extLower == L".rw2" ||
            extLower == L".pef" || extLower == L".eps" || extLower == L".ai"  || extLower == L".cdr" ||
            extLower == L".afphoto" || extLower == L".afdesign" || extLower == L".afpub" ||
-           extLower == L".emf" || extLower == L".wmf" || extLower == L".cgm" ||
+           extLower == L".emf" || extLower == L".wmf" || extLower == L".emz" || extLower == L".wmz" || extLower == L".cgm" ||
            extLower == L".abr" || extLower == L".pat" || extLower == L".dst" || extLower == L".pes" ||
            extLower == L".ans" || extLower == L".sixel" || extLower == L".txd" || extLower == L".uasset" ||
            extLower == L".avif" || extLower == L".heic" || extLower == L".heif" || extLower == L".avci" ||

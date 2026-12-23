@@ -15,6 +15,7 @@ struct FontSpec {
     double size = 16.0;
     int weight = 400;
     bool italic = false;
+    bool plain = false;          // letter after letter, without kerning and ligatures, as GDI writes
 };
 
 struct Glyph {
@@ -30,6 +31,8 @@ struct Run {
     double advance = 0.0;
     double ascent = 0.0, descent = 0.0, xHeight = 0.0, capHeight = 0.0;
     double underlinePos = 0.0, underlineThickness = 0.0, strikePos = 0.0;      // positions above the baseline
+    double lineGap = 0.0;
+    double boxAscent = 0.0, boxDescent = 0.0;                                   // of the largest letters the font has
 };
 
 inline std::wstring LowerAscii(std::wstring s) {
@@ -90,6 +93,12 @@ inline const wchar_t* GenericFamily(const std::wstring& low) {
     return nullptr;
 }
 
+inline std::wstring LettersOfGlyphs(const std::wstring& numbers) {
+    std::wstring s;
+    for (const wchar_t c : numbers) s.push_back(c >= 3 && c <= 97 ? static_cast<wchar_t>(c + 29) : L' ');
+    return s;
+}
+
 #if defined(_WIN32)
 
 namespace DetailDWrite {
@@ -143,12 +152,58 @@ public:
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
         if (FAILED(m_factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt.Get(), 1.0e6f, 1.0e4f, &layout)) || !layout) return false;
         Microsoft::WRL::ComPtr<IDWriteTextLayout1> layout1;
-        if (SUCCEEDED(layout.As(&layout1)) && layout1) layout1->SetPairKerning(TRUE, { 0, static_cast<UINT32>(text.size()) });
+        if (!s.plain && SUCCEEDED(layout.As(&layout1)) && layout1) layout1->SetPairKerning(TRUE, { 0, static_cast<UINT32>(text.size()) });
+        if (s.plain && !m_noFeatures && SUCCEEDED(m_factory->CreateTypography(&m_noFeatures)) && m_noFeatures) {
+            for (const DWRITE_FONT_FEATURE_TAG tag : { DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES,
+                                                       DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, DWRITE_FONT_FEATURE_TAG_KERNING }) {
+                m_noFeatures->AddFontFeature({ tag, 0 });
+            }
+        }
+        if (s.plain && m_noFeatures) layout->SetTypography(m_noFeatures.Get(), { 0, static_cast<UINT32>(text.size()) });
         const double k = spec.size / kEm;
         Renderer renderer(*this, out, k);
         if (FAILED(layout->Draw(nullptr, &renderer, 0.0f, 0.0f))) return false;
         DWRITE_TEXT_METRICS tm = {};
         if (SUCCEEDED(layout->GetMetrics(&tm))) out.advance = tm.widthIncludingTrailingWhitespace * k;
+        Metrics(family, weight, style, spec.size, out);
+        return true;
+    }
+
+    // The same for numbers of glyphs. Without the wished font they are taken as the letters they stand for in the
+    // usual order of the glyphs, where the space is number 3
+    bool ShapeGlyphs(const std::wstring& numbers, const FontSpec& spec, Run& out) {
+        out = {};
+        if (numbers.empty() || numbers.size() > 200000u || !(spec.size > 0.0) || !Init()) return false;
+        FontSpec s = spec;
+        const std::wstring family = Resolve(s);
+        if (s.families.empty() || LowerAscii(s.families[0]) != LowerAscii(family)) return Shape(LettersOfGlyphs(numbers), spec, out);
+        const DWRITE_FONT_STYLE style = s.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+        const DWRITE_FONT_WEIGHT weight = static_cast<DWRITE_FONT_WEIGHT>(std::clamp(s.weight, 1, 999));
+        Microsoft::WRL::ComPtr<IDWriteFontFace>& face = m_byName[family + L'\x1' + std::to_wstring(s.weight) + (s.italic ? L"i" : L"n")];
+        if (!face) {
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            Microsoft::WRL::ComPtr<IDWriteFontFamily> fam;
+            Microsoft::WRL::ComPtr<IDWriteFont> font;
+            if (FAILED(m_fonts->FindFamilyName(family.c_str(), &index, &exists)) || !exists || FAILED(m_fonts->GetFontFamily(index, &fam)) ||
+                FAILED(fam->GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, style, &font)) || !font || FAILED(font->CreateFontFace(&face)) || !face) return false;
+        }
+        DWRITE_FONT_METRICS fm = {};
+        face->GetMetrics(&fm);
+        if (fm.designUnitsPerEm == 0) return false;
+        for (size_t i = 0; i < numbers.size(); ++i) {
+            const UINT16 number = static_cast<UINT16>(numbers[i]);
+            DWRITE_GLYPH_METRICS gm = {};
+            Glyph g;
+            g.first = i;
+            g.count = 1;
+            g.x = out.advance;
+            if (SUCCEEDED(face->GetDesignGlyphMetrics(&number, 1, &gm, FALSE))) g.advance = gm.advanceWidth * spec.size / fm.designUnitsPerEm;
+            g.scale = spec.size / kEm;
+            g.outline = Outline(face.Get(), number, false);
+            out.advance += g.advance;
+            out.glyphs.push_back(std::move(g));
+        }
         Metrics(family, weight, style, spec.size, out);
         return true;
     }
@@ -163,7 +218,9 @@ private:
     std::map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextFormat>> m_formats;
     std::map<std::wstring, bool> m_installed;
     std::map<IDWriteFontFace*, Face> m_faces;
-    std::map<std::wstring, DWRITE_FONT_METRICS> m_metrics;
+    std::map<std::wstring, DWRITE_FONT_METRICS1> m_metrics;
+    std::map<std::wstring, Microsoft::WRL::ComPtr<IDWriteFontFace>> m_byName;
+    Microsoft::WRL::ComPtr<IDWriteTypography> m_noFeatures;
     bool m_tried = false;
 
     bool Init() {
@@ -213,7 +270,7 @@ private:
         return s.families.empty() ? L"Times New Roman" : L"Arial";
     }
     void Metrics(const std::wstring& family, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style, double size, Run& out) {
-        DWRITE_FONT_METRICS& m = m_metrics[family];
+        DWRITE_FONT_METRICS1& m = m_metrics[family + L'\x1' + std::to_wstring(static_cast<int>(weight)) + (style == DWRITE_FONT_STYLE_NORMAL ? L"n" : L"i")];
         if (m.designUnitsPerEm == 0) {
             UINT32 index = 0;
             BOOL exists = FALSE;
@@ -221,7 +278,14 @@ private:
             Microsoft::WRL::ComPtr<IDWriteFont> font;
             if (SUCCEEDED(m_fonts->FindFamilyName(family.c_str(), &index, &exists)) && exists && SUCCEEDED(m_fonts->GetFontFamily(index, &fam)) &&
                 SUCCEEDED(fam->GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, style, &font)) && font) {
-                font->GetMetrics(&m);
+                Microsoft::WRL::ComPtr<IDWriteFont1> font1;
+                if (SUCCEEDED(font.As(&font1)) && font1) {
+                    font1->GetMetrics(&m);
+                } else {
+                    font->GetMetrics(&m);
+                    m.glyphBoxTop = static_cast<INT16>(m.ascent);
+                    m.glyphBoxBottom = static_cast<INT16>(-static_cast<int>(m.descent));
+                }
             }
         }
         if (m.designUnitsPerEm == 0) { out.ascent = size * 0.9; out.descent = size * 0.2; out.xHeight = size * 0.5; out.capHeight = size * 0.7; return; }
@@ -233,6 +297,9 @@ private:
         out.underlinePos = m.underlinePosition * k;
         out.underlineThickness = m.underlineThickness * k;
         out.strikePos = m.strikethroughPosition * k;
+        out.lineGap = m.lineGap * k;
+        out.boxAscent = m.glyphBoxTop * k;
+        out.boxDescent = -m.glyphBoxBottom * k;
     }
     std::shared_ptr<const Path> Outline(IDWriteFontFace* face, UINT16 glyph, bool sideways) {
         Face& f = m_faces[face];
@@ -424,6 +491,8 @@ public:
         const double mk = spec.size / main.unitsPerEm;
         out.ascent = main.ascent * mk;
         out.descent = -main.descent * mk;
+        out.boxAscent = main.yMax * mk;
+        out.boxDescent = -main.yMin * mk;
         out.xHeight = spec.size * 0.52;
         out.capHeight = spec.size * 0.71;
         out.underlinePos = -spec.size * 0.1;
@@ -457,11 +526,37 @@ public:
         out.advance = pen;
         return true;
     }
+    bool ShapeGlyphs(const std::wstring& numbers, const FontSpec& spec, Run& out) {
+        out = {};
+        if (numbers.empty() || numbers.size() > 200000u || !(spec.size > 0.0)) return false;
+        const std::vector<Choice>& fonts = Resolve(spec);
+        if (fonts.empty()) return false;
+        if (!fonts[0].wished) return Shape(LettersOfGlyphs(numbers), spec, out);
+        if (!Shape(L"x", spec, out)) return false;           // for the measures of the font
+        out.glyphs.clear();
+        out.advance = 0.0;
+        const Choice& pick = fonts[0];
+        const double k = spec.size / pick.file->sfnt.unitsPerEm;
+        for (size_t i = 0; i < numbers.size(); ++i) {
+            const uint16_t gid = static_cast<uint16_t>(numbers[i]);
+            Glyph g;
+            g.first = i;
+            g.count = 1;
+            g.x = out.advance;
+            g.scale = k;
+            g.advance = FontOutline::GetGlyphAdvance(pick.file->sfnt, gid) * k;
+            g.outline = pick.file->Outline(gid);
+            out.advance += g.advance;
+            out.glyphs.push_back(std::move(g));
+        }
+        return true;
+    }
 
 private:
     struct Choice {
         std::shared_ptr<DetailUnixFonts::FontFile> file;
         bool slant = false;
+        bool wished = false;             // the font asked for, not one that stands in for it
     };
     std::map<std::wstring, std::vector<Choice>> m_known;
 
@@ -502,7 +597,7 @@ private:
             std::string narrow;
             for (wchar_t c : g.family) if (c < 128) narrow.push_back(static_cast<char>(c));
             Add(out, DetailUnixFonts::Squeeze(narrow), bold, italic);
-            if (!out.empty()) break;
+            if (!out.empty()) { out[0].wished = true; break; }
             if (substitute.empty()) substitute = g.substitute;
         }
         const bool mono = substitute == L"Consolas" || substitute == L"Courier New";
