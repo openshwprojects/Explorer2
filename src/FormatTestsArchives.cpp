@@ -5915,6 +5915,7 @@ void RunFormatTestsArchives(TestCounter& tc) {
 
     RemoveDirTreeForStage15(baseDir);
     RunFormatTestsArchivesSystemPak(tc);
+    RunFormatTestsArchivesComics(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

@@ -64,5 +64,6 @@ void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc);// FormatTestsDocsAna
 void RunFormatTestsDocsGameLoc(TestCounter& tc);           // FormatTestsDocsGameLoc.cpp
 void RunFormatTestsDocsCaptionsAudio(TestCounter& tc);     // FormatTestsDocsCaptionsAudio.cpp
 void RunFormatTestsArchivesSystemPak(TestCounter& tc);     // FormatTestsArchivesSystemPak.cpp
+void RunFormatTestsArchivesComics(TestCounter& tc);        // FormatTestsArchivesComics.cpp
 
 } // namespace Explorer2::SelfTestSuite

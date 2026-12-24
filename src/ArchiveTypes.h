@@ -2,7 +2,9 @@
 // What the archive readers produce and the archive pane shows. No Windows headers: the readers also build on
 // Linux (see linux/).
 #include <cstdint>
+#include <cwctype>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Explorer2 {
@@ -22,6 +24,34 @@ inline std::wstring Normalize(std::wstring p) {
 inline std::wstring BaseName(const std::wstring& p) {
     size_t slash = p.find_last_of(L'/');
     return (slash == std::wstring::npos) ? p : p.substr(slash + 1);
+}
+
+// The order in which a person reads names: a run of digits counts by its value ("page2" before "page10"), letters
+// without regard to case. Names that are equal that way (they differ in case or in leading zeros only) are told
+// apart code unit by code unit, so the order is a total one. Returns <0, 0 or >0.
+inline int NaturalCompare(std::wstring_view a, std::wstring_view b) {
+    const auto isDigit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (isDigit(a[i]) && isDigit(b[j])) {
+            while (i < a.size() && a[i] == L'0') ++i;
+            while (j < b.size() && b[j] == L'0') ++j;
+            const size_t ia = i, jb = j;
+            while (i < a.size() && isDigit(a[i])) ++i;
+            while (j < b.size() && isDigit(b[j])) ++j;
+            if (i - ia != j - jb) return (i - ia < j - jb) ? -1 : 1;      // more digits: the larger number
+            const int byDigits = a.substr(ia, i - ia).compare(b.substr(jb, j - jb));
+            if (byDigits != 0) return byDigits;
+            continue;
+        }
+        const wint_t ca = std::towlower(a[i]), cb = std::towlower(b[j]);
+        if (ca != cb) return (ca < cb) ? -1 : 1;
+        ++i;
+        ++j;
+    }
+    if (i < a.size()) return 1;
+    if (j < b.size()) return -1;
+    return a.compare(b);
 }
 } // namespace ArchivePath
 

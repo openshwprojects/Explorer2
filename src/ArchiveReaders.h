@@ -16,6 +16,12 @@ bool IsArchiveExtension(const std::wstring& extLower);
 // is read here. IsArchiveExtension() leaves such an extension out.
 bool IsArchiveByContent(const std::wstring& path, const std::wstring& extLower);
 
+// Comic books (.cbz .cbr .cb7 .cbt .cba): archives of page pictures, see formats/archives/ComicBook.h
+bool IsComicBookExtension(const std::wstring& extLower);
+// The first page of a comic in reading order (its cover), as a path inside the archive with forward slashes.
+// False for an archive that cannot be read or holds no pictures.
+bool FindComicFirstPage(const std::wstring& archivePath, std::wstring& outInnerPath);
+
 // Checks if a filesystem path points to an archive or a virtual subfolder inside an archive
 // e.g. "C:\Data\bundle.zip\src\main.cpp" -> outArchiveFile = "C:\Data\bundle.zip", outInnerPath = "src/main.cpp"
 bool SplitVirtualArchivePath(const std::wstring& fullPath, std::wstring& outArchiveFile, std::wstring& outInnerPath);

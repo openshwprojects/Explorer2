@@ -75,6 +75,7 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\FormatTestsArchivesRetroEngine.cpp ^
     src\FormatTestsArchivesPkgMiddleware.cpp ^
     src\FormatTestsArchivesFirmware.cpp ^
+    src\FormatTestsArchivesComics.cpp ^
     src\Mesh3DReadersEngineeringGame.cpp ^
     src\Mesh3DReadersTilesCfd.cpp ^
     src\Mesh3DReadersVoxelSci.cpp ^

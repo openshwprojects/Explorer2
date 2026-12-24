@@ -33,6 +33,7 @@
 #include "formats/archives/AppleDmgDisk.h"
 #include "formats/common/VirtualDiskCommon.h"
 #include "formats/archives/PosixTarArchive.h"
+#include "formats/archives/ComicBook.h"
 #include "formats/archives/WindowsWim.h"
 #include "formats/archives/QuakePak.h"
 #include "formats/archives/SilkroadPk2.h"
@@ -288,7 +289,7 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
     return extLower == L".zip"   || extLower == L".rar" || extLower == L".7z"  ||
            extLower == L".tar"   || extLower == L".gz"  || extLower == L".tgz" ||
            extLower == L".jar"   || extLower == L".apk" || extLower == L".whl" ||
-           extLower == L".nupkg" || extLower == L".cbz" || extLower == L".cbr" ||
+           extLower == L".nupkg" || Formats::IsComicBookExtension(extLower) ||
            extLower == L".pk3"   || extLower == L".iso" || extLower == L".zst" ||
            extLower == L".pk4"   || extLower == L".iwd" || extLower == L".ipk3" ||   // ZIP: Doom 3, Call of Duty, GZDoom
            extLower == L".pk2"   || extLower == L".img" ||                           // Joymax PK2, GTA IMG (and raw disk images)
@@ -327,6 +328,13 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
 // Files with such an extension can be anything: their content decides
 static bool IsAmbiguousExtension(const std::wstring& extLower) {
     return extLower == L".bin";
+}
+
+// A name that says "TAR", possibly gzipped: such a file is read as one even where the "ustar" mark of newer tars
+// is missing. `nameLower` is the lower-cased file name.
+static bool IsNamedTarOrTarGz(const std::wstring& nameLower, const std::wstring& extLower) {
+    return extLower == L".tar" || extLower == L".ova" || extLower == L".cbt" || extLower == L".tgz" ||
+           (nameLower.size() > 7 && nameLower.compare(nameLower.size() - 7, 7, L".tar.gz") == 0);
 }
 
 bool ArchiveReaders::SplitVirtualArchivePath(
@@ -545,7 +553,7 @@ void ArchiveReaders::FilterArchiveSummaryFolder(
     std::sort(outImmediateChildren.begin(), outImmediateChildren.end(),
         [](const ArchiveItemEntry& a, const ArchiveItemEntry& b) {
             if (a.isDirectory != b.isDirectory) return a.isDirectory > b.isDirectory;
-            return CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+            return ArchivePath::NaturalCompare(a.name, b.name) < 0;       // "page2" before "page10"
         });
 }
 
@@ -957,8 +965,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
     size_t size = mapped.size;
     std::wstring extLower = PathUtils::GetExtension(archivePath);
     std::wstring nameLower = PathUtils::ToLower(PathUtils::GetFileName(archivePath));
-    bool isTarGzName = (nameLower.size() > 7 && nameLower.substr(nameLower.size() - 7) == L".tar.gz") ||
-                       (extLower == L".tgz");
+    const bool namedTar = IsNamedTarOrTarGz(nameLower, extLower);
 
     if (IsAmbiguousExtension(extLower) && !StartsLikeArchive(data, size)) return false;
     StreamKind streamKind = DetectStreamKind(data, size, extLower);
@@ -1027,8 +1034,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
             outInfo.valid = true;
             parsed = true;
         }
-    } else if (extLower == L".tar" || extLower == L".ova" || isTarGzName ||
-               (size >= 265 && std::memcmp(data + 257, "ustar", 5) == 0)) {
+    } else if (namedTar || (size >= 265 && std::memcmp(data + 257, "ustar", 5) == 0)) {
         parsed = Formats::InspectPosixTarOrTarGz(data, size, extLower, outInfo);
     } else if ((extLower == L".br" || extLower == L".tbr") &&
                Formats::ParseOrExtractBrotli(archivePath, data, size, extLower, &outInfo, nullptr, nullptr)) {
@@ -1092,6 +1098,12 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
 
     Formats::DetailDiskAndGameArc::FinalizeArchiveTotals(outInfo);
 
+    if (Formats::IsComicBookExtension(extLower)) {
+        // the container's name stays in front: what reads the archive goes by it
+        const size_t pages = Formats::CountComicPages(outInfo);
+        outInfo.formatName += L", comic book of " + std::to_wstring(pages) + (pages == 1 ? L" page" : L" pages");
+    }
+
     if (complete) {
         std::lock_guard<std::mutex> lock(g_archiveCacheMutex);
         if (g_archiveSummaryCache.size() >= 32) {
@@ -1105,6 +1117,18 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
     }
     return true;
 } E2_READER_CATCH(L"Archive reader", archivePath, { outInfo = ArchiveSummaryInfo(); return false; })
+
+bool ArchiveReaders::IsComicBookExtension(const std::wstring& extLower) {
+    return Formats::IsComicBookExtension(extLower);
+}
+
+bool ArchiveReaders::FindComicFirstPage(const std::wstring& archivePath, std::wstring& outInnerPath) {
+    outInnerPath.clear();
+    ArchiveSummaryInfo summary;
+    if (!InspectArchiveFile(archivePath, summary)) return false;
+    outInnerPath = Formats::ComicCoverPath(summary);
+    return !outInnerPath.empty();
+}
 
 bool ArchiveReaders::EnumerateArchiveFolder(
     const std::wstring& archivePath,
@@ -1319,16 +1343,15 @@ try {
 
     // 7. TAR / TAR.GZ / OVA
     std::wstring nameLower = PathUtils::ToLower(PathUtils::GetFileName(archivePath));
-    bool isTarGzName = (nameLower.size() > 7 && nameLower.substr(nameLower.size() - 7) == L".tar.gz") ||
-                       (extLower == L".tgz");
-    if (extLower == L".tar" || extLower == L".ova" || isTarGzName ||
+    const bool namedTar = IsNamedTarOrTarGz(nameLower, extLower);
+    if (namedTar ||
         (size >= 265 && std::memcmp(data + 257, "ustar", 5) == 0) ||
         (size >= 18 && data[0] == 0x1F && data[1] == 0x8B && data[2] == 8))
     {
         if (Formats::ExtractPosixTarOrTarGzEntry(data, size, normTarget, outBytes)) {
             return true;
         }
-        if (extLower == L".tar" || extLower == L".ova" || isTarGzName) {
+        if (namedTar) {
             return false;
         }
     }

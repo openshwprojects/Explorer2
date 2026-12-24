@@ -35,6 +35,8 @@ READER_FILES = re.compile(r"(ArchiveReaders|DocReaders|EdaReaders|Mesh3DReaders|
 DOMAINS = (("Archive", "Archives"), ("Doc", "Documents"), ("Spreadsheet", "Documents"), ("Pdf", "Documents"),
            ("Eda", "Electronics"), ("Mesh3D", "3D models"), ("Model3D", "3D models"), ("Image", "Images"),
            ("Media", "Media"), ("Types", "Media"))
+# Format headers whose own list of extensions a reader file takes over by calling them (path under src/, domain)
+EXTENSION_LISTS_IN_HEADERS = (("formats/archives/ComicBook.h", "Archives"),)
 # Shared headers that may pass the size limit because they are one subject (none at present; the largest,
 # FontOutlineCommon.h, is the SFNT font engine at 83 KB)
 LARGE_COMMON_ALLOWED = set()
@@ -115,6 +117,8 @@ def find_extensions():
         found = {m.group(1).lower() for m in table.finditer(text)}
         by_domain[domain].update(found)
         in_tables |= found
+    for rel, domain in EXTENSION_LISTS_IN_HEADERS:
+        by_domain[domain].update(m.group(1).lower() for m in compare.finditer(read(SRC / rel)))
     return by_domain, in_tables
 
 
