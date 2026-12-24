@@ -167,7 +167,52 @@ struct SstStreamCursor {
     }
 };
 
-inline std::wstring ReadInlineBiffString(const uint8_t* p, size_t avail, bool isBiff8, bool lenIs16Bit) {
+// 8-bit text of Excel 5/95 and older, in the code page the workbook names (CODEPAGE record). 0, and a page
+// Windows does not know, read as Latin-1.
+inline std::wstring BiffBytesToWide(const uint8_t* p, size_t n, unsigned codePage) {
+    std::wstring out;
+    if (n == 0) return out;
+    if (codePage != 0) {
+        const int wn = MultiByteToWideChar(codePage, 0, reinterpret_cast<const char*>(p), static_cast<int>(n), nullptr, 0);
+        if (wn > 0) {
+            out.resize(static_cast<size_t>(wn));
+            MultiByteToWideChar(codePage, 0, reinterpret_cast<const char*>(p), static_cast<int>(n), out.data(), wn);
+            return out;
+        }
+    }
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) out.push_back(static_cast<wchar_t>(p[i]));
+    return out;
+}
+
+// What a CODEPAGE record says, as a Windows code page: 0 where the text is Unicode anyway
+inline unsigned BiffCodePage(uint16_t recorded) {
+    if (recorded == 1200) return 0;             // UTF-16: BIFF8
+    if (recorded == 0x8000) return 10000;       // Apple Roman
+    if (recorded == 0x8001) return 1252;        // ANSI, as BIFF2-BIFF5 call it
+    return recorded;
+}
+
+// The number of a cell the way its format shows it: a date, a time, a percentage; any other as a plain number
+struct BiffNumberFormats {
+    std::vector<uint16_t> formatOfXf;                               // XF records, in order: their number format
+    std::map<uint16_t, DetailExcelOds::ExcelStyleFmt> customKinds;  // FORMAT records, classified
+    bool date1904 = false;
+
+    std::wstring Show(double v, uint16_t xfIndex) const {
+        if (xfIndex < formatOfXf.size() && !std::isnan(v) && !std::isinf(v)) {
+            const uint16_t fmtId = formatOfXf[xfIndex];
+            const auto custom = customKinds.find(fmtId);
+            const DetailExcelOds::ExcelStyleFmt fmt = (custom != customKinds.end())
+                ? custom->second : DetailExcelOds::ClassifyExcelNumberFormat(fmtId, {}, false);
+            std::wstring styled;
+            if (DetailExcelOds::FormatExcelStyledNumber(v, fmt, date1904, styled)) return styled;
+        }
+        return FormatXlsNumber(v);
+    }
+};
+
+inline std::wstring ReadInlineBiffString(const uint8_t* p, size_t avail, bool isBiff8, bool lenIs16Bit, unsigned codePage = 0) {
     if (avail == 0) return {};
     size_t pos = 0;
     uint16_t cch = 0;
@@ -182,11 +227,7 @@ inline std::wstring ReadInlineBiffString(const uint8_t* p, size_t avail, bool is
     if (cch == 0) return {};
 
     if (!isBiff8) {
-        size_t take = std::min<size_t>(cch, avail - pos);
-        std::wstring out;
-        out.reserve(take);
-        for (size_t i = 0; i < take; ++i) out.push_back(static_cast<wchar_t>(p[pos + i]));
-        return out;
+        return BiffBytesToWide(p + pos, std::min<size_t>(cch, avail - pos), codePage);
     }
 
     if (pos >= avail) return {};
@@ -253,6 +294,9 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
     };
     std::vector<BoundSheetMeta> boundSheets;
     std::vector<std::wstring> sst;
+    BiffNumberFormats numberFormats;
+    unsigned codePage = 0;
+    bool encrypted = false;
 
     size_t pos = 0;
     if (firstSubType == 0x0005) {
@@ -268,12 +312,26 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                 pos = nextPos;
                 break;
             }
-            if (recId == 0x0085 && recLen >= 7) {
+            if (recId == 0x002F) {                          // FILEPASS: everything after it is enciphered
+                encrypted = true;
+                break;
+            }
+            if (recId == 0x0042 && recLen >= 2) {           // CODEPAGE
+                codePage = BiffCodePage(Rd16(p));
+            } else if (recId == 0x0022 && recLen >= 2) {    // DATEMODE: dates count from 1904 (Excel for the Mac)
+                numberFormats.date1904 = (Rd16(p) == 1);
+            } else if (recId == 0x00E0 && recLen >= 4) {    // XF: font, then number format
+                numberFormats.formatOfXf.push_back(Rd16(p + 2));
+            } else if (recId == 0x041E && recLen >= 4) {    // FORMAT: a number format of the workbook's own
+                const std::wstring code = ReadInlineBiffString(p + 2, recLen - 2, isBiff8, isBiff8, codePage);
+                numberFormats.customKinds[Rd16(p)] =
+                    DetailExcelOds::ClassifyExcelNumberFormat(Rd16(p), PathUtils::WideToUtf8(code), true);
+            } else if (recId == 0x0085 && recLen >= 7) {
                 BoundSheetMeta bs;
                 bs.bofOffset  = Rd32(p);
-                bs.visibility = p[4];
+                bs.visibility = p[4] & 0x03u;
                 bs.sheetType  = p[5];
-                bs.name       = ReadInlineBiffString(p + 6, recLen - 6, isBiff8, false);
+                bs.name       = ReadInlineBiffString(p + 6, recLen - 6, isBiff8, false, codePage);
                 if (bs.name.empty()) bs.name = L"Sheet" + std::to_wstring(boundSheets.size() + 1);
                 boundSheets.push_back(std::move(bs));
             } else if (recId == 0x00FC && recLen >= 8) {
@@ -299,6 +357,21 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
             }
             pos = nextPos;
         }
+    }
+
+    if (encrypted) {
+        // A workbook with a password to open it: its records are enciphered, and read as they are they would
+        // show noise. Said plainly instead.
+        SpreadsheetSheet note;
+        note.name = L"Password-protected";
+        note.rows.push_back({ L"This workbook is protected with a password (it is encrypted). Its cells cannot be shown." });
+        note.maxCols = 1;
+        outDoc.sheets.push_back(std::move(note));
+        outDoc.kind = OfficeFileKind::ExcelXls;
+        outDoc.isSpreadsheet = true;
+        outDoc.formatTitle = L"Microsoft Excel 97-2003 (.xls), password-protected";
+        outDoc.valid = true;
+        return true;
     }
 
     auto parseWorksheetAt = [&](size_t startOff, const std::wstring& sheetName, size_t& outEndOff) -> bool {
@@ -333,7 +406,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
         sheet.name = sheetName;
 
         auto setCell = [&](uint16_t r, uint16_t c, std::wstring val) {
-            if (r >= 16384 || c >= 512) return;
+            if (c >= 512) return;               // (a row number of this format ends at 65,535)
             if (sheet.rows.size() <= r) sheet.rows.resize(static_cast<size_t>(r) + 1);
             if (sheet.rows[r].size() <= c) sheet.rows[r].resize(static_cast<size_t>(c) + 1);
             sheet.rows[r][c] = std::move(val);
@@ -389,7 +462,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                     if (rln >= 8) {
                         uint16_t row = Rd16(rp);
                         uint16_t col = Rd16(rp + 2);
-                        setCell(row, col, ReadInlineBiffString(rp + 6, rln - 6, subBiff8, true));
+                        setCell(row, col, ReadInlineBiffString(rp + 6, rln - 6, subBiff8, true, codePage));
                     }
                     hasPendingFormulaStr = false;
                     break;
@@ -398,7 +471,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                     if (rln >= 8) {
                         uint16_t row = Rd16(rp);
                         uint16_t col = Rd16(rp + 2);
-                        setCell(row, col, ReadInlineBiffString(rp + 7, rln - 7, false, false));
+                        setCell(row, col, ReadInlineBiffString(rp + 7, rln - 7, false, false, codePage));
                     }
                     hasPendingFormulaStr = false;
                     break;
@@ -407,7 +480,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                     if (rln >= 14) {
                         uint16_t row = Rd16(rp);
                         uint16_t col = Rd16(rp + 2);
-                        setCell(row, col, FormatXlsNumber(RdF64(rp + 6)));
+                        setCell(row, col, numberFormats.Show(RdF64(rp + 6), Rd16(rp + 4)));
                     }
                     hasPendingFormulaStr = false;
                     break;
@@ -417,7 +490,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                     if (rln >= 10) {
                         uint16_t row = Rd16(rp);
                         uint16_t col = Rd16(rp + 2);
-                        setCell(row, col, FormatXlsNumber(DecodeBiffRk(Rd32(rp + 6))));
+                        setCell(row, col, numberFormats.Show(DecodeBiffRk(Rd32(rp + 6)), Rd16(rp + 4)));
                     }
                     hasPendingFormulaStr = false;
                     break;
@@ -430,7 +503,8 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                         size_t count = (colLast >= colFirst) ? static_cast<size_t>(colLast - colFirst + 1) : 0;
                         for (size_t i = 0; i < count && 4 + (i + 1) * 6 + 2 <= rln; ++i) {
                             uint32_t rk = Rd32(rp + 4 + i * 6 + 2);
-                            setCell(row, static_cast<uint16_t>(colFirst + i), FormatXlsNumber(DecodeBiffRk(rk)));
+                            setCell(row, static_cast<uint16_t>(colFirst + i),
+                                    numberFormats.Show(DecodeBiffRk(rk), Rd16(rp + 4 + i * 6)));
                         }
                     }
                     hasPendingFormulaStr = false;
@@ -454,7 +528,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                         uint16_t row = Rd16(rp);
                         uint16_t col = Rd16(rp + 2);
                         if (Rd16(rp + 12) != 0xFFFFu) {
-                            setCell(row, col, FormatXlsNumber(RdF64(rp + 6)));
+                            setCell(row, col, numberFormats.Show(RdF64(rp + 6), Rd16(rp + 4)));
                         } else {
                             uint8_t resType = rp[6];
                             if (resType == 0x00) {
@@ -487,7 +561,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
                             std::wstring s;
                             if (scur.ReadRichExtendedString(s)) setCell(pendingFormulaRow, pendingFormulaCol, std::move(s));
                         } else {
-                            setCell(pendingFormulaRow, pendingFormulaCol, ReadInlineBiffString(rp, rln, false, true));
+                            setCell(pendingFormulaRow, pendingFormulaCol, ReadInlineBiffString(rp, rln, false, true, codePage));
                         }
                         hasPendingFormulaStr = false;
                     }
@@ -518,7 +592,7 @@ inline bool ParseBiffWorkbook(const std::vector<uint8_t>& raw, ParsedOfficeDocum
         for (const auto& bs : boundSheets) {
             if (bs.sheetType == 0x00 || bs.sheetType == 0x01) {
                 size_t endOff = 0;
-                parseWorksheetAt(bs.bofOffset, bs.name, endOff);
+                parseWorksheetAt(bs.bofOffset, bs.name + (bs.visibility != 0 ? L" [Hidden]" : L""), endOff);
             }
         }
     } else {

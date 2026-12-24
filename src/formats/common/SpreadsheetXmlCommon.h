@@ -492,26 +492,15 @@ inline ExcelStyleFmt ClassifyExcelNumberFormat(uint32_t numFmtId, std::string_vi
 
 using ::Explorer2::ReaderText::CivilFromDays1970;
 
-inline std::wstring FormatExcelNumericCell(
-    std::string_view rawV,
-    const ExcelStyleFmt& fmt,
-    bool is1904DateSystem)
-{
-    std::string_view trimmed = TrimAsciiSV(rawV);
-    if (trimmed.empty()) return {};
-
-    std::string numStr(trimmed);
-    char* endPtr = nullptr;
-    double val = std::strtod(numStr.c_str(), &endPtr);
-    if (endPtr == numStr.c_str()) {
-        return DecodeSpreadsheetXml(trimmed, false);
-    }
-
+// A number as its format shows it: a percentage, a date, a time (shared by .xlsx, .xlsb and .xls). False for a
+// general number, and for a date outside the calendar: the caller writes those its own way.
+inline bool FormatExcelStyledNumber(double val, const ExcelStyleFmt& fmt, bool is1904DateSystem, std::wstring& out) {
     if (fmt.kind == ExcelNumFmtKind::Percent) {
         double pct = val * 100.0;
         wchar_t buf[64] = {};
         swprintf_s(buf, L"%.*f%%", fmt.percentDecimals, pct);
-        return buf;
+        out = buf;
+        return true;
     }
 
     if (fmt.kind == ExcelNumFmtKind::Date ||
@@ -537,7 +526,8 @@ inline std::wstring FormatExcelNumericCell(
             if (fmt.kind == ExcelNumFmtKind::Time) {
                 wchar_t tbuf[32] = {};
                 swprintf_s(tbuf, L"%02d:%02d:%02d", hh, mm, ss);
-                return tbuf;
+                out = tbuf;
+                return true;
             }
 
             int yr = 1900, mo = 1, dy = 1;
@@ -562,9 +552,30 @@ inline std::wstring FormatExcelNumericCell(
             } else {
                 swprintf_s(dbuf, L"%04d-%02d-%02d %02d:%02d:%02d", yr, mo, dy, hh, mm, ss);
             }
-            return dbuf;
+            out = dbuf;
+            return true;
         }
     }
+    return false;
+}
+
+inline std::wstring FormatExcelNumericCell(
+    std::string_view rawV,
+    const ExcelStyleFmt& fmt,
+    bool is1904DateSystem)
+{
+    std::string_view trimmed = TrimAsciiSV(rawV);
+    if (trimmed.empty()) return {};
+
+    std::string numStr(trimmed);
+    char* endPtr = nullptr;
+    double val = std::strtod(numStr.c_str(), &endPtr);
+    if (endPtr == numStr.c_str()) {
+        return DecodeSpreadsheetXml(trimmed, false);
+    }
+
+    std::wstring styled;
+    if (FormatExcelStyledNumber(val, fmt, is1904DateSystem, styled)) return styled;
 
     // General numeric: clean IEEE-754 representation artifacts like 12.300000000000001 while preserving exact integers
     bool hasDotOrExp = (trimmed.find('.') != std::string_view::npos ||
