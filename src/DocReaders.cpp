@@ -69,6 +69,7 @@ static int ExcelCellRefToColIndex(std::string_view cellRef, int* outRowIdx = nul
 #include "formats/docs/RisCitation.h"
 #include "formats/gis/NmeaGpsLog.h"
 #include "formats/gis/IgcFlightLog.h"
+#include "formats/common/FormatLoaderDispatch.h"
 #include "formats/common/GpsTrackMap.h"
 #include "formats/common/DocFormatCommon.h"
 #include "formats/data/CsvDoc.h"
@@ -95,69 +96,6 @@ static int ExcelCellRefToColIndex(std::string_view cellRef, int* outRowIdx = nul
 #include "formats/docs/ValveMaterialVmt.h"
 
 namespace DocReaders {
-
-bool IsSpreadsheetOrDocExtension(const std::wstring& extLower) {
-    return extLower == L".csv"     || extLower == L".tsv"     || extLower == L".psv"  ||
-           extLower == L".xlsx"    || extLower == L".xlsm"    || extLower == L".xltx" || extLower == L".xlsb" || extLower == L".xls"  ||
-           extLower == L".ods"     || extLower == L".docx"    || extLower == L".docm" || extLower == L".dotx" || extLower == L".dotm" ||
-           extLower == L".doc"     || extLower == L".dot"     || extLower == L".ppt"  || extLower == L".pps"  ||
-           extLower == L".odt"     || extLower == L".ott"     || extLower == L".rtf"  || extLower == L".pptx" ||
-           extLower == L".ppsx"    || extLower == L".pptm"    || extLower == L".ppsm" ||
-           extLower == L".potx"    || extLower == L".potm"    || extLower == L".odp"  ||
-           extLower == L".otp"     || extLower == L".epub"    || extLower == L".idml" ||
-           extLower == L".fb2"     || extLower == L".sqlite"  || extLower == L".sqlite3" ||
-           extLower == L".db"      || extLower == L".dbf"     || extLower == L".dif"  ||
-           extLower == L".slk"     || extLower == L".sylk"    || extLower == L".parquet" ||
-           extLower == L".avro"    || extLower == L".bson"    || extLower == L".ics"  ||
-           extLower == L".ical"    || extLower == L".vcf"     || extLower == L".vcard" ||
-           extLower == L".srt"     || extLower == L".vtt"     || extLower == L".ass"  ||
-           extLower == L".ssa"     || extLower == L".gpx"     || extLower == L".kml"  ||
-           extLower == L".geojson" || extLower == L".osm"     || extLower == L".tcx"  ||
-           extLower == L".bib"     || extLower == L".ris"     || extLower == L".arff" ||
-           extLower == L".mtx"     || extLower == L".ndjson"  || extLower == L".jsonl" ||
-           extLower == L".har"     || extLower == L".pcap"    || extLower == L".torrent" ||
-           extLower == L".cue"     || extLower == L".m3u"     || extLower == L".m3u8" ||
-           extLower == L".pls"     || extLower == L".mid"     || extLower == L".midi" ||
-           extLower == L".wav"     || extLower == L".flac"    || extLower == L".aiff" || extLower == L".aif"  || extLower == L".aifc" ||
-           extLower == L".edf"     || extLower == L".elf"     || extLower == L".o"    || extLower == L".so"   || extLower == L".wasm" ||
-           extLower == L".nmea"    || extLower == L".igc"     ||
-           extLower == L".exe"     || extLower == L".dll"     || extLower == L".sys"  || extLower == L".ocx"  || extLower == L".efi"  || extLower == L".drv"  ||
-           extLower == L".lnk"     || extLower == L".pf"      || extLower == L".evtx" || extLower == L".dmp"  ||
-           extLower == L".mdmp"    || extLower == L".class"   || extLower == L".dex"  || extLower == L".macho"||
-           extLower == L".dylib"   || extLower == L".crt"     || extLower == L".cer"  || extLower == L".pem"  ||
-           extLower == L".der"     || extLower == L".csr"     || extLower == L".p7b"  || extLower == L".p7c"  ||
-           extLower == L".p12"     || extLower == L".pfx"     ||
-           extLower == L".kdbx"    || extLower == L".pcapng"  || extLower == L".uf2"  ||
-           extLower == L".onnx"    || extLower == L".gguf"    || extLower == L".safetensors" ||
-           extLower == L".tflite"  || extLower == L".pt"      || extLower == L".pth"  ||
-           extLower == L".ckpt"    || extLower == L".npy"     || extLower == L".npz"  || extLower == L".h5"   ||
-           extLower == L".hdf5"    || extLower == L".mat"     || extLower == L".feather" || extLower == L".arrow" || extLower == L".arrows" ||
-           extLower == L".ipc"     || extLower == L".orc"     || extLower == L".duckdb"  || extLower == L".msgpack" ||
-           extLower == L".mpk"     || extLower == L".cbor"    || extLower == L".ipynb"   || extLower == L".sav"  || extLower == L".zsav" ||
-           extLower == L".dta"     || extLower == L".sas7bdat"|| extLower == L".rds"  || extLower == L".rda" || extLower == L".rdata" ||
-           extLower == L".shp"     || extLower == L".shx"     || extLower == L".gpkg" || extLower == L".kmz"  ||
-           extLower == L".nc"      || extLower == L".cdf"     || extLower == L".grib" || extLower == L".grib2"|| extLower == L".grb"  || extLower == L".nii"  ||
-           extLower == L".ogg"     || extLower == L".opus"    || extLower == L".spx"  || extLower == L".mp3"  ||
-           extLower == L".mod"     || extLower == L".xm"      || extLower == L".it"   || extLower == L".s3m"  ||
-           extLower == L".sf2"     || extLower == L".sfz"     || extLower == L".gp"   || extLower == L".gp3"  || extLower == L".gp4" || extLower == L".gp5"  ||
-           extLower == L".mscz"    || extLower == L".als"     || extLower == L".flp"  || extLower == L".rpp"  ||
-           extLower == L".edl"     || extLower == L".fcpxml"  || extLower == L".otio" || extLower == L".sub"  ||
-           extLower == L".idx"     || extLower == L".sup"     || extLower == L".eml"  || extLower == L".mbox" ||
-           extLower == L".msg"     || extLower == L".pst"     || extLower == L".ost"  || extLower == L".mht"  || extLower == L".mhtml" ||
-           extLower == L".mobi"    || extLower == L".azw"     || extLower == L".azw3" || extLower == L".prc"  ||
-           extLower == L".djvu"    || extLower == L".djv"     ||
-           extLower == L".chm"     || extLower == L".plist"   ||
-           extLower == L".accdb"   || extLower == L".mdb"     || extLower == L".rdb"  || extLower == L".sst"  ||
-           extLower == L".ldb"     || extLower == L".mbtiles" || extLower == L".pmtiles" || extLower == L".pb" ||
-           extLower == L".pbf"     || extLower == L".tfstate" || extLower == L".sarif"|| extLower == L".spdx" ||
-           extLower == L".cdx"     || extLower == L".gpg"     || extLower == L".pgp"  || extLower == L".sig"  ||
-           extLower == L".jks"     || extLower == L".cat"     || extLower == L".hiv"  || extLower == L".etl"  ||
-           extLower == L".pol"     || extLower == L".sid"     || extLower == L".nsf"  || extLower == L".nsfe" || extLower == L".spc"  ||
-           extLower == L".vgm"     || extLower == L".vgz"     || extLower == L".musicxml"|| extLower == L".mxl"  || extLower == L".xmp"  ||
-           extLower == L".uasset"  || extLower == L".umap"    || extLower == L".prefab"|| extLower == L".unity"||
-           extLower == L".pages"   || extLower == L".numbers" || extLower == L".key"  || extLower == L".iwa"  || extLower == L".vsdx" ||
-           extLower == L".vmt"     || IsCatalogOrRpgDocExtension(extLower);
-}
 
 constexpr size_t kDocReadLimit = 32 * 1024 * 1024;
 
@@ -243,36 +181,68 @@ E2_DOCCORE_NOINLINE bool DispatchOfficeZipContainers(const std::wstring& fullPat
     return false;
 }
 
-E2_DOCCORE_NOINLINE bool DispatchTextCalAndGisCore(const std::vector<uint8_t>& raw, const std::wstring& ext, ParsedOfficeDocument& outDoc, bool& outMatched) {
-    outMatched = true;
-    if (ext == L".pst" || ext == L".ost")   return Formats::ParseOutlookPstOst(raw, ext, outDoc);
-    if (ext == L".msg")                     return Formats::ParseOutlookMsgDoc(raw, outDoc);
-    if (ext == L".mht" || ext == L".mhtml") return Formats::ParseMimeHtmlMht(raw, ext, outDoc);
-    if (ext == L".plist")                   return Formats::ParseApplePlist(raw, outDoc);
-    if (ext == L".vmt")                     return Formats::ParseValveMaterialVmt(raw, outDoc);
-    if (ext == L".ics" || ext == L".ical")  return Formats::ParseICalendar(raw, outDoc);
-    if (ext == L".vcf" || ext == L".vcard") return Formats::ParseVCard(raw, outDoc);
-    if (ext == L".srt")                     return Formats::ParseSubRipSrt(raw, outDoc);
-    if (ext == L".vtt")                     return Formats::ParseWebVtt(raw, outDoc);
-    if (ext == L".ass" || ext == L".ssa")   return Formats::ParseSubStationAss(raw, outDoc);
-    if (ext == L".gpx")                     return Formats::ParseGpxTrack(raw, outDoc);
-    if (ext == L".kml")                     return Formats::ParseKmlGeography(raw, outDoc);
-    if (ext == L".kmz")                     return Formats::ParseKmzArchiveDoc(raw, outDoc);
-    if (ext == L".geojson")                 return Formats::ParseGeoJsonDoc(raw, outDoc);
-    if (ext == L".osm")                     return Formats::ParseOpenStreetMapDoc(raw, outDoc);
-    if (ext == L".tcx")                     return Formats::ParseGarminTcxDoc(raw, outDoc);
-    if (ext == L".bib")                     return Formats::ParseBibTexDoc(raw, outDoc);
-    if (ext == L".ris")                     return Formats::ParseRisCitationDoc(raw, outDoc);
-    if (ext == L".nmea")                    return Formats::ParseNmeaGpsLogDoc(raw, outDoc);
-    if (ext == L".igc")                     return Formats::ParseIgcFlightLogDoc(raw, outDoc);
-    if (ext == L".mbtiles")                 return Formats::ParseMbTilesMapDoc(raw, ext, outDoc);
-    if (ext == L".gpkg")                    return Formats::ParseGeoPackageGpkg(raw, outDoc);
-    if (ext == L".shp" || ext == L".shx")   return Formats::ParseEsriShapefileDoc(raw, ext, outDoc);
-    outMatched = false;
-    return false;
-}
+constexpr LoaderDispatch::DocEntry kTextCalGisDocTable[] = {
+    { L".pst",      Formats::ParseOutlookPstOst },
+    { L".ost",      Formats::ParseOutlookPstOst },
+    { L".msg",      Formats::ParseOutlookMsgDoc },
+    { L".mht",      Formats::ParseMimeHtmlMht },
+    { L".mhtml",    Formats::ParseMimeHtmlMht },
+    { L".plist",    Formats::ParseApplePlist },
+    { L".vmt",      Formats::ParseValveMaterialVmt },
+    { L".ics",      Formats::ParseICalendar },
+    { L".ical",     Formats::ParseICalendar },
+    { L".vcf",      Formats::ParseVCard },
+    { L".vcard",    Formats::ParseVCard },
+    { L".srt",      Formats::ParseSubRipSrt },
+    { L".vtt",      Formats::ParseWebVtt },
+    { L".ass",      Formats::ParseSubStationAss },
+    { L".ssa",      Formats::ParseSubStationAss },
+    { L".gpx",      Formats::ParseGpxTrack },
+    { L".kml",      Formats::ParseKmlGeography },
+    { L".kmz",      Formats::ParseKmzArchiveDoc },
+    { L".geojson",  Formats::ParseGeoJsonDoc },
+    { L".osm",      Formats::ParseOpenStreetMapDoc },
+    { L".tcx",      Formats::ParseGarminTcxDoc },
+    { L".bib",      Formats::ParseBibTexDoc },
+    { L".ris",      Formats::ParseRisCitationDoc },
+    { L".nmea",     Formats::ParseNmeaGpsLogDoc },
+    { L".igc",      Formats::ParseIgcFlightLogDoc },
+    { L".mbtiles",  Formats::ParseMbTilesMapDoc },
+    { L".gpkg",     Formats::ParseGeoPackageGpkg },
+    { L".shp",      Formats::ParseEsriShapefileDoc },
+    { L".shx",      Formats::ParseEsriShapefileDoc },
+};
 
 } // namespace
+
+// Extensions the tables of the reader units do not name; the tables themselves are asked for the rest
+bool IsSpreadsheetOrDocExtension(const std::wstring& extLower) {
+    return extLower == L".csv" || extLower == L".tsv" || extLower == L".psv" || extLower == L".xlsx" || extLower == L".xlsm" || extLower == L".xltx" ||
+           extLower == L".xlsb" || extLower == L".xls" || extLower == L".ods" || extLower == L".docx" || extLower == L".docm" || extLower == L".dotx" ||
+           extLower == L".dotm" || extLower == L".doc" || extLower == L".dot" || extLower == L".ppt" || extLower == L".pps" || extLower == L".odt" ||
+           extLower == L".ott" || extLower == L".rtf" || extLower == L".pptx" || extLower == L".ppsx" || extLower == L".pptm" || extLower == L".ppsm" ||
+           extLower == L".potx" || extLower == L".potm" || extLower == L".odp" || extLower == L".otp" || extLower == L".epub" || extLower == L".idml" ||
+           extLower == L".fb2" || extLower == L".sqlite" || extLower == L".sqlite3" || extLower == L".db" || extLower == L".dbf" || extLower == L".dif" ||
+           extLower == L".slk" || extLower == L".sylk" || extLower == L".parquet" || extLower == L".avro" || extLower == L".bson" || extLower == L".arff" ||
+           extLower == L".mtx" || extLower == L".ndjson" || extLower == L".jsonl" || extLower == L".har" || extLower == L".pcap" || extLower == L".torrent" ||
+           extLower == L".edf" || extLower == L".elf" || extLower == L".o" || extLower == L".so" || extLower == L".wasm" || extLower == L".exe" ||
+           extLower == L".dll" || extLower == L".sys" || extLower == L".ocx" || extLower == L".efi" || extLower == L".drv" || extLower == L".lnk" ||
+           extLower == L".pf" || extLower == L".evtx" || extLower == L".dmp" || extLower == L".mdmp" || extLower == L".class" || extLower == L".dex" ||
+           extLower == L".macho" || extLower == L".dylib" || extLower == L".crt" || extLower == L".cer" || extLower == L".pem" || extLower == L".der" ||
+           extLower == L".csr" || extLower == L".p7b" || extLower == L".p7c" || extLower == L".p12" || extLower == L".pfx" || extLower == L".kdbx" ||
+           extLower == L".pcapng" || extLower == L".uf2" || extLower == L".onnx" || extLower == L".gguf" || extLower == L".safetensors" || extLower == L".tflite" ||
+           extLower == L".pt" || extLower == L".pth" || extLower == L".ckpt" || extLower == L".npy" || extLower == L".npz" || extLower == L".h5" ||
+           extLower == L".hdf5" || extLower == L".mat" || extLower == L".feather" || extLower == L".arrow" || extLower == L".arrows" || extLower == L".ipc" ||
+           extLower == L".orc" || extLower == L".duckdb" || extLower == L".msgpack" || extLower == L".mpk" || extLower == L".cbor" || extLower == L".ipynb" ||
+           extLower == L".sav" || extLower == L".zsav" || extLower == L".dta" || extLower == L".sas7bdat" || extLower == L".rds" || extLower == L".rda" ||
+           extLower == L".rdata" || extLower == L".nc" || extLower == L".cdf" || extLower == L".grib" || extLower == L".grib2" || extLower == L".grb" ||
+           extLower == L".nii" || extLower == L".accdb" || extLower == L".mdb" || extLower == L".rdb" || extLower == L".sst" || extLower == L".ldb" ||
+           extLower == L".pmtiles" || extLower == L".pb" || extLower == L".pbf" || extLower == L".tfstate" || extLower == L".sarif" || extLower == L".spdx" ||
+           extLower == L".cdx" || extLower == L".gpg" || extLower == L".pgp" || extLower == L".sig" || extLower == L".jks" || extLower == L".cat" ||
+           extLower == L".hiv" || extLower == L".etl" || extLower == L".pol" ||
+           LoaderDispatch::HasDocExt(kTextCalGisDocTable, extLower) ||
+           IsAudioOrPublishingDocExtension(extLower) || IsCatalogOrRpgDocExtension(extLower);
+}
 
 static bool InspectOfficeFileRaw(const std::wstring& fullPath, ParsedOfficeDocument& outDoc, uint64_t& bytesNotRead) {
     bytesNotRead = 0;
@@ -320,7 +290,7 @@ static bool InspectOfficeFileRaw(const std::wstring& fullPath, ParsedOfficeDocum
     }
 
     bool matchedCore = false;
-    bool okCore = DispatchTextCalAndGisCore(raw, ext, outDoc, matchedCore);
+    bool okCore = LoaderDispatch::DispatchDoc(kTextCalGisDocTable, raw, ext, outDoc, matchedCore);
     if (matchedCore) return okCore;
 
     if (DispatchDocAudioAndPublishing(raw, ext, outDoc))  return true;

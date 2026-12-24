@@ -11,6 +11,7 @@ bool IsSpreadsheetOrDocExtension(const std::wstring& extLower);
 bool InspectOfficeFile(const std::wstring& fullPath, ParsedOfficeDocument& outDoc);
 
 bool IsCatalogOrRpgDocExtension(const std::wstring& extLower);
+bool IsAudioOrPublishingDocExtension(const std::wstring& extLower);
 bool TryParseCatalogOrRpgDoc(
     const std::vector<uint8_t>& raw,
     const std::wstring& extLower,

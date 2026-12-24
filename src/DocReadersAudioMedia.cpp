@@ -31,6 +31,7 @@
 
 namespace Explorer2 {
 
+#include "formats/common/FormatLoaderDispatch.h"
 #include "formats/common/GpsTrackMap.h"
 #include "formats/common/DocFormatCommon.h"
 #include "formats/audio/CueSheet.h"
@@ -60,6 +61,10 @@ namespace Explorer2 {
 #include "formats/audio/ChiptuneSpc.h"
 #include "formats/audio/ChiptuneVgm.h"
 #include "formats/audio/MusicXmlScore.h"
+#include "formats/audio/MonkeysAudioApe.h"
+#include "formats/audio/DsdStreamDsf.h"
+#include "formats/audio/TrueAudioTta.h"
+#include "formats/audio/AmrAudio.h"
 #include "formats/docs/EmailEml.h"
 #include "formats/docs/UnixMbox.h"
 #include "formats/docs/CmxEdl.h"
@@ -70,6 +75,10 @@ namespace Explorer2 {
 #include "formats/docs/BluraySup.h"
 #include "formats/docs/MicroDvdSub.h"
 #include "formats/docs/SubViewerSub.h"
+#include "formats/docs/LrcLyrics.h"
+#include "formats/docs/YouTubeSbv.h"
+#include "formats/docs/TimedTextTtml.h"
+#include "formats/docs/SamiSubtitles.h"
 #include "formats/docs/KindleMobi.h"
 #include "formats/docs/DjVuPage.h"
 #include "formats/docs/DjVuFile.h"
@@ -86,74 +95,116 @@ namespace Explorer2 {
 
 namespace DocReaders {
 
-#if defined(_MSC_VER)
-#define E2_DOCAUD_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-#define E2_DOCAUD_NOINLINE __attribute__((noinline))
-#else
-#define E2_DOCAUD_NOINLINE
-#endif
-
 namespace {
 
-E2_DOCAUD_NOINLINE bool DispatchAudioScoresAndChiptunes(const std::vector<uint8_t>& raw, const std::wstring& extLower, ParsedOfficeDocument& out) {
-    if (extLower == L".cue")     return Formats::ParseCueSheetDoc(raw, out);
-    if (extLower == L".m3u" || extLower == L".m3u8") return Formats::ParsePlaylistM3uDoc(raw, out);
-    if (extLower == L".pls")     return Formats::ParsePlaylistPlsDoc(raw, out);
-    if (extLower == L".mid" || extLower == L".midi") return Formats::ParseMidiFileDoc(raw, out);
-    if (extLower == L".wav")     return Formats::ParseWavAudioDoc(raw, out);
-    if (extLower == L".flac")    return Formats::ParseFlacAudioDoc(raw, out);
-    if (extLower == L".aiff" || extLower == L".aif" || extLower == L".aifc") return Formats::ParseAiffAudioDoc(raw, out);
-    if (extLower == L".mp3")     return Formats::ParseMp3AudioDoc(raw, out);
-    if (extLower == L".opus")    return Formats::ParseOpusAudioDoc(raw, extLower, out) || Formats::ParseOggVorbisAudioDoc(raw, extLower, out);
-    if (extLower == L".spx")     return Formats::ParseSpeexAudioDoc(raw, extLower, out) || Formats::ParseOggVorbisAudioDoc(raw, extLower, out);
-    if (extLower == L".ogg")     return Formats::ParseOggVorbisAudioDoc(raw, extLower, out) || Formats::ParseOpusAudioDoc(raw, extLower, out) || Formats::ParseSpeexAudioDoc(raw, extLower, out);
-    if (extLower == L".mod")     return Formats::ParseTrackerModDoc(raw, out);
-    if (extLower == L".xm")      return Formats::ParseTrackerXmDoc(raw, out);
-    if (extLower == L".s3m")     return Formats::ParseTrackerS3mDoc(raw, out);
-    if (extLower == L".it")      return Formats::ParseTrackerItDoc(raw, out);
-    if (extLower == L".sf2")     return Formats::ParseSoundFontSf2Doc(raw, out);
-    if (extLower == L".sfz")     return Formats::ParseSoundFontSfzDoc(raw, out);
-    if (extLower == L".mscz")    return Formats::ParseMuseScoreMsczDoc(raw, out);
-    if (extLower == L".als")     return Formats::ParseAbletonAlsDoc(raw, out);
-    if (extLower == L".flp")     return Formats::ParseFlStudioFlpDoc(raw, out);
-    if (extLower == L".gp" || extLower == L".gp3" || extLower == L".gp4" || extLower == L".gp5") return Formats::ParseGuitarProTabDoc(raw, extLower, out);
-    if (extLower == L".rpp")     return Formats::ParseReaperRppDoc(raw, out);
-    if (extLower == L".sid")     return Formats::ParseChiptuneSidDoc(raw, out);
-    if (extLower == L".nsf" || extLower == L".nsfe") return Formats::ParseChiptuneNsfDoc(raw, out);
-    if (extLower == L".spc")     return Formats::ParseChiptuneSpcDoc(raw, out);
-    if (extLower == L".vgm" || extLower == L".vgz") return Formats::ParseChiptuneVgmDoc(raw, out);
-    if (extLower == L".musicxml" || extLower == L".mxl") return Formats::ParseMusicXmlScoreDoc(raw, extLower, out);
-    return false;
+using Bytes = std::vector<uint8_t>;
+
+// Extensions that more than one kind of file uses: the readers are tried in turn
+bool ParseOggFamilyAsOpus(const Bytes& raw, const std::wstring& ext, ParsedOfficeDocument& out) {
+    return Formats::ParseOpusAudioDoc(raw, ext, out) || Formats::ParseOggVorbisAudioDoc(raw, ext, out);
+}
+bool ParseOggFamilyAsSpeex(const Bytes& raw, const std::wstring& ext, ParsedOfficeDocument& out) {
+    return Formats::ParseSpeexAudioDoc(raw, ext, out) || Formats::ParseOggVorbisAudioDoc(raw, ext, out);
+}
+bool ParseOggFamilyAsVorbis(const Bytes& raw, const std::wstring& ext, ParsedOfficeDocument& out) {
+    return Formats::ParseOggVorbisAudioDoc(raw, ext, out) || Formats::ParseOpusAudioDoc(raw, ext, out) ||
+           Formats::ParseSpeexAudioDoc(raw, ext, out);
+}
+bool ParseAnySubFile(const Bytes& raw, ParsedOfficeDocument& out) {
+    return Formats::ParseVobSubSpuDoc(raw, out) || Formats::ParseMicroDvdSubDoc(raw, out) || Formats::ParseSubViewerSubDoc(raw, out);
 }
 
-E2_DOCAUD_NOINLINE bool DispatchTimelinesBooksAndPublishing(const std::vector<uint8_t>& raw, const std::wstring& extLower, ParsedOfficeDocument& out) {
-    if (extLower == L".eml")     return Formats::ParseEmailEmlDoc(raw, out);
-    if (extLower == L".mbox")    return Formats::ParseUnixMboxDoc(raw, out);
-    if (extLower == L".edl")     return Formats::ParseCmxEdlDoc(raw, out);
-    if (extLower == L".fcpxml")  return Formats::ParseFinalCutFcpxmlDoc(raw, out);
-    if (extLower == L".otio")    return Formats::ParseOpenTimelineOtioDoc(raw, out);
-    if (extLower == L".idx")     return Formats::ParseVobSubIdxDoc(raw, out);
-    if (extLower == L".sup")     return Formats::ParseBluraySupDoc(raw, out);
-    if (extLower == L".sub")     return Formats::ParseVobSubSpuDoc(raw, out) || Formats::ParseMicroDvdSubDoc(raw, out) || Formats::ParseSubViewerSubDoc(raw, out);
-    if (extLower == L".mobi" || extLower == L".azw" || extLower == L".azw3" || extLower == L".prc") return Formats::ParseKindleMobiDoc(raw, extLower, out);
-    if (extLower == L".djvu" || extLower == L".djv") return Formats::ParseDjVuDoc(raw, out);
-    if (extLower == L".chm")     return Formats::ParseChmHelpDoc(raw, out);
-    if (extLower == L".xmp")     return Formats::ParseAdobeXmpDoc(raw, extLower, out);
-    if (extLower == L".uasset" || extLower == L".umap") return Formats::ParseUnrealAssetDoc(raw, extLower, out);
-    if (extLower == L".prefab" || extLower == L".unity") return Formats::ParseUnityYamlSceneDoc(raw, extLower, out);
-    if (extLower == L".vsdx")    return Formats::ParseVisioVsdxDoc(raw, extLower, out);
-    if (extLower == L".pages")   return Formats::ParseApplePagesDoc(raw, out);
-    if (extLower == L".numbers") return Formats::ParseAppleNumbersDoc(raw, out);
-    if (extLower == L".key")     return Formats::ParseAppleKeynoteDoc(raw, out);
-    if (extLower == L".iwa")     return Formats::ParseAppleIwaDoc(raw, out);
-    return false;
-}
+constexpr LoaderDispatch::DocEntry kAudioScoreDocTable[] = {
+    { L".cue",      Formats::ParseCueSheetDoc       },
+    { L".m3u",      Formats::ParsePlaylistM3uDoc    },
+    { L".m3u8",     Formats::ParsePlaylistM3uDoc    },
+    { L".pls",      Formats::ParsePlaylistPlsDoc    },
+    { L".mid",      Formats::ParseMidiFileDoc       },
+    { L".midi",     Formats::ParseMidiFileDoc       },
+    { L".wav",      Formats::ParseWavAudioDoc       },
+    { L".flac",     Formats::ParseFlacAudioDoc      },
+    { L".aiff",     Formats::ParseAiffAudioDoc      },
+    { L".aif",      Formats::ParseAiffAudioDoc      },
+    { L".aifc",     Formats::ParseAiffAudioDoc      },
+    { L".mp3",      Formats::ParseMp3AudioDoc       },
+    { L".opus",     ParseOggFamilyAsOpus            },
+    { L".spx",      ParseOggFamilyAsSpeex           },
+    { L".ogg",      ParseOggFamilyAsVorbis          },
+    { L".ape",      Formats::ParseMonkeysAudioApeDoc },
+    { L".dsf",      Formats::ParseDsdStreamDsfDoc   },
+    { L".tta",      Formats::ParseTrueAudioTtaDoc   },
+    { L".amr",      Formats::ParseAmrAudioDoc       },
+    { L".awb",      Formats::ParseAmrAudioDoc       },
+    { L".mod",      Formats::ParseTrackerModDoc     },
+    { L".xm",       Formats::ParseTrackerXmDoc      },
+    { L".s3m",      Formats::ParseTrackerS3mDoc     },
+    { L".it",       Formats::ParseTrackerItDoc      },
+    { L".sf2",      Formats::ParseSoundFontSf2Doc   },
+    { L".sfz",      Formats::ParseSoundFontSfzDoc   },
+    { L".mscz",     Formats::ParseMuseScoreMsczDoc  },
+    { L".als",      Formats::ParseAbletonAlsDoc     },
+    { L".flp",      Formats::ParseFlStudioFlpDoc    },
+    { L".gp",       Formats::ParseGuitarProTabDoc   },
+    { L".gp3",      Formats::ParseGuitarProTabDoc   },
+    { L".gp4",      Formats::ParseGuitarProTabDoc   },
+    { L".gp5",      Formats::ParseGuitarProTabDoc   },
+    { L".rpp",      Formats::ParseReaperRppDoc      },
+    { L".sid",      Formats::ParseChiptuneSidDoc    },
+    { L".nsf",      Formats::ParseChiptuneNsfDoc    },
+    { L".nsfe",     Formats::ParseChiptuneNsfDoc    },
+    { L".spc",      Formats::ParseChiptuneSpcDoc    },
+    { L".vgm",      Formats::ParseChiptuneVgmDoc    },
+    { L".vgz",      Formats::ParseChiptuneVgmDoc    },
+    { L".musicxml", Formats::ParseMusicXmlScoreDoc  },
+    { L".mxl",      Formats::ParseMusicXmlScoreDoc  },
+};
+
+constexpr LoaderDispatch::DocEntry kTimelinePublishingDocTable[] = {
+    { L".eml",     Formats::ParseEmailEmlDoc        },
+    { L".mbox",    Formats::ParseUnixMboxDoc        },
+    { L".edl",     Formats::ParseCmxEdlDoc          },
+    { L".fcpxml",  Formats::ParseFinalCutFcpxmlDoc  },
+    { L".otio",    Formats::ParseOpenTimelineOtioDoc },
+    { L".idx",     Formats::ParseVobSubIdxDoc       },
+    { L".sup",     Formats::ParseBluraySupDoc       },
+    { L".sub",     ParseAnySubFile                  },
+    { L".lrc",     Formats::ParseLrcLyrics          },
+    { L".sbv",     Formats::ParseYouTubeSbv         },
+    { L".ttml",    Formats::ParseTimedTextTtml      },
+    { L".dfxp",    Formats::ParseTimedTextTtml      },
+    { L".smi",     Formats::ParseSamiSubtitles      },
+    { L".sami",    Formats::ParseSamiSubtitles      },
+    { L".mobi",    Formats::ParseKindleMobiDoc      },
+    { L".azw",     Formats::ParseKindleMobiDoc      },
+    { L".azw3",    Formats::ParseKindleMobiDoc      },
+    { L".prc",     Formats::ParseKindleMobiDoc      },
+    { L".djvu",    Formats::ParseDjVuDoc            },
+    { L".djv",     Formats::ParseDjVuDoc            },
+    { L".chm",     Formats::ParseChmHelpDoc         },
+    { L".xmp",     Formats::ParseAdobeXmpDoc        },
+    { L".uasset",  Formats::ParseUnrealAssetDoc     },
+    { L".umap",    Formats::ParseUnrealAssetDoc     },
+    { L".prefab",  Formats::ParseUnityYamlSceneDoc  },
+    { L".unity",   Formats::ParseUnityYamlSceneDoc  },
+    { L".vsdx",    Formats::ParseVisioVsdxDoc       },
+    { L".pages",   Formats::ParseApplePagesDoc      },
+    { L".numbers", Formats::ParseAppleNumbersDoc    },
+    { L".key",     Formats::ParseAppleKeynoteDoc    },
+    { L".iwa",     Formats::ParseAppleIwaDoc        },
+};
 
 } // namespace
 
+bool IsAudioOrPublishingDocExtension(const std::wstring& extLower) {
+    return LoaderDispatch::HasDocExt(kAudioScoreDocTable, extLower) ||
+           LoaderDispatch::HasDocExt(kTimelinePublishingDocTable, extLower);
+}
+
+// true: one of the readers of these tables made a document of the file
 bool DispatchDocAudioAndPublishing(const std::vector<uint8_t>& raw, const std::wstring& extLower, ParsedOfficeDocument& outDoc) {
-    return DispatchAudioScoresAndChiptunes(raw, extLower, outDoc) || DispatchTimelinesBooksAndPublishing(raw, extLower, outDoc);
+    bool matched = false;
+    return LoaderDispatch::DispatchDoc(kAudioScoreDocTable, raw, extLower, outDoc, matched) ||
+           LoaderDispatch::DispatchDoc(kTimelinePublishingDocTable, raw, extLower, outDoc, matched);
 }
 
 } // namespace DocReaders
