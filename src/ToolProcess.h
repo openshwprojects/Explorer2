@@ -1,5 +1,5 @@
 #pragma once
-// ToolProcess.h - runs a command-line tool (git.exe, svn.exe) without a window and collects what it prints.
+// ToolProcess.h - runs a command-line tool (git.exe, svn.exe, ffmpeg.exe) without a window and collects what it prints.
 //
 // The child gets NUL as stdin and pipes for stdout / stderr, inherits only those three handles, and runs in a job
 // object, so a timeout or a stop request also ends the helpers it started (ssh, git-remote-https). Output is polled
@@ -7,6 +7,7 @@
 // inherited a pipe can never keep the caller waiting after the tool itself has exited.
 #include "Types.h"
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,10 @@ struct Options {
     // When set, stdout goes into this file (created or replaced) instead of Result::out: a file of any size
     // (svn cat, git cat-file) without holding it in memory. stderr always has its own pipe then.
     std::wstring stdoutFile;
+    // Called on the running thread whenever the tool has printed something more on stdout, with all of it so far
+    // (at most maxBytes): the progress of a long run
+    std::function<void(const std::string& outSoFar)> onOutput;
+    bool background = false;                    // for a long run: below normal priority, and it ends when this program does
 };
 
 struct Result {

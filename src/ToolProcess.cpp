@@ -402,6 +402,7 @@ Result Run(const std::wstring& exePath, const std::vector<std::wstring>& args, c
     bool exited = false;
     for (;;) {
         bool got = DrainFd(outPipe[0], res.out, opt.maxBytes);
+        if (got && opt.onOutput) opt.onOutput(res.out);
         got |= DrainFd(errPipe[0], res.err, opt.maxBytes);
         if (exited) {
             if (!got) break;
@@ -498,7 +499,8 @@ Result Run(const std::wstring& exePath, const std::vector<std::wstring>& args, c
 
     std::wstring env = BuildEnvironment(opt);
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+    const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED |
+                        (opt.background ? BELOW_NORMAL_PRIORITY_CLASS : 0);
     BOOL created = CreateProcessW(exePath.c_str(), cl.data(), nullptr, nullptr, TRUE, flags, env.data(),
                                   opt.workDir.empty() ? nullptr : opt.workDir.c_str(), &si.StartupInfo, &pi);
     DWORD createErr = GetLastError();
@@ -516,8 +518,13 @@ Result Run(const std::wstring& exePath, const std::vector<std::wstring>& args, c
     res.started = true;
 
     // Put the tool into a job so a timeout also kills helpers it spawned (ssh, git-remote-https). No kill-on-close
-    // limit: on a normal exit we deliberately leave background helpers (e.g. fsmonitor) alone.
+    // limit, except for a background run: on a normal exit we deliberately leave helpers (e.g. fsmonitor) alone.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job && opt.background) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    }
     if (job && !AssignProcessToJobObject(job, pi.hProcess)) { CloseHandle(job); job = nullptr; }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
@@ -531,6 +538,7 @@ Result Run(const std::wstring& exePath, const std::vector<std::wstring>& args, c
     bool exited = false;
     for (;;) {
         bool got = Drain(outR, res.out, opt.maxBytes);
+        if (got && opt.onOutput) opt.onOutput(res.out);
         got |= Drain(errR, res.err, opt.maxBytes);
         if (exited) { if (!got) break; continue; }      // final drain after exit
         if (stop.load()) { kill(); res.cancelled = true; break; }
