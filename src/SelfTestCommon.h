@@ -63,6 +63,7 @@ void RunFormatTestsEdaWaveformsBus(TestCounter& tc);       // FormatTestsEdaWave
 void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc);// FormatTestsDocsAnalyticsForensics.cpp
 void RunFormatTestsDocsGameLoc(TestCounter& tc);           // FormatTestsDocsGameLoc.cpp
 void RunFormatTestsDocsCaptionsAudio(TestCounter& tc);     // FormatTestsDocsCaptionsAudio.cpp
+void RunFormatTestsDocsOfficeLegacy(TestCounter& tc);      // FormatTestsDocsOfficeLegacy.cpp
 void RunFormatTestsArchivesSystemPak(TestCounter& tc);     // FormatTestsArchivesSystemPak.cpp
 void RunFormatTestsArchivesComics(TestCounter& tc);        // FormatTestsArchivesComics.cpp
 

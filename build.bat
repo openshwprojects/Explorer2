@@ -71,6 +71,7 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\FormatTestsDocsSubPcapTracker.cpp ^
     src\FormatTestsDocsAndroidAudioSys.cpp ^
     src\FormatTestsDocsCaptionsAudio.cpp ^
+    src\FormatTestsDocsOfficeLegacy.cpp ^
     src\FormatTestsArchivesSystemPak.cpp ^
     src\FormatTestsArchivesRetroEngine.cpp ^
     src\FormatTestsArchivesPkgMiddleware.cpp ^

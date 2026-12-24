@@ -518,6 +518,8 @@ void RunFormatTestsDocsCaptionsAudio(TestCounter& tc) {
     RemoveDirectoryW(workDir.c_str());
 
     tc.Record(ReaderGuard::StoppedCount() == guardBefore, L"Stage15.Docs.CaptionsAudio_ZeroReaderFaults");
+
+    RunFormatTestsDocsOfficeLegacy(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite
