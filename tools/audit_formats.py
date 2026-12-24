@@ -35,8 +35,9 @@ READER_FILES = re.compile(r"(ArchiveReaders|DocReaders|EdaReaders|Mesh3DReaders|
 DOMAINS = (("Archive", "Archives"), ("Doc", "Documents"), ("Spreadsheet", "Documents"), ("Pdf", "Documents"),
            ("Eda", "Electronics"), ("Mesh3D", "3D models"), ("Model3D", "3D models"), ("Image", "Images"),
            ("Media", "Media"), ("Types", "Media"))
-# Shared multi-codec files that are single subjects despite their size
-LARGE_COMMON_ALLOWED = {"GpuTextureCodecs.h", "FontOutlineCommon.h", "BrotliStaticDict.h"}
+# Shared headers that may pass the size limit because they are one subject (none at present; the largest,
+# FontOutlineCommon.h, is the SFNT font engine at 83 KB)
+LARGE_COMMON_ALLOWED = set()
 
 
 def read(path: Path) -> str:
