@@ -134,7 +134,7 @@ bool IsSpreadsheetOrDocExtension(const std::wstring& extLower) {
            extLower == L".hdf5"    || extLower == L".mat"     || extLower == L".feather" || extLower == L".arrow" ||
            extLower == L".ipc"     || extLower == L".orc"     || extLower == L".duckdb"  || extLower == L".msgpack" ||
            extLower == L".mpk"     || extLower == L".cbor"    || extLower == L".ipynb"   || extLower == L".sav"  || extLower == L".zsav" ||
-           extLower == L".dta"     || extLower == L".sas7bdat"|| extLower == L".rds"  ||
+           extLower == L".dta"     || extLower == L".sas7bdat"|| extLower == L".rds"  || extLower == L".rda" || extLower == L".rdata" ||
            extLower == L".shp"     || extLower == L".shx"     || extLower == L".gpkg" || extLower == L".kmz"  ||
            extLower == L".nc"      || extLower == L".cdf"     || extLower == L".grib" || extLower == L".grib2"|| extLower == L".grb"  || extLower == L".nii"  ||
            extLower == L".ogg"     || extLower == L".opus"    || extLower == L".spx"  || extLower == L".mp3"  ||

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -110,7 +111,7 @@ E2_DOCSCI_NOINLINE bool DispatchStatsAndSciGrids(const std::vector<uint8_t>& raw
     if (extLower == L".sav" || extLower == L".zsav") return Formats::ParseSpssSav(raw, out);
     if (extLower == L".dta") return Formats::ParseStataDta(raw, out);
     if (extLower == L".sas7bdat") return Formats::ParseSas7bdat(raw, out);
-    if (extLower == L".rds") return Formats::ParseRSerializedRds(raw, out);
+    if (extLower == L".rds" || extLower == L".rda" || extLower == L".rdata") return Formats::ParseRSerializedRds(raw, out);
     if (extLower == L".duckdb") return Formats::ParseDuckDbDatabase(raw, out);
 
     if (extLower == L".fit" || (raw.size() >= 14 && (raw[0] == 12 || raw[0] == 14) && std::memcmp(raw.data() + 8, ".FIT", 4) == 0)) {

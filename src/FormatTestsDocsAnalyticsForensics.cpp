@@ -497,6 +497,21 @@ void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc) {
                   listed(kinds, L"/f32@pair") == L"{id: 10, name: n1, rgb: [1, 2, 3], pos: {x: 0.5, y: -1}}" && listed(kinds, L"/many@a59") == L"3481",
                   L"Stage15.Docs.Hdf5Matlab.AttributesInTheirOwnHeap");
 
+        // What R saves: a table, a workspace in the text form, and objects that R keeps in shorter or stranger forms
+        const ParsedOfficeDocument table = open(L"r_table.rds"), space = open(L"r_workspace_text.RData"), objects = open(L"r_objects.rda");
+        tc.Record(cell(table, L"RDS_Data", 0, 2) == L"weight" && cell(table, L"RDS_Data", 1, 0) == L"mouse 1" && cell(table, L"RDS_Data", 3, 1) == L"NA" && cell(table, L"RDS_Data", 4, 2) == L"NaN" &&
+                  cell(table, L"RDS_Data", 2, 3) == L"FALSE" && cell(table, L"RDS_Data", 3, 4) == L"\u017B\u00F3\u0142\u0107" && cell(table, L"RDS_Data", 4, 4) == L"Gr\u00F6\u00DFe" && cell(table, L"RDS_Data", 2, 5) == L"treated" &&
+                  cell(table, L"RDS_Data", 1, 6) == L"2022-01-08" && cell(table, L"RDS_Data", 1, 7) == L"2023-11-14 22:13:20" && cell(table, L"RDS_Data", 1, 8) == L"1.5 hours" &&
+                  cell(table, L"RDS_Data", 1, 9) == L"1152921504606846976" && cell(table, L"RDS_Data", 2, 10) == L"-0.5-1i" && cell(table, L"RDS_Data", 1, 11) == L"1, 2, 3" && cell(table, L"RDS_Data", 4, 13) == L"8",
+                  L"Stage15.Docs.RData.TableWithEveryKindOfColumn");
+        tc.Record(cell(space, L"trial", 3, 4) == L"\u017B\u00F3\u0142\u0107" && cell(space, L"model$data", 2, 5) == L"treated" && listed(space, L"model$formula") == L"weight ~ id + group" &&
+                  listed(space, L"model$fun") == L"function(x, n = 2, ...) { y <- x^n; if (y > 10) sum(y, na.rm = TRUE) else x[-1] }" && listed(space, L"model$coefficients") == L"(Intercept): 1.25, id: -3" && listed(space, L"n") == L"5",
+                  L"Stage15.Docs.RData.WorkspaceInTheTextForm");
+        tc.Record(cell(objects, L"run", 1000, 1) == L"1000" && cell(objects, L"codes", 9, 1) == L"90" && listed(objects, L"wrapped") == L"3, 2, 1" && listed(objects, L"surroundings$f") == L"function(x) x + a" &&
+                  listed(objects, L"surroundings$self") == L"<environment>" && listed(objects, L"double") == L"function(x) x * 2" && listed(objects, L"cells@label") == L"cells" && cell(objects, L"cells@counts", 1, 2) == L"3" &&
+                  cell(objects, L"cube", 8, 3) == L"11.5" && cell(objects, L"monthly", 10, 0) == L"1961 (1)" && listed(objects, L"settings$cfg") == L"lr: 0.001, layers: [64, 32], deep: {m: [1, 2, 3, 4]}",
+                  L"Stage15.Docs.RData.ShortFormsEnvironmentsFunctionsAndS4");
+
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectGCodeNcInOfficeViewer",
                           writeDocText(L"mill_pocket.nc", "G21 G90\nG0 X0 Y0 Z5\nG1 X10 Y10 Z-1 F300\nM30\n"));
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectTruncatedHdf5Superblock",
