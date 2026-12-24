@@ -1368,11 +1368,10 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
     // 10. Camera RAW Sensor Unpackers & Color Matrices (.cr3, .arw, .nef, .rw2, .dng)
     // ========================================================================
     {
-        ExtendedImageInfo cr3Info, arwInfo, nefInfo, rw2Info, dngInfo;
+        ExtendedImageInfo cr3Info, arwInfo, nefInfo, dngInfo;
         bool okCr3 = ImageFormatLoader::DecodeImageFile(rawDir + L"\\canon_craw_cmp1_sensor.cr3", 0, cr3Info);
         bool okArw = ImageFormatLoader::DecodeImageFile(rawDir + L"\\sony_arw2_delta_cfa.arw", 0, arwInfo);
         bool okNef = ImageFormatLoader::DecodeImageFile(rawDir + L"\\nikon_lossless_huffman.nef", 0, nefInfo);
-        bool okRw2 = ImageFormatLoader::DecodeImageFile(rawDir + L"\\panasonic_12bit_blocks.rw2", 0, rw2Info);
         bool okDng = ImageFormatLoader::DecodeImageFile(rawDir + L"\\adobe_colormatrix_quad.dng", 0, dngInfo);
 
         bool cr3Ok = okCr3 && cr3Info.valid && cr3Info.width == 16 && cr3Info.height == 16 &&
@@ -1396,26 +1395,20 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         tc.Record(arwOk && nefOk && HashBgraBytes(arwInfo.bgraPixels) != HashBgraBytes(nefInfo.bgraPixels),
                   L"Stage15.Images.CameraRaw_SampleSonyArw2AndNikonHuffman");
 
-        bool rw2Ok = okRw2 && rw2Info.valid && rw2Info.width == 28 && rw2Info.height == 16 &&
-                     rw2Info.bgraPixels[(4 * 28 + 4) * 4 + 0] > 210 &&
-                     rw2Info.bgraPixels[(4 * 28 + 4) * 4 + 1] > 200 &&
-                     rw2Info.bgraPixels[(4 * 28 + 4) * 4 + 2] < 65 &&
-                     rw2Info.bgraPixels[(4 * 28 + 21) * 4 + 2] > 215 &&
-                     rw2Info.bgraPixels[(4 * 28 + 21) * 4 + 0] < 120;
         bool dngOk = okDng && dngInfo.valid && dngInfo.width == 16 && dngInfo.height == 16 &&
                      dngInfo.bgraPixels[(4 * 16 + 3) * 4 + 2] > 220 &&
                      dngInfo.bgraPixels[(4 * 16 + 3) * 4 + 0] < 75 &&
                      dngInfo.bgraPixels[(4 * 16 + 12) * 4 + 0] > 220 &&
                      dngInfo.bgraPixels[(4 * 16 + 12) * 4 + 2] < 75;
-        tc.Record(rw2Ok && dngOk && HashBgraBytes(rw2Info.bgraPixels) != HashBgraBytes(dngInfo.bgraPixels),
-                  L"Stage15.Images.CameraRaw_SamplePanasonicRw2AndDngColorMatrix");
+        tc.Record(dngOk, L"Stage15.Images.CameraRaw_SampleDngColorMatrix");
 
-        // The same scene of 6x4 patches in every packing of the Sony cameras: the sensor's numbers become its colours only with
-        // the black level, the gains and the matrix of the (encrypted) SR2 data, those of ARW 2 with the tone curve as well
+        // The same scene of 6x4 patches in every packing of the cameras. The sensor's numbers become its colours only with the
+        // black level and the gains of the file, for Sony also with the matrix of the (encrypted) SR2 data and the tone curve
         const struct { uint8_t patch, r, g, b; } kPatches[] = { // sRGB of 0.6 0.1 0.1, 0.1 0.5 0.15, ...
             { 0, 203, 89, 89 }, { 1, 89, 188, 108 }, { 2, 89, 108, 203 }, { 3, 203, 196, 89 }, { 6, 149, 149, 149 },
             { 10, 218, 218, 218 }, { 12, 118, 118, 118 }, { 13, 243, 243, 243 }, { 17, 39, 39, 39 }, { 22, 89, 89, 89 } };
-        for (const wchar_t* file : { L"sony_arw2_tone_curve.arw", L"sony_arw1_huffman.arw", L"sony_packed_12bit.arw", L"sony_lossless_tiles.arw" }) {
+        for (const wchar_t* file : { L"sony_arw2_tone_curve.arw", L"sony_arw1_huffman.arw", L"sony_packed_12bit.arw", L"sony_lossless_tiles.arw",
+                                     L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2" }) {
             ExtendedImageInfo info;
             int worst = 999;
             if (ImageFormatLoader::DecodeImageFile(rawDir + L"\\" + file, 0, info) && info.valid && info.width == 96 && info.height == 64) {
@@ -1425,7 +1418,7 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                     worst = std::max({ worst, std::abs(px[2] - want.r), std::abs(px[1] - want.g), std::abs(px[0] - want.b) });
                 }
             }
-            tc.Record(worst <= 4, (std::wstring(L"Stage15.Images.CameraRaw_SonyColours.") + file).c_str(), L"worst difference " + std::to_wstring(worst));
+            tc.Record(worst <= 4, (std::wstring(L"Stage15.Images.CameraRaw_Colours.") + file).c_str(), L"worst difference " + std::to_wstring(worst));
         }
         {
             // A cut ARW 1 must not become a picture with a black part
@@ -1433,6 +1426,16 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             PathUtils::ReadFileBytes(rawDir + L"\\sony_arw1_huffman.arw", 1024 * 1024, cut);
             cut.resize(std::min<size_t>(cut.size(), 2000u));
             AssertImgRejected(tc, L"Stage15.Images.CameraRaw_RejectCutArw1", cut, L".arw");
+        }
+
+        {
+            // Nor must a cut Panasonic file: each packing ends with missing samples
+            for (const wchar_t* file : { L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2" }) {
+                std::vector<uint8_t> cut;
+                PathUtils::ReadFileBytes(rawDir + L"\\" + file, 1024 * 1024, cut);
+                cut.resize(cut.size() * 7u / 10u);
+                AssertImgRejected(tc, (std::wstring(L"Stage15.Images.CameraRaw_RejectCut.") + file).c_str(), cut, L".rw2");
+            }
         }
 
         std::vector<uint8_t> badCr3 = { 0,0,0,24, 'f','t','y','p','c','r','x',' ', 0,0,0,1, 'c','r','x',' ','i','s','o','m' };

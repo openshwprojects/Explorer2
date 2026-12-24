@@ -1388,14 +1388,50 @@ def gen_domain_bmf(out_dir: _DomainSampleRouter) -> None:
     (out_dir / "hud_pixel_font.bmf").write_bytes(payload)
 
 
+_CAMERA_PATCHES = [(.6, .1, .1), (.1, .5, .15), (.1, .15, .6), (.6, .55, .1), (.5, .1, .5), (.1, .5, .5),
+                   (.3, .3, .3), (.35, .2, .12), (.12, .2, .35), (.2, .35, .12), (.7, .7, .7), (.05, .05, .05),
+                   (.18, .18, .18), (.9, .9, .9), (.5, .3, .2), (.2, .3, .5), (.3, .5, .2), (.02, .02, .02),
+                   (.45, .45, .45), (.6, .4, .4), (.4, .6, .4), (.4, .4, .6), (.1, .1, .1), (.8, .75, .6)]
+
+
+def _camera_bits(codes, fill):
+    s = "".join(format(v, "0%db" % n) for v, n in codes if n)
+    s += fill * (-len(s) % 8)
+    return int(s, 2).to_bytes(len(s) // 8, "big")
+
+
+def _camera_diff(d):
+    n = abs(d).bit_length()
+    return (d if d > 0 else d + (1 << n) - 1) if n else 0, n
+
+
+def _camera_ifd(tags, at, order="<"):
+    head, extra = struct.pack(order + "H", len(tags)), b""
+    base = at + 2 + 12 * len(tags) + 4
+    for tag, kind, v in sorted(tags):
+        d = v if isinstance(v, bytes) else struct.pack(order + "%d%s" % (len(v), {1: "B", 3: "H", 4: "I", 8: "h"}[kind]), *v)
+        head += struct.pack(order + "HHI", tag, kind, len(v))
+        if len(d) <= 4:
+            head += d.ljust(4, b"\0")
+        else:
+            head += struct.pack(order + "I", base + len(extra))
+            extra += d + bytes(-len(d) % 4)
+    return head + bytes(4) + extra
+
+
+def _camera_scene(w, h, gains, black, white, left=0, top=0, cfa=(0, 1, 1, 2)):
+    """What a sensor with these gains sees of 6x4 patches of 16x16; around them the patches at the edge go on."""
+    def at(y, x):
+        p = _CAMERA_PATCHES[min(3, max(0, y - top) // 16) * 6 + min(5, max(0, x - left) // 16)]
+        c = cfa[((y - top) & 1) * 2 + ((x - left) & 1)]
+        return round(black + p[c] / gains[c] * (white - black))
+    return [[at(y, x) for x in range(w)] for y in range(h)]
+
+
 def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
     """One scene of 6x4 plain patches in each way a Sony camera packs its samples. The numbers of the sensor need the black
     level, the gains and the colour matrix, which stand encrypted in the SR2 data or (lossless) plainly in the raw IFD."""
     w, h = 96, 64
-    patches = [(.6, .1, .1), (.1, .5, .15), (.1, .15, .6), (.6, .55, .1), (.5, .1, .5), (.1, .5, .5),
-               (.3, .3, .3), (.35, .2, .12), (.12, .2, .35), (.2, .35, .12), (.7, .7, .7), (.05, .05, .05),
-               (.18, .18, .18), (.9, .9, .9), (.5, .3, .2), (.2, .3, .5), (.3, .5, .2), (.02, .02, .02),
-               (.45, .45, .45), (.6, .4, .4), (.4, .6, .4), (.4, .4, .6), (.1, .1, .1), (.8, .75, .6)]
     gains, black, white = (2600, 1024, 1024, 1700), 512, 16383     # R G G B
     matrix = [1450, -330, -96, -180, 1390, -186, 10, -420, 1434]   # camera to sRGB
     m = [[matrix[r * 3 + c] / sum(matrix[r * 3:r * 3 + 3]) for c in range(3)] for r in range(3)]
@@ -1403,17 +1439,8 @@ def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
     inv = [[(m[(c + 1) % 3][(r + 1) % 3] * m[(c + 2) % 3][(r + 2) % 3] - m[(c + 1) % 3][(r + 2) % 3] * m[(c + 2) % 3][(r + 1) % 3]) / det
             for c in range(3)] for r in range(3)]
     gain = (gains[0] / 1024, 1.0, gains[3] / 1024)
-    cam = [[max(0.0, sum(inv[c][k] * p[k] for k in range(3))) / gain[c] for c in range(3)] for p in patches]
+    cam = [[max(0.0, sum(inv[c][k] * p[k] for k in range(3))) / gain[c] for c in range(3)] for p in _CAMERA_PATCHES]
     sensor = [[round(black + cam[y // 16 * 6 + x // 16][(x & 1) + (y & 1)] * (white - black)) for x in range(w)] for y in range(h)]
-
-    def bits(codes, fill):
-        s = "".join(format(v, "0%db" % n) for v, n in codes if n)
-        s += fill * (-len(s) % 8)
-        return int(s, 2).to_bytes(len(s) // 8, "big")
-
-    def diff(d):
-        n = abs(d).bit_length()
-        return (d if d > 0 else d + (1 << n) - 1) if n else 0, n
 
     # ARW 2: 11 bits a sample in blocks of 16, after a tone curve given by four points
     points = (8000, 10400, 12900, 14100)
@@ -1451,10 +1478,10 @@ def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
     more, out, last = twelve + twelve[-2:] * 4, [], 0
     for x in range(w - 1, -1, -1):
         for y in list(range(0, h + 8, 2)) + list(range(1, h + 8, 2)):
-            v, n = diff(more[y][x] - last)
+            v, n = _camera_diff(more[y][x] - last)
             last = more[y][x]
             out += [codes[n], (v, n)]
-    arw1 = bits(out, "0") + bytes(8)
+    arw1 = _camera_bits(out, "0") + bytes(8)
 
     packed = b"".join((row[x] | row[x + 1] << 12).to_bytes(3, "little") for row in twelve for x in range(0, w, 2))
 
@@ -1474,25 +1501,12 @@ def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
             for x in range(32):
                 for k in range(4):
                     before = px[y][x - 1][k] if x else px[y - 1][0][k] if y else 8192
-                    v, n = diff(px[y][x][k] - before)
+                    v, n = _camera_diff(px[y][x][k] - before)
                     out += [code[n], (v, n)]
         jpeg = b"\xff\xd8\xff\xc4" + struct.pack(">HB", 19 + len(syms), 0) + bytes(lens) + bytes(syms)
         jpeg += b"\xff\xc3" + struct.pack(">HBHHB", 20, 14, 32, 32, 4) + b"".join(bytes((i, 0x11, 0)) for i in range(4))
         jpeg += b"\xff\xda" + struct.pack(">HB", 14, 4) + b"".join(bytes((i, 0)) for i in range(4)) + b"\x01\x00\x00"
-        tiles.append(jpeg + bits(out, "1").replace(b"\xff", b"\xff\x00") + b"\xff\xd9")
-
-    def ifd(tags, at):
-        head, extra = struct.pack("<H", len(tags)), b""
-        base = at + 2 + 12 * len(tags) + 4
-        for tag, kind, v in sorted(tags):
-            d = v if isinstance(v, bytes) else struct.pack("<%d%s" % (len(v), {1: "B", 3: "H", 4: "I", 8: "h"}[kind]), *v)
-            head += struct.pack("<HHI", tag, kind, len(v))
-            if len(d) <= 4:
-                head += d.ljust(4, b"\0")
-            else:
-                head += struct.pack("<I", base + len(extra))
-                extra += d + bytes(-len(d) % 4)
-        return head + bytes(4) + extra
+        tiles.append(jpeg + _camera_bits(out, "1").replace(b"\xff", b"\xff\x00") + b"\xff\xd9")
 
     def crypt(d, key):
         pad = [0] * 128
@@ -1521,11 +1535,11 @@ def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
         else:
             raw += [(273, 4, (start,)), (278, 4, (size[1],)), (279, 4, (len(data),))]
         first = [(254, 4, (1,)), (271, 2, b"SONY\0"), (272, 2, model + b"\0"), (274, 3, (1,)), (330, 4, (512,))]
-        parts = [(0, b"II*\0" + struct.pack("<I", 8) + ifd(first if tiled else first + [(0xC634, 1, struct.pack("<I", 1024))], 8)), (512, ifd(raw, 512))]
+        parts = [(0, b"II*\0" + struct.pack("<I", 8) + _camera_ifd(first if tiled else first + [(0xC634, 1, struct.pack("<I", 1024))], 8)), (512, _camera_ifd(raw, 512))]
         if not tiled:
-            secret = ifd(levels, 1152)
+            secret = _camera_ifd(levels, 1152)
             secret += bytes(-len(secret) % 4)
-            parts += [(1024, ifd([(0x7200, 4, (1152,)), (0x7201, 4, (len(secret),)), (0x7221, 1, struct.pack("<I", 0x2A5F6A41))], 1024)), (1152, crypt(secret, 0x2A5F6A41))]
+            parts += [(1024, _camera_ifd([(0x7200, 4, (1152,)), (0x7201, 4, (len(secret),)), (0x7221, 1, struct.pack("<I", 0x2A5F6A41))], 1024)), (1152, crypt(secret, 0x2A5F6A41))]
         out = bytearray(start)
         for at, part in parts:
             out[at:at + len(part)] = part
@@ -1538,11 +1552,142 @@ def gen_domain_sony_arw(out_dir: _DomainSampleRouter) -> None:
     write("sony_lossless_tiles.arw", b"ILCE-7M4", tiles, 7, 14, [(0x7038, 4, (w, h))], (128, 64), True)
 
 
+def gen_domain_panasonic_rw2(out_dir: _DomainSampleRouter) -> None:
+    """The camera scene in the packings 4, 6 and 8 of the Lumix cameras; the picture is a part of the sensor."""
+    gains = (500 / 256, 1.0, 420 / 256)
+
+    def top_first(fields):
+        acc = 0
+        for v, n in fields:
+            acc = acc << n | v
+        return acc.to_bytes(16, "little")
+
+    def swapped(d):                                    # blocks of 16 KB, the second part first
+        d += bytes(-len(d) % 0x4000)
+        return b"".join(d[i + 0x2008:i + 0x4000] + d[i:i + 0x2008] for i in range(0, len(d), 0x4000))
+
+    def write(name, model, size, border, bits, black, version, data, extra=()):
+        tags = [(1, 7, b"0300"), (2, 3, (size[0],)), (3, 3, (size[1],)), (4, 3, (border[0],)), (5, 3, (border[1],)), (6, 3, (border[2],)),
+                (7, 3, (border[3],)), (9, 3, (1,)), (10, 3, (bits,)), (11, 3, (34316,)), (0x17, 3, (100,)), (0x1C, 3, (black,)),
+                (0x1D, 3, (black,)), (0x1E, 3, (black,)), (0x24, 3, (500,)), (0x25, 3, (256,)), (0x26, 3, (420,)), (0x2D, 3, (version,)),
+                (271, 2, b"Panasonic\0"), (272, 2, model + b"\0"), (274, 3, (1,)), (0x118, 4, (1024,))] + list(extra)
+        head = b"IIU\0" + struct.pack("<I", 24) + bytes(16)
+        head += _camera_ifd(tags, 24)
+        assert len(head) <= 1024
+        (out_dir / name).write_bytes(head.ljust(1024, b"\0") + data)
+
+    # 4: 14 samples of 12 bits; after the first two only the difference to the last one of the same colour, in steps of 1, 2, 4
+    sensor, out = _camera_scene(112, 64, gains, 143, 4095, 8), b""
+    for row in sensor:
+        for x in range(0, 112, 14):
+            v, pred, fields = row[x:x + 14], [0, 0], []
+
+            def step(p, a, shift):
+                base = p - (0x80 << shift)
+                if base < 0 or shift == 4:
+                    base &= (1 << shift) - 1
+                j = max(1, min(255, (a - base + ((1 << shift) >> 1)) >> shift))
+                return j, base + (j << shift)
+
+            shift = 0
+            for i in range(14):
+                if i % 3 == 2:
+                    best = None
+                    for code in range(4):
+                        last, worst = list(pred), 0
+                        for k in range(i, min(i + 3, 14)):
+                            last[k & 1] = step(last[k & 1], v[k], 4 >> (3 - code))[1]
+                            worst = max(worst, abs(last[k & 1] - v[k]))
+                        if best is None or worst < best[0]:
+                            best = (worst, code)
+                    fields.append((best[1], 2))
+                    shift = 4 >> (3 - best[1])
+                if i < 2:
+                    pred[i] = v[i]
+                    fields += [(v[i] >> 4, 8), (v[i] & 15, 4)]
+                else:
+                    j, pred[i & 1] = step(pred[i & 1], v[i], shift)
+                    fields.append((j, 8))
+            out += top_first(fields)
+    write("panasonic_12bit_blocks.rw2", b"DMC-GX8", (112, 64), (0, 8, 64, 104), 12, 128, 4, swapped(out))
+
+    # 6: 11 samples of 14 bits, the first two whole, the others in steps of 1, 2, 4, 16
+    sensor, out = _camera_scene(110, 64, gains, 512, 16383, 6), b""
+    for row in sensor:
+        for x in range(0, 110, 11):
+            v, last, fields = [a + 15 for a in row[x:x + 11]], [0, 0], []
+
+            def near(before, a, code):
+                shift = 4 if code == 3 else code
+                base = 0x200 << shift
+                more = before - base if base < 0x2000 and before > base else 0
+                j = max(0, min(1023, (a - more + ((1 << shift) >> 1)) >> shift))
+                return j, (j << shift) + more
+
+            code = 0
+            for i in range(11):
+                if i % 3 == 2:
+                    best = None
+                    for c in range(4):
+                        seen, worst = list(last), 0
+                        for k in range(i, i + 3):
+                            seen[k & 1] = near(seen[k & 1], v[k], c)[1]
+                            worst = max(worst, abs(seen[k & 1] - v[k]))
+                        if best is None or worst < best[0]:
+                            best = (worst, c)
+                    code = best[1]
+                    fields.append((code, 2))
+                if i < 2:
+                    last[i] = v[i]
+                    fields.append((v[i], 14))
+                else:
+                    j, last[i & 1] = near(last[i & 1], v[i], code)
+                    fields.append((j, 10))
+            out += top_first(fields + [(0, 4)])
+    write("panasonic_14bit_steps.rw2", b"DC-S1", (110, 64), (0, 6, 64, 102), 14, 512, 6, out)
+
+    # 8: strips with a code table of their own; blocks of 2x2 as differences to the block on the left, bits from the lowest up
+    sensor = _camera_scene(96, 64, gains, 512, 16383)
+    lens = [2, 5, 5, 5, 4, 4, 4, 4, 4, 5, 4, 3, 4, 5, 6, 7, 7]
+    table, code, last = [None] * 17, 0, 0
+    for i in sorted(range(17), key=lambda i: (lens[i], i)):
+        code <<= lens[i] - last
+        last = lens[i]
+        table[i] = (code, last)
+        code += 1
+    assert code <= 1 << last
+    first, data, where = (900, 800, 700, 600), b"", []
+    for left in (0, 48):
+        begin, fields = [first[0], first[2], first[1], first[3]], []
+        for y in range(0, 64, 2):
+            pred = list(begin)
+            for x in range(left, left + 48, 2):
+                for k in range(4):
+                    v, n = _camera_diff(sensor[y + (k & 1)][x + (k >> 1)] - pred[k])
+                    pred[k] = sensor[y + (k & 1)][x + (k >> 1)]
+                    fields += [table[n], (v, n)]
+                if x == left:
+                    begin = list(pred)
+        strip = bytes(int(format(b, "08b")[::-1], 2) for b in _camera_bits(fields, "0")) + bytes(8)
+        where.append((1024 + len(data), left, len(strip) * 8))
+        data += strip + bytes(-len(strip) % 16)
+
+    def many(kind, values, most):
+        return struct.pack("<H%d%s" % (len(values), kind), len(values), *values) + bytes((most - len(values)) * struct.calcsize(kind))
+
+    write("panasonic_huffman_strips.rw2", b"DC-S5M2", (96, 64), (0, 0, 64, 96), 14, 512, 8, data, [
+        (0x39, 7, many("I", [65536] * 6, 6)), (0x3A, 7, many("I", [0] * 6, 6)), (0x3B, 3, (65535,)), (0x3C, 3, (first[0],)), (0x3D, 3, (first[1],)),
+        (0x3E, 3, (first[2],)), (0x3F, 3, (first[3],)), (0x40, 7, struct.pack("<H", 17) + b"".join(struct.pack("<HH", l, c) for c, l in table)),
+        (0x41, 7, many("H", [0] * 17, 17)), (0x42, 3, (2,)), (0x43, 3, (1,)), (0x44, 7, many("I", [a[0] for a in where], 12)),
+        (0x45, 7, many("I", [a[1] for a in where], 12)), (0x46, 7, many("I", [a[2] for a in where], 12)), (0x47, 7, many("H", [48, 48], 12)),
+        (0x48, 7, many("H", [64, 64], 12))])
+
+
 def _run_consolidated_domain_samples(td_root: Path) -> None:
 
-    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw'})
+    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw', 'panasonic_12bit_blocks.rw2': 'raw', 'panasonic_14bit_steps.rw2': 'raw', 'panasonic_huffman_strips.rw2': 'raw'})
 
-    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw]:
+    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw, gen_domain_panasonic_rw2]:
 
         fn(router)
 

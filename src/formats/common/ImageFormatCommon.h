@@ -3564,6 +3564,25 @@ struct SonyMetaParams {
     uint32_t cropW = 0, cropH = 0;
 };
 
+// Panasonic's own tags of an RW2 file
+struct PanasonicMetaParams {
+    uint32_t width = 0, height = 0, dataOff = 0;
+    bool old = false;          // the first cameras: the data stands at StripOffsets, in the order of the file
+    uint16_t version = 4, bits = 12;
+    uint32_t border[4] = {};   // top, left, bottom, right of the picture on the sensor
+    float black[3] = { -1.0f, -1.0f, -1.0f };
+    uint16_t white = 0;
+    float wb[3] = {}, oldWb[2] = {};
+    // Version 8
+    bool plain = true;         // no tone curve, no shifts
+    uint16_t first[4] = {}, codeLen[17] = {}, codeBits[17] = {};
+    size_t codes = 0;
+    std::vector<uint32_t> stripOff, stripPos, stripBits, stripW, stripH;
+};
+
+inline void ReadPanasonicTag(uint16_t tag, uint32_t count, const uint8_t* p, size_t avail, bool be, PanasonicMetaParams& out);
+inline bool UnpackPanasonicSensor(const uint8_t* data, size_t size, const PanasonicMetaParams& m, std::vector<uint16_t>& out);
+
 inline void ReadSonyTag(uint16_t tag, uint16_t type, uint32_t count, const uint8_t* p, size_t avail, bool be, SonyMetaParams& out);
 inline void ReadSonySr2Private(const uint8_t* data, size_t size, uint32_t ifdOff, bool be, SonyMetaParams& out);
 
@@ -3586,10 +3605,6 @@ inline bool UnpackNikonNefHuffmanSensor(
     const uint8_t* src, size_t srcLen,
     uint32_t width, uint32_t height, uint16_t bps,
     const NikonMetaParams& nm,
-    std::vector<uint16_t>& outSamples);
-
-inline bool UnpackPanasonicRw2Sensor(
-    const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
     std::vector<uint16_t>& outSamples);
 
 inline void ParsePentaxMakerNote(
@@ -3673,9 +3688,7 @@ inline bool ParseTiffRawIfds(
         float colorMatrix1[9] = {};
         bool hasCamCal1 = false;
         float camCal1[9] = {};
-        uint32_t rw2RawOff = 0;
-        float rw2Wb[3] = {};
-        float rw2Black[3] = { -1.0f, -1.0f, -1.0f };
+        bool panasonic = false; // the samples are described by panaMeta
     };
 
     std::vector<uint32_t> ifdQueue;
@@ -3704,6 +3717,7 @@ inline bool ParseTiffRawIfds(
     NikonMetaParams nikonMeta;
     PentaxMetaParams pentaxMeta;
     SonyMetaParams sonyMeta;
+    PanasonicMetaParams panaMeta;
     const bool isSony = fmtLabel.find(L"Sony") != std::wstring::npos;
     std::vector<uint8_t> exifCfaPattern;
     uint16_t exifCfaRows = 2, exifCfaCols = 2;
@@ -3733,6 +3747,11 @@ inline bool ParseTiffRawIfds(
             uint16_t ftype = Rd16(ent + 2, be);
             uint32_t fcount = Rd32(ent + 4, be);
             uint32_t rawValOff = Rd32(ent + 8, be);
+            if (magic == 0x0055 && tag < 0x0050u) {
+                uint16_t pt = 0; uint32_t pc = 0;
+                const uint8_t* pp = GetTiffTagPayload(data, size, ent, be, pt, pc);
+                if (pp) ReadPanasonicTag(tag, pc, pp, static_cast<size_t>(data + size - pp), be, panaMeta);
+            }
 
             switch (tag) {
                 case 0x00FE: // NewSubfileType
@@ -3809,35 +3828,18 @@ inline bool ParseTiffRawIfds(
                         d.rw2JpgLen = fcount;
                     }
                     break;
-                case 0x0002: // Panasonic RW2 SensorWidth
-                    if (magic == 0x0055 && ReadTiffU32Values(data, size, ent, be, tmpU32, 1) && d.width == 0) d.width = tmpU32[0];
-                    break;
-                case 0x0003: // Panasonic RW2 SensorHeight
-                    if (magic == 0x0055 && ReadTiffU32Values(data, size, ent, be, tmpU32, 1) && d.height == 0) d.height = tmpU32[0];
-                    break;
                 case 0x0009: // Panasonic RW2 CFAPattern (1=RGGB, 2=GRBG, 3=GBRG, 4=BGGR)
                     if (magic == 0x0055 && ReadTiffU32Values(data, size, ent, be, tmpU32, 1)) {
-                        d.photometric = 32803;
-                        d.bps = 12;
                         if (tmpU32[0] == 1)      d.cfaPattern = { 0, 1, 1, 2 };
                         else if (tmpU32[0] == 2) d.cfaPattern = { 1, 0, 2, 1 };
                         else if (tmpU32[0] == 3) d.cfaPattern = { 1, 2, 0, 1 };
                         else if (tmpU32[0] == 4) d.cfaPattern = { 2, 1, 1, 0 };
                     }
                     break;
-                case 0x001C: case 0x001D: case 0x001E:
-                    if (magic == 0x0055 && ReadTiffFloatValues(data, size, ent, be, tmpF32, 1)) {
-                        d.rw2Black[tag - 0x001C] = tmpF32[0];
-                    }
-                    break;
-                case 0x0024: case 0x0025: case 0x0026:
-                    if (magic == 0x0055 && ReadTiffFloatValues(data, size, ent, be, tmpF32, 1)) {
-                        d.rw2Wb[tag - 0x0024] = tmpF32[0];
-                    }
-                    break;
                 case 0x0118: // Panasonic RW2 RawDataOffset
                     if (magic == 0x0055 && ReadTiffU32Values(data, size, ent, be, tmpU32, 1)) {
-                        d.rw2RawOff = tmpU32[0];
+                        panaMeta.dataOff = tmpU32[0];
+                        d.panasonic = true;
                     }
                     break;
                 case 0x927C: { // MakerNote (Nikon NEF / Pentax PEF Huffman & Linearization tables)
@@ -3958,14 +3960,34 @@ inline bool ParseTiffRawIfds(
             d.photometric = 32803; // Olympus ORF sensor IFDs may omit explicit CFA PhotometricInterpretation
         }
 
+        // Panasonic: the size stands in tags of its own; the first cameras name the data only as a strip
+        if (magic == 0x0055 && d.width == 0 && d.height == 0 && panaMeta.width > 0 && panaMeta.height > 0) {
+            if (!d.panasonic && d.stripOffsets.size() == 1) {
+                d.panasonic = panaMeta.old = true;
+                panaMeta.dataOff = d.stripOffsets[0];
+            }
+            d.width = panaMeta.width;
+            d.height = panaMeta.height;
+            d.photometric = 32803;
+            const uint32_t* b = panaMeta.border;
+            if (b[2] <= d.height && b[3] <= d.width && b[0] + 16u <= b[2] && b[1] + 16u <= b[3]) {
+                d.hasActiveArea = true;
+                std::copy_n(b, 4, d.activeArea);
+            }
+        }
+
         if (d.width > 0 && d.height > 0 && d.width <= 32768 && d.height <= 32768 &&
             static_cast<uint64_t>(d.width) * d.height > static_cast<uint64_t>(bestRawW) * bestRawH)
         {
             bestRawW = d.width;
             bestRawH = d.height;
+            if (d.panasonic && d.hasActiveArea) {
+                bestRawW = d.activeArea[3] - d.activeArea[1];
+                bestRawH = d.activeArea[2] - d.activeArea[0];
+            }
         }
 
-        if (!d.stripOffsets.empty() || !d.tileOffsets.empty() || d.rw2RawOff > 0 ||
+        if (!d.stripOffsets.empty() || !d.tileOffsets.empty() || d.panasonic ||
             (d.jpegOffset > 0 && d.jpegLength > 32) || (d.rw2JpgOff > 0 && d.rw2JpgLen > 32))
         {
             candidates.push_back(std::move(d));
@@ -3979,19 +4001,24 @@ inline bool ParseTiffRawIfds(
 
     for (auto& c : candidates) {
         if (c.orientation == 0) c.orientation = globalOrientation;
-        if (!c.hasNeutral && c.rw2Wb[0] > 0.0f && c.rw2Wb[1] > 0.0f && c.rw2Wb[2] > 0.0f) {
-            c.hasNeutral = true;
-            c.neutral[0] = c.rw2Wb[1] / c.rw2Wb[0];
-            c.neutral[1] = 1.0f;
-            c.neutral[2] = c.rw2Wb[1] / c.rw2Wb[2];
+        if (c.panasonic && !c.hasNeutral) {
+            const float* wb = panaMeta.wb;
+            const float old[3] = { panaMeta.oldWb[0], 256.0f, panaMeta.oldWb[1] };
+            if (wb[0] <= 0.0f || wb[1] <= 0.0f || wb[2] <= 0.0f) wb = old;
+            if (wb[0] > 0.0f && wb[2] > 0.0f) {
+                c.hasNeutral = true;
+                for (int k = 0; k < 3; ++k) c.neutral[k] = wb[1] / wb[k];
+            }
         }
-        if (c.blackLevels.empty() && c.rw2Black[0] >= 0.0f && c.rw2Black[1] >= 0.0f && c.rw2Black[2] >= 0.0f) {
+        const float* const level = panaMeta.black;
+        if (c.panasonic && c.blackLevels.empty() && level[0] >= 0.0f && level[1] >= 0.0f && level[2] >= 0.0f) {
+            const float more = panaMeta.old || panaMeta.version <= 4 ? 15.0f : 0.0f; // what these cameras leave out
             c.blRows = 2; c.blCols = 2;
             uint8_t p0 = c.cfaPattern.size() >= 4 ? c.cfaPattern[0] : 0;
             uint8_t p1 = c.cfaPattern.size() >= 4 ? c.cfaPattern[1] : 1;
             uint8_t p2 = c.cfaPattern.size() >= 4 ? c.cfaPattern[2] : 1;
             uint8_t p3 = c.cfaPattern.size() >= 4 ? c.cfaPattern[3] : 2;
-            c.blackLevels = { c.rw2Black[p0 % 3], c.rw2Black[p1 % 3], c.rw2Black[p2 % 3], c.rw2Black[p3 % 3] };
+            c.blackLevels = { level[p0 % 3] + more, level[p1 % 3] + more, level[p2 % 3] + more, level[p3 % 3] + more };
         }
         if (!c.hasNeutral && sonyMeta.wb[0] > 0.0f && sonyMeta.wb[1] > 0.0f && sonyMeta.wb[2] > 0.0f) {
             c.hasNeutral = true;
@@ -4062,16 +4089,16 @@ inline bool ParseTiffRawIfds(
         }
         if (!camToSrgbPtr && sonyMeta.hasMatrix && ifd.photometric == 32803) camToSrgbPtr = sonyMeta.camToSrgb;
 
-        // 0. Panasonic RW2 12-bit 14-pixel-per-16-byte Sensor RawDataOffset (tag 0x0118)
-        if (magic == 0x0055 && ifd.rw2RawOff > 0 && ifd.rw2RawOff < size &&
-            ifd.width >= 2 && ifd.height >= 2 && ifd.width <= 16384 && ifd.height <= 16384)
-        {
+        // 0. Panasonic RW2, in one of the packings of its cameras
+        if (ifd.panasonic) {
             std::vector<uint16_t> rw2Samples;
-            if (UnpackPanasonicRw2Sensor(data + ifd.rw2RawOff, size - ifd.rw2RawOff, ifd.width, ifd.height, rw2Samples)) {
+            if (UnpackPanasonicSensor(data, size, panaMeta, rw2Samples)) {
+                const uint16_t bits = std::clamp<uint16_t>(panaMeta.bits, 12, 16);
+                const float most = static_cast<float>((1u << bits) - 1u), named = panaMeta.white;
                 DemosaicAndToneMapSensor(
-                    rw2Samples, ifd.width, ifd.height, 1, 32803, 12,
+                    rw2Samples, ifd.width, ifd.height, 1, 32803, bits,
                     ifd.cfaRows, ifd.cfaCols, ifd.cfaPattern, ifd.blRows, ifd.blCols, ifd.blackLevels,
-                    (ifd.whiteLevel > 0.0f ? ifd.whiteLevel : 4095.0f),
+                    named > most * 0.25f && named <= most ? named : most,
                     ifd.hasNeutral, ifd.neutral, ifd.hasActiveArea, ifd.activeArea,
                     ifd.orientation, bestRawW, bestRawH, fmtLabel, outInfo, camToSrgbPtr);
                 return true;
@@ -4189,10 +4216,6 @@ inline bool ParseTiffRawIfds(
             }
             if (ifd.compression == 34713 && blockSpp == 1) { // Nikon NEF Compressed / Lossless Huffman
                 return UnpackNikonNefHuffmanSensor(cPtr, cLen, bw, bh, ifd.bps, nikonMeta, blockOut);
-            }
-            if ((ifd.compression == 34316 || ifd.compression == 34826) && blockSpp == 1) { // Panasonic RW2 12-bit
-                detectedNominalBps = 12;
-                return UnpackPanasonicRw2Sensor(cPtr, cLen, bw, bh, blockOut);
             }
             if (ifd.compression == 1) {
                 // Sony's uncompressed 14 bit samples stand in 16 bits each
