@@ -162,23 +162,85 @@ bool InspectOfficeFile(const std::wstring& fullPath, ParsedOfficeDocument& outDo
 
 namespace {
 
+constexpr uint8_t kOle2FileMagic[8] = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+
+bool StartsAsOle2(const std::vector<uint8_t>& raw) {
+    return raw.size() >= 8 && std::memcmp(raw.data(), kOle2FileMagic, 8) == 0;
+}
+bool StartsAsZip(const std::vector<uint8_t>& raw) {
+    return raw.size() >= 4 && raw[0] == 'P' && raw[1] == 'K' && raw[2] == 3 && raw[3] == 4;
+}
+
+// Text documents, spreadsheets and presentations: which of the three an office extension names
+enum class OfficeFamily { None, Text, Sheet, Slides };
+
+OfficeFamily OfficePackageFamily(const std::wstring& ext) {
+    if (ext == L".docx" || ext == L".docm" || ext == L".dotx" || ext == L".dotm" || ext == L".odt" || ext == L".ott") return OfficeFamily::Text;
+    if (ext == L".xlsx" || ext == L".xlsm" || ext == L".xltx" || ext == L".xltm" || ext == L".xlam" || ext == L".ods" || ext == L".ots") return OfficeFamily::Sheet;
+    if (ext == L".pptx" || ext == L".ppsx" || ext == L".pptm" || ext == L".ppsm" || ext == L".potx" || ext == L".potm" ||
+        ext == L".odp" || ext == L".otp") return OfficeFamily::Slides;
+    return OfficeFamily::None;
+}
+
+// An office package its reader turned down. Three cases are told apart here: a password (an OOXML file with one is
+// an OLE2 container holding the stream "EncryptedPackage"; an OpenDocument file names encryption-data in its
+// manifest), and a file of the older binary format that carries the newer extension, which goes to its reader.
+bool ReadUnopenedOfficePackage(const std::wstring& fullPath, const std::wstring& ext, ParsedOfficeDocument& outDoc) {
+    const OfficeFamily family = OfficePackageFamily(ext);
+    if (family == OfficeFamily::None) return false;
+    std::vector<uint8_t> raw;
+    if (!PathUtils::ReadFileBytes(fullPath, 64u << 20, raw) || raw.size() < 8) return false;
+
+    if (StartsAsOle2(raw)) {
+        Ole2::CompoundFile cf;
+        if (!Ole2::ParseCompoundFile(raw.data(), raw.size(), cf)) return false;
+        outDoc = ParsedOfficeDocument{};
+        outDoc.filePath = fullPath;
+        if (Ole2::FindStreamCaseInsensitive(cf, L"EncryptedPackage")) {
+            return Formats::LegacyOfficeDetail::SayPasswordProtected(
+                outDoc, family == OfficeFamily::Text ? L"Microsoft Word Document"
+                      : family == OfficeFamily::Sheet ? L"Microsoft Excel Workbook" : L"Microsoft PowerPoint Presentation");
+        }
+        if (family == OfficeFamily::Text) return Formats::ParseWordLegacyDoc(raw, L".doc", outDoc);
+        if (family == OfficeFamily::Sheet) return Formats::ParseExcelLegacyXls(raw, outDoc);
+        return Formats::ParsePowerPointLegacyPpt(raw, L".ppt", outDoc);
+    }
+    if (StartsAsZip(raw) && ext.size() >= 3 && ext[1] == L'o') {
+        std::vector<uint8_t> manifest;
+        if (ZipDeflate::ExtractZipFileByName(fullPath, L"META-INF/manifest.xml", manifest) &&
+            std::string_view(reinterpret_cast<const char*>(manifest.data()), manifest.size()).find("encryption-data") != std::string_view::npos) {
+            outDoc = ParsedOfficeDocument{};
+            outDoc.filePath = fullPath;
+            return Formats::LegacyOfficeDetail::SayPasswordProtected(outDoc, L"OpenDocument file");
+        }
+    }
+    return false;
+}
+
 E2_DOCCORE_NOINLINE bool DispatchOfficeZipContainers(const std::wstring& fullPath, const std::wstring& ext, ParsedOfficeDocument& outDoc, bool& outMatched) {
     outMatched = true;
-    if (ext == L".ods") return Formats::ParseOpenDocumentOds(fullPath, outDoc);
-    if (ext == L".xlsx" || ext == L".xlsm" || ext == L".xltx") {
-        return Formats::ParseExcelXlsx(fullPath, outDoc) || Formats::ParseOpenDocumentOds(fullPath, outDoc);
-    }
-    if (ext == L".odt" || ext == L".ott") return Formats::ParseOpenDocumentOdt(fullPath, outDoc);
-    if (ext == L".docx" || ext == L".docm" || ext == L".dotx" || ext == L".dotm") return Formats::ParseWordDocx(fullPath, outDoc);
-    if (ext == L".odp" || ext == L".otp") return Formats::ParseOpenDocumentOdp(fullPath, outDoc);
-    if (ext == L".pptx" || ext == L".ppsx" || ext == L".pptm" || ext == L".ppsm" || ext == L".potx" || ext == L".potm") {
-        return Formats::ParsePowerPointPptx(fullPath, ext, outDoc);
-    }
     if (ext == L".epub") return ParseEpubDocument(fullPath, outDoc);
     if (ext == L".xlsb") return Formats::ParseExcelXlsbFile(fullPath, {}, outDoc);
     if (ext == L".idml") return Formats::ParseAdobeIdml(fullPath, {}, outDoc);
-    outMatched = false;
-    return false;
+
+    bool ok = false;
+    if (ext == L".ods" || ext == L".ots") {
+        ok = Formats::ParseOpenDocumentOds(fullPath, outDoc);
+    } else if (ext == L".xlsx" || ext == L".xlsm" || ext == L".xltx" || ext == L".xltm" || ext == L".xlam") {
+        ok = Formats::ParseExcelXlsx(fullPath, outDoc) || Formats::ParseOpenDocumentOds(fullPath, outDoc);
+    } else if (ext == L".odt" || ext == L".ott") {
+        ok = Formats::ParseOpenDocumentOdt(fullPath, outDoc);
+    } else if (ext == L".docx" || ext == L".docm" || ext == L".dotx" || ext == L".dotm") {
+        ok = Formats::ParseWordDocx(fullPath, outDoc);
+    } else if (ext == L".odp" || ext == L".otp") {
+        ok = Formats::ParseOpenDocumentOdp(fullPath, outDoc);
+    } else if (ext == L".pptx" || ext == L".ppsx" || ext == L".pptm" || ext == L".ppsm" || ext == L".potx" || ext == L".potm") {
+        ok = Formats::ParsePowerPointPptx(fullPath, ext, outDoc);
+    } else {
+        outMatched = false;
+        return false;
+    }
+    return ok || ReadUnopenedOfficePackage(fullPath, ext, outDoc);
 }
 
 constexpr LoaderDispatch::DocEntry kTextCalGisDocTable[] = {
@@ -218,6 +280,7 @@ constexpr LoaderDispatch::DocEntry kTextCalGisDocTable[] = {
 // Extensions the tables of the reader units do not name; the tables themselves are asked for the rest
 bool IsSpreadsheetOrDocExtension(const std::wstring& extLower) {
     return extLower == L".csv" || extLower == L".tsv" || extLower == L".psv" || extLower == L".xlsx" || extLower == L".xlsm" || extLower == L".xltx" ||
+           extLower == L".xltm" || extLower == L".xlam" || extLower == L".xlt" || extLower == L".ots" ||
            extLower == L".xlsb" || extLower == L".xls" || extLower == L".ods" || extLower == L".docx" || extLower == L".docm" || extLower == L".dotx" ||
            extLower == L".dotm" || extLower == L".doc" || extLower == L".dot" || extLower == L".ppt" || extLower == L".pps" || extLower == L".odt" ||
            extLower == L".ott" || extLower == L".rtf" || extLower == L".pptx" || extLower == L".ppsx" || extLower == L".pptm" || extLower == L".ppsm" ||
@@ -278,9 +341,7 @@ static bool InspectOfficeFileRaw(const std::wstring& fullPath, ParsedOfficeDocum
             outDoc.sourceTail = ReadFileTail(fullPath, fileSize, 256 * 1024);
         }
     }
-    static const uint8_t kOle2Magic[8] = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
-    if (bytesNotRead > 0 && raw.size() >= 8 && std::memcmp(raw.data(), kOle2Magic, 8) == 0 &&
-        outDoc.sourceFileSize <= 256ull * 1024 * 1024) {
+    if (bytesNotRead > 0 && StartsAsOle2(raw) && outDoc.sourceFileSize <= 256ull * 1024 * 1024) {
         std::vector<uint8_t> whole;
         if (PathUtils::ReadFileBytes(fullPath, static_cast<size_t>(outDoc.sourceFileSize), whole) && whole.size() == outDoc.sourceFileSize) {
             raw.swap(whole);
@@ -299,6 +360,20 @@ static bool InspectOfficeFileRaw(const std::wstring& fullPath, ParsedOfficeDocum
     if (raw.size() >= 100 && Formats::GeoSciDetail::RdU32BE(raw.data()) == 9994u) {
         return Formats::ParseEsriShapefileDoc(raw, ext, outDoc);
     }
+    // Office files often carry the extension of another format of their family: an .xlsx saved as .xls, a
+    // Word document saved as .rtf, a table exported as .csv that is a workbook. The content decides.
+    const bool legacyOfficeExt = (ext == L".xls" || ext == L".xlt" || ext == L".doc" || ext == L".dot" || ext == L".ppt" || ext == L".pps");
+    if (StartsAsZip(raw) && (legacyOfficeExt || ext == L".csv")) {
+        if (ext == L".doc" || ext == L".dot") return Formats::ParseWordDocx(fullPath, outDoc);
+        if (ext == L".ppt" || ext == L".pps") return Formats::ParsePowerPointPptx(fullPath, L".pptx", outDoc);
+        return Formats::ParseExcelXlsx(fullPath, outDoc);
+    }
+    if (StartsAsOle2(raw)) {
+        if (ext == L".rtf") return Formats::ParseWordLegacyDoc(raw, L".doc", outDoc);
+        if (ext == L".csv") return Formats::ParseExcelLegacyXls(raw, outDoc);
+        if (ext == L".pot") return Formats::ParsePowerPointLegacyPpt(raw, L".ppt", outDoc);   // (also a gettext template)
+    }
+
     if (TryParseCatalogOrRpgDoc(raw, ext, fullPath, outDoc)) return true;
 
     if (ext == L".fb2") {
@@ -326,8 +401,17 @@ static bool InspectOfficeFileRaw(const std::wstring& fullPath, ParsedOfficeDocum
     if (ext == L".csv" || ext == L".psv") {
         return Formats::ParseCsvDoc(raw, outDoc);
     }
-    if (ext == L".xls") {
-        return Formats::ParseExcelLegacyXls(raw, outDoc);
+    if (ext == L".xls" || ext == L".xlt") {
+        if (Formats::ParseExcelLegacyXls(raw, outDoc)) return true;
+        // A table exported as tab-separated text under the name .xls, which Excel opens: so does this reader
+        const size_t probe = std::min<size_t>(raw.size(), 4096);
+        if (std::find(raw.begin(), raw.begin() + probe, uint8_t{0}) == raw.begin() + probe &&
+            std::find(raw.begin(), raw.begin() + probe, uint8_t{'\t'}) != raw.begin() + probe && raw[0] != '<') {
+            outDoc = ParsedOfficeDocument{};
+            outDoc.filePath = fullPath;
+            return Formats::ParseTsvDoc(raw, outDoc);
+        }
+        return false;
     }
     if (ext == L".doc" || ext == L".dot") {
         return Formats::ParseWordLegacyDoc(raw, ext, outDoc);

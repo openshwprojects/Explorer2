@@ -78,31 +78,12 @@ inline bool StyleNumbered(const WordStyleMap& styles, std::string_view styleId) 
     return false;
 }
 
-// Walks the body element by element. Paragraphs may nest (a text box's paragraphs sit inside the paragraph that
-// anchors it); table rows become one "cell | cell" paragraph each; deleted or moved-away text, the fallback copy
-// of alternate content and ruby guide text are not part of what Word shows, so they are skipped.
-inline bool ParseOoxmlWordXml(std::string_view sv, const WordStyleMap& styles, ParsedOfficeDocument& out) {
+// Walks WordprocessingML (the body of a document, a footnote, a header, a comment) element by element and adds
+// its paragraphs to `out`. Paragraphs may nest (a text box's paragraphs sit inside the paragraph that anchors it);
+// table rows become one "cell | cell" paragraph each; deleted or moved-away text, the fallback copy of alternate
+// content and ruby guide text are not part of what Word shows, so they are skipped.
+inline void WalkWordContent(std::string_view sv, const WordStyleMap& styles, ParsedOfficeDocument& out) {
     namespace X = ::Explorer2::XmlTagScan;
-    {
-        size_t probe = 0;
-        X::XmlTag t;
-        bool sawRoot = false, sawBody = false;
-        while (!sawBody && X::NextTag(sv, probe, t)) {
-            if (t.isClosing) continue;
-            if (!sawRoot) {
-                if (t.localName != "document") return false;
-                sawRoot = true;
-            } else if (t.localName == "body") {
-                sawBody = true;
-            }
-        }
-        if (!sawBody) return false;
-    }
-
-    out.kind = OfficeFileKind::WordDocx;
-    out.isSpreadsheet = false;
-    out.formatTitle = L"Microsoft Word Document (.docx)";
-
     struct OpenPara {
         DocParagraph para;
         std::string styleId;
@@ -239,51 +220,162 @@ inline bool ParseOoxmlWordXml(std::string_view sv, const WordStyleMap& styles, P
         paras.pop_back();
         finishParagraph(std::move(op));
     }
+}
 
-    if (out.paragraphs.empty()) {
-        out.paragraphs.push_back({ L"(Pusty dokument Word .docx / Empty Word document)", 0, false, false });
+// The main part of a document: <w:document><w:body>
+inline bool ParseOoxmlWordXml(std::string_view sv, const WordStyleMap& styles, ParsedOfficeDocument& out) {
+    namespace X = ::Explorer2::XmlTagScan;
+    {
+        size_t probe = 0;
+        X::XmlTag t;
+        bool sawRoot = false, sawBody = false;
+        while (!sawBody && X::NextTag(sv, probe, t)) {
+            if (t.isClosing) continue;
+            if (!sawRoot) {
+                if (t.localName != "document") return false;
+                sawRoot = true;
+            } else if (t.localName == "body") {
+                sawBody = true;
+            }
+        }
+        if (!sawBody) return false;
     }
+
+    out.kind = OfficeFileKind::WordDocx;
+    out.isSpreadsheet = false;
+    out.formatTitle = L"Microsoft Word Document (.docx)";
+    WalkWordContent(sv, styles, out);
     out.valid = true;
     return true;
 }
 
-// Resolves an OPC relationship: the target of the first relationship whose type ends with `typeSuffix` in the
-// .rels part belonging to `partName` ("" = the package itself), as a part name relative to the package root
-inline std::wstring FindRelatedPart(const std::wstring& zipPath, const std::string& partName, std::string_view typeSuffix) {
+// Resolves OPC relationships: the targets of the relationships whose type ends with `typeSuffix` in the .rels
+// part belonging to `partName` ("" = the package itself), as part names relative to the package root
+inline std::vector<std::wstring> FindRelatedParts(const std::wstring& zipPath, const std::string& partName,
+                                                  std::string_view typeSuffix) {
     namespace X = ::Explorer2::XmlTagScan;
+    std::vector<std::wstring> found;
     size_t slash = partName.rfind('/');
     std::string folder = (slash == std::string::npos) ? std::string() : partName.substr(0, slash + 1);
     std::string fileName = (slash == std::string::npos) ? partName : partName.substr(slash + 1);
     std::string relsName = folder + "_rels/" + fileName + ".rels";
     std::vector<uint8_t> rels;
-    if (!ZipDeflate::ExtractZipFileByName(zipPath, PathUtils::Utf8ToWide(relsName), rels) || rels.empty()) return {};
+    if (!ZipDeflate::ExtractZipFileByName(zipPath, PathUtils::Utf8ToWide(relsName), rels) || rels.empty()) return found;
     std::string xml = X::DocumentToUtf8(rels.data(), rels.size());
-    std::string target;
     X::ForEachElement(xml, "Relationship", [&](const X::Element& e) {
         std::string_view type = X::GetAttr(e.attrs, "Type");
         if (type.size() < typeSuffix.size() || type.substr(type.size() - typeSuffix.size()) != typeSuffix) return true;
         if (X::GetAttr(e.attrs, "TargetMode") == "External") return true;
-        target = X::AttrText(e.attrs, "Target");
-        return false;
-    });
-    if (target.empty()) return {};
-    std::string resolved = (target.front() == '/') ? std::string() : folder;
-    size_t i = (target.front() == '/') ? 1 : 0;
-    while (i < target.size()) {
-        size_t next = target.find('/', i);
-        std::string seg = target.substr(i, (next == std::string::npos ? target.size() : next) - i);
-        i = (next == std::string::npos) ? target.size() : next + 1;
-        if (seg.empty() || seg == ".") continue;
-        if (seg == "..") {
-            if (!resolved.empty()) resolved.pop_back(); // the trailing '/'
-            size_t cut = resolved.rfind('/');
-            resolved = (cut == std::string::npos) ? std::string() : resolved.substr(0, cut + 1);
-            continue;
+        const std::string target = X::AttrText(e.attrs, "Target");
+        if (target.empty()) return true;
+        std::string resolved = (target.front() == '/') ? std::string() : folder;
+        size_t i = (target.front() == '/') ? 1 : 0;
+        while (i < target.size()) {
+            size_t next = target.find('/', i);
+            std::string seg = target.substr(i, (next == std::string::npos ? target.size() : next) - i);
+            i = (next == std::string::npos) ? target.size() : next + 1;
+            if (seg.empty() || seg == ".") continue;
+            if (seg == "..") {
+                if (!resolved.empty()) resolved.pop_back(); // the trailing '/'
+                size_t cut = resolved.rfind('/');
+                resolved = (cut == std::string::npos) ? std::string() : resolved.substr(0, cut + 1);
+                continue;
+            }
+            resolved += seg;
+            if (next != std::string::npos) resolved.push_back('/');
         }
-        resolved += seg;
-        if (next != std::string::npos) resolved.push_back('/');
+        found.push_back(PathUtils::Utf8ToWide(resolved));
+        return found.size() < 64;
+    });
+    return found;
+}
+
+// The first of them, empty when there is none
+inline std::wstring FindRelatedPart(const std::wstring& zipPath, const std::string& partName, std::string_view typeSuffix) {
+    const std::vector<std::wstring> all = FindRelatedParts(zipPath, partName, typeSuffix);
+    return all.empty() ? std::wstring() : all.front();
+}
+
+// What a document holds beside its body: headers and footers, footnotes and endnotes, comments. Each kind is
+// added under a heading of its own, after the body.
+inline void AppendWordSideParts(const std::wstring& fullPath, const std::string& mainPart, const WordStyleMap& styles,
+                                ParsedOfficeDocument& out) {
+    namespace X = ::Explorer2::XmlTagScan;
+    const auto readPart = [&](const std::wstring& part, std::string& xml) {
+        std::vector<uint8_t> bytes;
+        if (!ZipDeflate::ExtractZipFileByName(fullPath, part, bytes) || bytes.empty()) return false;
+        xml = X::DocumentToUtf8(bytes.data(), bytes.size());
+        return true;
+    };
+    const auto addSection = [&](const wchar_t* heading, ParsedOfficeDocument& section) {
+        if (section.paragraphs.empty()) return;
+        EmitDocParagraph(out, { heading, 2, false, false });
+        for (DocParagraph& p : section.paragraphs) EmitDocParagraph(out, std::move(p));
+    };
+
+    // Headers and footers: a document has up to three of each per section (first page, odd, even), often with
+    // the same text; a text is shown once
+    const struct { const char* type; const wchar_t* heading; } kPageParts[] = { { "/header", L"Header" }, { "/footer", L"Footer" } };
+    for (const auto& kind : kPageParts) {
+        ParsedOfficeDocument section;
+        std::vector<std::wstring> seen;
+        for (const std::wstring& part : FindRelatedParts(fullPath, mainPart, kind.type)) {
+            std::string xml;
+            ParsedOfficeDocument one;
+            if (!readPart(part, xml)) continue;
+            WalkWordContent(xml, styles, one);
+            std::wstring joined;
+            for (const DocParagraph& p : one.paragraphs) joined += p.text + L"\n";
+            if (joined.empty() || std::find(seen.begin(), seen.end(), joined) != seen.end()) continue;
+            seen.push_back(std::move(joined));
+            for (DocParagraph& p : one.paragraphs) section.paragraphs.push_back(std::move(p));
+        }
+        addSection(kind.heading, section);
     }
-    return PathUtils::Utf8ToWide(resolved);
+
+    // Footnotes and endnotes: one element per note; the separator lines Word keeps among them are not notes
+    const struct { const char* type; const char* element; const wchar_t* heading; } kNotes[] = {
+        { "/footnotes", "footnote", L"Footnotes" }, { "/endnotes", "endnote", L"Endnotes" } };
+    for (const auto& kind : kNotes) {
+        std::string xml;
+        const std::wstring part = FindRelatedPart(fullPath, mainPart, kind.type);
+        if (part.empty() || !readPart(part, xml)) continue;
+        ParsedOfficeDocument section;
+        X::ForEachElement(xml, kind.element, [&](const X::Element& e) {
+            const std::string_view type = X::GetAttr(e.attrs, "type");
+            if (type.empty() || type == "normal") WalkWordContent(e.body, styles, section);
+            return true;
+        });
+        addSection(kind.heading, section);
+    }
+
+    // Comments, each led by who wrote it
+    std::string xml;
+    const std::wstring commentsPart = FindRelatedPart(fullPath, mainPart, "/comments");
+    if (!commentsPart.empty() && readPart(commentsPart, xml)) {
+        ParsedOfficeDocument section;
+        X::ForEachElement(xml, "comment", [&](const X::Element& e) {
+            const size_t first = section.paragraphs.size();
+            WalkWordContent(e.body, styles, section);
+            const std::wstring author = PathUtils::Utf8ToWide(X::AttrText(e.attrs, "author"));
+            if (section.paragraphs.size() > first && !author.empty()) {
+                section.paragraphs[first].text = author + L": " + section.paragraphs[first].text;
+            }
+            return true;
+        });
+        addSection(L"Comments", section);
+    }
+
+    // Title and author, as the package records them
+    const std::wstring corePart = FindRelatedPart(fullPath, std::string(), "/core-properties");
+    if (!corePart.empty() && readPart(corePart, xml)) {
+        ParsedOfficeDocument section;
+        const std::wstring title = PathUtils::Utf8ToWide(X::ChildText(xml, "title", false));
+        const std::wstring author = PathUtils::Utf8ToWide(X::ChildText(xml, "creator", false));
+        if (!title.empty()) section.paragraphs.push_back({ L"Title: " + title, 0, false, false });
+        if (!author.empty()) section.paragraphs.push_back({ L"Author: " + author, 0, false, false });
+        addSection(L"Document properties", section);
+    }
 }
 
 inline bool ParseWordprocessingPackage(const std::wstring& fullPath, ParsedOfficeDocument& out) {
@@ -296,13 +388,25 @@ inline bool ParseWordprocessingPackage(const std::wstring& fullPath, ParsedOffic
     docBytes.shrink_to_fit();
 
     WordStyleMap styles;
-    std::wstring stylesPart = FindRelatedPart(fullPath, PathUtils::WideToUtf8(mainPart), "/styles");
+    const std::string mainPartUtf8 = PathUtils::WideToUtf8(mainPart);
+    std::wstring stylesPart = FindRelatedPart(fullPath, mainPartUtf8, "/styles");
     if (stylesPart.empty()) stylesPart = L"word/styles.xml";
     std::vector<uint8_t> stylesBytes;
     if (ZipDeflate::ExtractZipFileByName(fullPath, stylesPart, stylesBytes) && !stylesBytes.empty()) {
         styles = ParseWordStyles(::Explorer2::XmlTagScan::DocumentToUtf8(stylesBytes.data(), stylesBytes.size()));
     }
-    return ParseOoxmlWordXml(docXml, styles, out);
+    if (!ParseOoxmlWordXml(docXml, styles, out)) return false;
+    AppendWordSideParts(fullPath, mainPartUtf8, styles, out);
+
+    const std::wstring ext = PathUtils::GetExtension(fullPath);
+    if (ext == L".docm") out.formatTitle = L"Microsoft Word Macro-Enabled Document (.docm)";
+    else if (ext == L".dotx") out.formatTitle = L"Microsoft Word Template (.dotx)";
+    else if (ext == L".dotm") out.formatTitle = L"Microsoft Word Macro-Enabled Template (.dotm)";
+
+    if (out.paragraphs.empty()) {
+        out.paragraphs.push_back({ L"(Pusty dokument Word .docx / Empty Word document)", 0, false, false });
+    }
+    return true;
 }
 
 } // namespace DetailWordOdt

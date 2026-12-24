@@ -142,15 +142,15 @@ inline void ParsePptDocumentContainer(const uint8_t* buf, size_t len, std::vecto
 }
 
 inline bool ParseLegacyPowerPointPpt(const Ole2::CompoundFile& cf, const std::wstring& extLower, ParsedOfficeDocument& out) {
-    // Reject encrypted PPT via Current User stream magic (0xF3D1C4DF)
+    std::vector<uint8_t> ppt;
+    if (!ReadStreamByName(cf, L"PowerPoint Document", ppt) || ppt.size() < 8) return false;
+
+    // A presentation with a password to open it: the Current User stream says so (headerToken 0xF3D1C4DF)
     std::vector<uint8_t> curUser;
     if (ReadStreamByName(cf, L"Current User", curUser) && curUser.size() >= 16) {
         const uint32_t magic = RdU32LE(curUser.data() + 12);
-        if (magic == 0xF3D1C4DFu) return false;
+        if (magic == 0xF3D1C4DFu) return SayPasswordProtected(out, L"Microsoft PowerPoint Presentation (.ppt)");
     }
-
-    std::vector<uint8_t> ppt;
-    if (!ReadStreamByName(cf, L"PowerPoint Document", ppt) || ppt.size() < 8) return false;
 
     std::vector<PptSlideBucket> slidesFromList;
     std::vector<PptSlideBucket> slideContainers;
@@ -166,7 +166,7 @@ inline bool ParseLegacyPowerPointPpt(const Ole2::CompoundFile& cf, const std::ws
 
         const uint8_t* payload = ppt.data() + pos + 8;
         if (recType == 0x2F14u) { // RT_CryptSession10Container (encrypted)
-            return false;
+            return SayPasswordProtected(out, L"Microsoft PowerPoint Presentation (.ppt)");
         }
         if (recType == 0x03E8u && recVer == 0x0Fu) { // RT_Document
             hasValidPptRoot = true;

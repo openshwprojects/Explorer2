@@ -4,13 +4,46 @@
 namespace Formats {
 namespace LegacyOfficeDetail {
 
+// The ANSI code page of the 8-bit text of a Word 6.0/95 document, from the language its header names (lid; the
+// low ten bits are the language). Languages written in Windows-1252, and those of the two-byte code pages, give 1252.
+inline unsigned AnsiCodePageOfWordLanguage(uint16_t lid) {
+    if (lid == 0x0C1Au || lid == 0x1C1Au || lid == 0x201Au) return 1251; // Serbian and Bosnian in Cyrillic
+    switch (lid & 0x3FFu) {
+    case 0x05: case 0x0E: case 0x15: case 0x18: case 0x1A: case 0x1B: case 0x1C: case 0x24: return 1250;
+    case 0x02: case 0x19: case 0x22: case 0x23: case 0x2F: return 1251;
+    case 0x08: return 1253;
+    case 0x1F: return 1254;
+    case 0x0D: return 1255;
+    case 0x01: case 0x20: case 0x29: return 1256;
+    case 0x25: case 0x26: case 0x27: return 1257;
+    case 0x2A: return 1258;
+    case 0x1E: return 874;
+    default: return 1252;
+    }
+}
+
+// Each byte of a single-byte code page as UTF-16
+struct AnsiByteTable {
+    wchar_t wide[256];
+    explicit AnsiByteTable(unsigned codePage = 1252) {
+        for (unsigned b = 0; b < 256; ++b) wide[b] = Cp1252ToWide(static_cast<uint8_t>(b));
+        if (codePage == 1252) return;
+        for (unsigned b = 0x80; b < 256; ++b) {
+            const char ch = static_cast<char>(b);
+            wchar_t w = 0;
+            if (MultiByteToWideChar(codePage, 0, &ch, 1, &w, 1) == 1 && w != 0) wide[b] = w;
+        }
+    }
+};
+
 // Decode Clx -> Pcdt -> PlcPcd piece table into UTF-16 character buffer
 inline bool DecodeWordClxPieces(
     const std::vector<uint8_t>& wordStream,
     const uint8_t* clxData,
     size_t clxLen,
     bool isWord97UnicodePieces,
-    std::wstring& outChars)
+    std::wstring& outChars,
+    const AnsiByteTable& ansi = AnsiByteTable())
 {
     outChars.clear();
     if (clxLen < 5) return false;
@@ -58,10 +91,10 @@ inline bool DecodeWordClxPieces(
         const uint32_t fcRaw = RdU32LE(pcd + 2);
 
         if (!isWord97UnicodePieces) {
-            // Word 6.0 / 95: fcRaw is a direct byte offset of 8-bit CP1252 text
+            // Word 6.0 / 95: fcRaw is a direct byte offset of 8-bit text in the document's code page
             if (static_cast<uint64_t>(fcRaw) + cpCount > wordStream.size()) return false;
             for (uint32_t i = 0; i < cpCount; ++i) {
-                outChars.push_back(Cp1252ToWide(wordStream[fcRaw + i]));
+                outChars.push_back(ansi.wide[wordStream[fcRaw + i]]);
             }
         } else if ((fcRaw & 0x40000000u) != 0) {
             // Word 97–2003 compressed 8-bit CP1252 piece
@@ -214,10 +247,14 @@ inline bool ParseLegacyWordDoc(const Ole2::CompoundFile& cf, const std::wstring&
     const uint16_t nFib   = RdU16LE(wd.data() + 2);
     const uint16_t flags  = RdU16LE(wd.data() + 10);
 
-    // Reject encrypted documents (fEncrypted == bit 8)
-    if ((flags & 0x0100u) != 0) return false;
+    // A document with a password to open it (fEncrypted, bit 8): its text is enciphered. Said plainly.
+    if ((flags & 0x0100u) != 0 && (wIdent == 0xA5ECu || wIdent == 0xA5DCu)) {
+        return SayPasswordProtected(out, L"Microsoft Word Document (.doc)");
+    }
 
     std::wstring decodedText;
+    // What the file holds after its body, each a text of its own: footnotes, headers and footers, comments...
+    std::vector<std::pair<const wchar_t*, std::wstring>> sideStories;
 
     if (wIdent == 0xA5ECu && nFib >= 0x0065u) {
         // Word 97–2003 ([MS-DOC]): walk FibBase (32B) -> FibRgW97 -> FibRgLw97 -> FibRgFcLcb
@@ -237,8 +274,6 @@ inline bool ParseLegacyWordDoc(const Ole2::CompoundFile& cf, const std::wstring&
         if (cslw < 4u || offRgLw + static_cast<size_t>(cslw) * 4u + 2u > wd.size()) return false;
 
         const int32_t ccpText = RdI32LE(wd.data() + offRgLw + 12u); // offset 76 when csw == 14
-        const int32_t ccpFtn  = (cslw > 4u) ? RdI32LE(wd.data() + offRgLw + 16u) : 0;
-        const int32_t ccpHdd  = (cslw > 5u) ? RdI32LE(wd.data() + offRgLw + 20u) : 0;
         if (ccpText < 0) return false;
 
         const size_t offCbRgFcLcb = offRgLw + static_cast<size_t>(cslw) * 4u;
@@ -255,19 +290,30 @@ inline bool ParseLegacyWordDoc(const Ole2::CompoundFile& cf, const std::wstring&
 
         if (ccpText > 0 && static_cast<size_t>(ccpText) <= allChars.size()) {
             decodedText.assign(allChars.data(), static_cast<size_t>(ccpText));
+            // The body is followed by the other texts, in this order; FibRgLw97 counts the characters of each
+            const struct { unsigned field; const wchar_t* heading; } kStories[] = {
+                { 4, L"Footnotes" }, { 5, L"Headers and footers" }, { 6, nullptr /* macros */ }, { 7, L"Comments" },
+                { 8, L"Endnotes" }, { 9, L"Text boxes" }, { 10, L"Text boxes of headers and footers" } };
+            size_t at = static_cast<size_t>(ccpText);
+            for (const auto& story : kStories) {
+                if (story.field >= cslw) break;
+                const int32_t ccp = RdI32LE(wd.data() + offRgLw + story.field * 4u);
+                if (ccp < 0 || at + static_cast<size_t>(ccp) > allChars.size()) break;
+                if (ccp > 0 && story.heading) sideStories.emplace_back(story.heading, allChars.substr(at, static_cast<size_t>(ccp)));
+                at += static_cast<size_t>(ccp);
+            }
         } else {
             decodedText = std::move(allChars);
         }
-        (void)ccpFtn;
-        (void)ccpHdd;
     } else if (wIdent == 0xA5DCu || wIdent == 0xA5ECu) {
         // Word 6.0 / Word 95 ([MS-DOC] legacy FIB)
         const bool fComplex = ((flags & 0x0004u) != 0);
+        const AnsiByteTable ansi(AnsiCodePageOfWordLanguage(RdU16LE(wd.data() + 6)));
         if (fComplex && wd.size() >= 0x0168u) {
             const uint32_t fcClx  = RdU32LE(wd.data() + 0x0160u);
             const uint32_t lcbClx = RdU32LE(wd.data() + 0x0164u);
             if (lcbClx >= 5u && static_cast<uint64_t>(fcClx) + lcbClx <= wd.size()) {
-                if (!DecodeWordClxPieces(wd, wd.data() + fcClx, lcbClx, false, decodedText)) return false;
+                if (!DecodeWordClxPieces(wd, wd.data() + fcClx, lcbClx, false, decodedText, ansi)) return false;
             }
         }
         if (decodedText.empty()) {
@@ -277,7 +323,7 @@ inline bool ParseLegacyWordDoc(const Ole2::CompoundFile& cf, const std::wstring&
             const size_t span = std::min<size_t>(fcMac - fcMin, 4u * 1024u * 1024u);
             decodedText.reserve(span);
             for (size_t i = 0; i < span; ++i) {
-                decodedText.push_back(Cp1252ToWide(wd[fcMin + i]));
+                decodedText.push_back(ansi.wide[wd[fcMin + i]]);
             }
         }
     } else {
@@ -291,6 +337,14 @@ inline bool ParseLegacyWordDoc(const Ole2::CompoundFile& cf, const std::wstring&
         : ((wIdent == 0xA5DCu) ? L"Microsoft Word 6.0/95 Document (.doc)" : L"Microsoft Word 97-2003 Document (.doc)");
 
     FormatWordCharStream(decodedText, out);
+    for (auto& [heading, text] : sideStories) {
+        ParsedOfficeDocument story;
+        FormatWordCharStream(text, story);
+        if (story.paragraphs.empty()) continue;
+        PushOfficeParagraph(out, heading, 2, false, false);
+        for (DocParagraph& p : story.paragraphs) PushOfficeParagraph(out, std::move(p.text), p.headingLevel, p.isBullet, p.isTableRow);
+        for (SpreadsheetSheet& s : story.sheets) out.sheets.push_back(std::move(s));
+    }
     if (out.paragraphs.empty()) {
         // Valid empty Word document still parses cleanly
         PushOfficeParagraph(out, L"(Empty Word Document)", 0, false, false);

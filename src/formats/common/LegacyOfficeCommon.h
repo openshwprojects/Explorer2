@@ -40,6 +40,19 @@ inline void PushOfficeParagraph(ParsedOfficeDocument& out, std::wstring text, in
     out.paragraphs.push_back({ std::move(clean), headingLevel, isBullet, isTableRow });
 }
 
+// A file that needs a password to open it: its content is enciphered, so a note takes the place of the content.
+// `what` names the kind of file, e.g. L"Microsoft Word Document (.doc)". Always true: the file was understood.
+inline bool SayPasswordProtected(ParsedOfficeDocument& out, std::wstring what) {
+    out.kind = OfficeFileKind::WordDocx;
+    out.isSpreadsheet = false;
+    out.sheets.clear();
+    out.paragraphs.clear();
+    out.formatTitle = std::move(what) + L", password-protected";
+    PushOfficeParagraph(out, L"This file is protected with a password (it is encrypted). Its content cannot be shown.", 0, false, false);
+    out.valid = true;
+    return true;
+}
+
 
 } // namespace LegacyOfficeDetail
 

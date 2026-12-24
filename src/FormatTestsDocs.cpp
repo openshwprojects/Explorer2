@@ -5130,6 +5130,13 @@ void RunFormatTestsDocs(TestCounter& tc) {
         std::wstring pptGoodPath = tmp.Write(L"keynote_97.ppt", buildPpt97(false));
         std::wstring pptEncPath  = tmp.Write(L"encrypted_97.ppt", buildPpt97(true));
 
+        // A file with a password to open it is read as a note that says so, with none of its text
+        const auto saysPasswordProtected = [](const std::wstring& path, const wchar_t* textOfTheFile) {
+            ParsedOfficeDocument doc;
+            return SpreadsheetDocViewer::InspectOfficeFile(path, doc) && doc.valid &&
+                   doc.formatTitle.find(L"password-protected") != std::wstring::npos && !DocContains(doc, textOfTheFile);
+        };
+
         ParsedOfficeDocument wDoc, pDoc;
         bool legacyOk =
             SpreadsheetDocViewer::IsSpreadsheetOrDocExtension(L".doc") &&
@@ -5145,7 +5152,7 @@ void RunFormatTestsDocs(TestCounter& tc) {
             DocContains(wDoc, L"Metric | Target") &&
             DocContains(wDoc, L"Latency | 12 ms") &&
             SheetContains(wDoc, L"Word_Tables", L"12 ms") &&
-            InspectFails(docEncPath) &&
+            saysPasswordProtected(docEncPath, L"Summary") &&
             SpreadsheetDocViewer::InspectOfficeFile(pptGoodPath, pDoc) && pDoc.valid &&
             DocContains(pDoc, L"--- Slide 1 ---") &&
             DocContains(pDoc, L"Q4 Architecture Keynote") &&
@@ -5154,7 +5161,7 @@ void RunFormatTestsDocs(TestCounter& tc) {
             DocContains(pDoc, L"--- Slide 2 ---") &&
             DocContains(pDoc, L"Zero-Copy Networking") &&
             DocContains(pDoc, L"Latency P99 < 80 us") &&
-            InspectFails(pptEncPath);
+            saysPasswordProtected(pptEncPath, L"Keynote");
         tc.Record(legacyOk, L"DocsOffice.LegacyOfficeOle.WordDocClxPieceTableAndPowerPointPpt");
     }
 
