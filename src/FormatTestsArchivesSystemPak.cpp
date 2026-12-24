@@ -591,6 +591,7 @@ std::vector<uint8_t> BuildFat12FloppyImg(const std::string& bootCfg, const std::
 } // namespace
 
 void RunFormatTestsArchivesRetroEngine(TestCounter& tc);
+void RunFormatTestsArchivesFirmware(TestCounter& tc);
 
 void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
     const std::wstring sampleArcDir = JoinFsPath(TestDataDir(), L"archives");
@@ -3205,6 +3206,7 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
     RemoveDirectoryW(workDir.c_str());
 
     RunFormatTestsArchivesRetroEngine(tc);
+    RunFormatTestsArchivesFirmware(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

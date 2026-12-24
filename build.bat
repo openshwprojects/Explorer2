@@ -73,6 +73,7 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\FormatTestsArchivesSystemPak.cpp ^
     src\FormatTestsArchivesRetroEngine.cpp ^
     src\FormatTestsArchivesPkgMiddleware.cpp ^
+    src\FormatTestsArchivesFirmware.cpp ^
     src\Mesh3DReadersEngineeringGame.cpp ^
     src\Mesh3DReadersTilesCfd.cpp ^
     src\Mesh3DReadersVoxelSci.cpp ^
@@ -96,6 +97,7 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\ArchiveReadersClassicPak.cpp ^
     src\ArchiveReadersEnginePak.cpp ^
     src\ArchiveReadersStrategyFpsPak.cpp ^
+    src\ArchiveReadersFirmware.cpp ^
     src\StreamCodecs.cpp ^
     src\Model3DViewer.cpp ^
     src\EdaViewer.cpp ^

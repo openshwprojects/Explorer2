@@ -1298,7 +1298,7 @@ ResolvedContentKind FileContentPane::ResolveKindForCurrentEntry() const {
     if (Model3DViewer::Is3DModelExtension(ext)) {
         return ResolvedContentKind::Model3DViewport;
     }
-    if (ArchiveExplorer::IsArchiveExtension(ext)) {
+    if (ArchiveExplorer::IsArchiveExtension(ext) || ArchiveExplorer::IsArchiveByContent(m_currentEntry.fullPath, ext)) {
         return ResolvedContentKind::ArchiveSubExplorer;
     }
     if (m_currentEntry.isImage) {

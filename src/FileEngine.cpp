@@ -3732,11 +3732,24 @@ void FileEngine::OpenFileOrProperties(HWND hwnd, const std::wstring& path, bool 
         }
         return;
     }
+    // A program or script starts in its own folder, as Windows Explorer starts it (a .bat used to run in Explorer2's
+    // own working directory). Only a folder that exists and fits a working directory: a longer one would make the
+    // launch fail, and without a folder it starts as before
+    std::wstring workDir;
+    if (!propertiesOnly) {
+        workDir = PathUtils::GetParentPath(path);
+        const DWORD dirAttrs = workDir.empty() ? INVALID_FILE_ATTRIBUTES
+                                               : GetFileAttributesW(PathUtils::ToExtendedWinPath(workDir).c_str());
+        if (dirAttrs == INVALID_FILE_ATTRIBUTES || !(dirAttrs & FILE_ATTRIBUTE_DIRECTORY) || workDir.size() >= MAX_PATH - 2) {
+            workDir.clear();
+        }
+    }
     SHELLEXECUTEINFOW sei = {};
     sei.cbSize = sizeof(sei);
     sei.hwnd = hwnd;
     sei.lpVerb = propertiesOnly ? L"properties" : L"open";
     sei.lpFile = path.c_str();
+    sei.lpDirectory = workDir.empty() ? nullptr : workDir.c_str();
     sei.nShow = SW_SHOWNORMAL;
     sei.fMask = propertiesOnly ? SEE_MASK_INVOKEIDLIST : 0;
     ShellExecuteExW(&sei);

@@ -306,7 +306,12 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
            extLower == L".aab"   || extLower == L".xapk"|| extLower == L".ova" ||
            extLower == L".erf"   || extLower == L".mod" || extLower == L".hak" ||
            extLower == L".nwm"   || extLower == L".sav" || extLower == L".rim" || extLower == L".bif" ||
-           IsGamePakArchiveExtension(extLower);
+           IsFirmwareExtension(extLower) || IsGamePakArchiveExtension(extLower);
+}
+
+// Files with such an extension can be anything: their content decides
+static bool IsAmbiguousExtension(const std::wstring& extLower) {
+    return extLower == L".bin";
 }
 
 bool ArchiveReaders::SplitVirtualArchivePath(
@@ -325,7 +330,7 @@ bool ArchiveReaders::SplitVirtualArchivePath(
         size_t nextSlash = clean.find_first_of(L"\\/", pos);
         std::wstring prefix = (nextSlash == std::wstring::npos) ? clean : clean.substr(0, nextSlash);
         std::wstring ext = PathUtils::GetExtension(prefix);
-        if (IsArchiveExtension(ext)) {
+        if (IsArchiveExtension(ext) || IsAmbiguousExtension(ext)) {
             DWORD attrs = GetFileAttributesW(prefix.c_str());
             if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
                 outArchiveFile = prefix;
@@ -892,6 +897,24 @@ bool DispatchUdfOrNrgImage(
 
 } // namespace
 
+// For files whose extension does not tell: does it start like something that opens here as an archive?
+static bool StartsLikeArchive(const uint8_t* data, size_t size) {
+    if (size < 32) return false;
+    if (ArchiveReaders::IsFirmwareImage(data, size) || DetectStreamKind(data, size) != StreamKind::None) return true;
+    const uint32_t m = ReadU32LE(data);
+    return m == 0x04034B50u || (m & 0xFFFFFFu) == 0x088B1Fu ||             // ZIP, gzip
+           m == 0x73717368u || m == 0x68737173u ||                         // SquashFS
+           m == 0xED26FF3Au || m == 0x28CD3D45u || m == 0x453DCD28u ||     // Android sparse image, CramFS
+           std::memcmp(data, "-rom1fs-", 8) == 0 || std::memcmp(data, "Rar!\x1A\x07", 6) == 0 ||
+           std::memcmp(data, "7z\xBC\xAF\x27\x1C", 6) == 0 || std::memcmp(data, "MSCF\0\0\0\0", 8) == 0;
+}
+
+bool ArchiveReaders::IsArchiveByContent(const std::wstring& path, const std::wstring& extLower) {
+    if (!IsAmbiguousExtension(extLower)) return false;
+    MappedArchiveView mapped;
+    return mapped.Open(path) && StartsLikeArchive(mapped.data, mapped.size);
+}
+
 bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, ArchiveSummaryInfo& outInfo) try {
     outInfo = {};
     std::wstring normKey = PathUtils::NormalizePathKey(archivePath);
@@ -922,6 +945,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
     bool isTarGzName = (nameLower.size() > 7 && nameLower.substr(nameLower.size() - 7) == L".tar.gz") ||
                        (extLower == L".tgz");
 
+    if (IsAmbiguousExtension(extLower) && !StartsLikeArchive(data, size)) return false;
     StreamKind streamKind = DetectStreamKind(data, size);
 
     bool parsed = false;
@@ -931,7 +955,9 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
         if (parts > 1 || more) outInfo.formatName += L", " + std::to_wstring(parts) + (parts == 1 ? L" part" : L" parts");
         if (more) outInfo.formatName += L", the next one is missing";
     };
-    if (Formats::InspectUnityPackage(data, size, extLower, outInfo)) {
+    if (IsFirmwareImage(data, size)) {
+        parsed = TryInspectFirmware(data, size, outInfo);
+    } else if (Formats::InspectUnityPackage(data, size, extLower, outInfo)) {
         parsed = true;
     } else if (size >= 8 && std::memcmp(data, "Rar!\x1A\x07\x01\x00", 8) == 0) {
         const RarSet set(archivePath, mapped);
@@ -1096,6 +1122,10 @@ try {
     size_t size = mapped.size;
     std::wstring extLower = PathUtils::GetExtension(archivePath);
     std::wstring normTarget = ArchivePath::Normalize(innerPath);
+
+    if (IsFirmwareImage(data, size)) {
+        return TryExtractFirmware(data, size, normTarget, outBytes);
+    }
 
     // 1. ZIP family
     if (size >= 4 && data[0] == 'P' && data[1] == 'K') {

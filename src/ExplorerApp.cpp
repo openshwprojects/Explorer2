@@ -9869,7 +9869,8 @@ void ExplorerApp::ShowContextMenu(int screenX, int screenY, int hitIndex) {
         AppendMenuW(hMenu, MF_STRING, CMD_CTX_OPEN, s.ctxOpen);
         SetMenuDefaultItem(hMenu, CMD_CTX_OPEN, FALSE);
 
-        if (!isFolder && ArchiveExplorer::IsArchiveExtension(item.ext)) {
+        if (!isFolder && (ArchiveExplorer::IsArchiveExtension(item.ext) ||
+                          ArchiveExplorer::IsArchiveByContent(item.fullPath, item.ext))) {
             AppendMenuW(hMenu, MF_STRING, CMD_CTX_OPEN_ARCHIVE_HERE,
                 m_lang == Lang::PL ? L"Otwórz tutaj" : L"Open Here");
             if (HBITMAP hFldBmp = m_shellEmulator.GetFolderMenuBitmap()) {

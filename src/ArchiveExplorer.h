@@ -27,6 +27,7 @@ public:
 
     // The readers themselves live in ArchiveReaders.cpp (see ArchiveReaders.h for what each does)
     static bool IsArchiveExtension(const std::wstring& extLower) { return ArchiveReaders::IsArchiveExtension(extLower); }
+    static bool IsArchiveByContent(const std::wstring& path, const std::wstring& extLower) { return ArchiveReaders::IsArchiveByContent(path, extLower); }
     static bool SplitVirtualArchivePath(const std::wstring& fullPath, std::wstring& outArchiveFile, std::wstring& outInnerPath) {
         return ArchiveReaders::SplitVirtualArchivePath(fullPath, outArchiveFile, outInnerPath);
     }

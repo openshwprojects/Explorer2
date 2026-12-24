@@ -12,6 +12,10 @@ namespace Explorer2::ArchiveReaders {
 
 bool IsArchiveExtension(const std::wstring& extLower);
 
+// ".bin" says nothing about what a file is: it is an archive when it starts like a firmware image or an archive that
+// is read here. IsArchiveExtension() leaves such an extension out.
+bool IsArchiveByContent(const std::wstring& path, const std::wstring& extLower);
+
 // Checks if a filesystem path points to an archive or a virtual subfolder inside an archive
 // e.g. "C:\Data\bundle.zip\src\main.cpp" -> outArchiveFile = "C:\Data\bundle.zip", outInnerPath = "src/main.cpp"
 bool SplitVirtualArchivePath(const std::wstring& fullPath, std::wstring& outArchiveFile, std::wstring& outInnerPath);
@@ -73,5 +77,11 @@ bool TryExtractSystemRetroArchive(
     const std::wstring& extLower,
     const std::wstring& normTarget,
     std::vector<uint8_t>& outBytes);
+
+// Firmware images and flash dumps, told apart by their content
+bool IsFirmwareExtension(const std::wstring& extLower);
+bool IsFirmwareImage(const uint8_t* data, size_t size);
+bool TryInspectFirmware(const uint8_t* data, size_t size, ArchiveSummaryInfo& outInfo);
+bool TryExtractFirmware(const uint8_t* data, size_t size, const std::wstring& normTarget, std::vector<uint8_t>& outBytes);
 
 } // namespace Explorer2::ArchiveReaders

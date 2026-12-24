@@ -274,7 +274,7 @@ inline void RunReaders(const std::wstring& path, size_t i, std::string& summary,
         });
     }
     if (afterDocReaders) afterDocReaders();   // PDF on Windows
-    if (ArchiveReaders::IsArchiveExtension(ext)) {
+    if (ArchiveReaders::IsArchiveExtension(ext) || ArchiveReaders::IsArchiveByContent(path, ext)) {
         step("archive", [&]() {
             ArchiveSummaryInfo arc;
             const bool listed = ArchiveReaders::InspectArchiveFile(path, arc) && arc.valid;

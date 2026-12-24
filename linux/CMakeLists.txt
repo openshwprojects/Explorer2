@@ -51,6 +51,7 @@ add_library(e2_readers_obj OBJECT
     ${E2_SRC}/ArchiveReadersClassicPak.cpp
     ${E2_SRC}/ArchiveReadersEnginePak.cpp
     ${E2_SRC}/ArchiveReadersStrategyFpsPak.cpp
+    ${E2_SRC}/ArchiveReadersFirmware.cpp
     ${E2_SRC}/ArchiveReadersPkgMiddleware.cpp
     ${E2_SRC}/ArchiveReadersSystemRetro.cpp
     ${E2_SRC}/DocReaders.cpp
@@ -134,6 +135,7 @@ add_library(e2_viewers_tests_obj OBJECT
     ${E2_SRC}/FormatTestsArchivesSystemPak.cpp
     ${E2_SRC}/FormatTestsArchivesRetroEngine.cpp
     ${E2_SRC}/FormatTestsArchivesPkgMiddleware.cpp
+    ${E2_SRC}/FormatTestsArchivesFirmware.cpp
     ${E2_SRC}/SelfTestVcs.cpp)
 
 target_include_directories(e2_viewers_tests_obj PRIVATE ${E2_HAL_INC} ${E2_SRC})
