@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
     if (run15 || which == "15.docs" || which == "15.docs.office" || which == "docs.office") RunFormatTestsDocs(tc);
     if (run15 || which == "15.docs" || which == "15.docs.system" || which == "docs.system") RunFormatTestsDocsSystem(tc);
     if (run15 || which == "15.archives" || which == "archives") RunFormatTestsArchives(tc);
+    if (run15 || which == "15.media" || which == "media")   RunFormatTestsMedia(tc);
     if (runAll || which == "vcs" || which == "12.vcs")      RunVcsTests(tc);
 
     const ULONGLONG elapsed = GetTickCount64() - t0;

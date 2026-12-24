@@ -66,5 +66,6 @@ void RunFormatTestsDocsCaptionsAudio(TestCounter& tc);     // FormatTestsDocsCap
 void RunFormatTestsDocsOfficeLegacy(TestCounter& tc);      // FormatTestsDocsOfficeLegacy.cpp
 void RunFormatTestsArchivesSystemPak(TestCounter& tc);     // FormatTestsArchivesSystemPak.cpp
 void RunFormatTestsArchivesComics(TestCounter& tc);        // FormatTestsArchivesComics.cpp
+void RunFormatTestsMedia(TestCounter& tc);                 // FormatTestsMedia.cpp (the built-in player; "15.media")
 
 } // namespace Explorer2::SelfTestSuite

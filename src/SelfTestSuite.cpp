@@ -10646,6 +10646,7 @@ int RunStageTests(const std::wstring& stageName, const std::wstring& outReportPa
     if (stage15 || stageLower == L"15.docs" || stageLower == L"15.docs.office") RunFormatTestsDocs(tc);
     if (stage15 || stageLower == L"15.docs" || stageLower == L"15.docs.system") RunFormatTestsDocsSystem(tc);
     if (stage15 || stageLower == L"15.archives") RunFormatTestsArchives(tc);
+    if (stage15 || stageLower == L"15.media") RunFormatTestsMedia(tc);
 
     // Run from a release package, the program has no testdata folder beside it, and every test that reads one of its
     // sample files fails. Say so at both ends of the report: a run like that once showed 217 failures and nothing else
