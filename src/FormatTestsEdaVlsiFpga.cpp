@@ -684,6 +684,9 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   EdaViewer::IsEdaExtension(L".eprj") &&
                   EdaViewer::IsEdaExtension(L".epcb") &&
                   EdaViewer::IsEdaExtension(L".esch") &&
+                  EdaViewer::IsEdaExtension(L".epro2") &&
+                  EdaViewer::IsEdaExtension(L".eprj2") &&
+                  EdaViewer::IsEdaExtension(L".epru") &&
                   EdaViewer::IsEdaExtension(L".json"),
                   L"Stage15.Eda.EasyEda.ExtensionsRegistered");
 
@@ -693,7 +696,7 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
         bool okProPcb  = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_board.epcb", proPcb);
         bool okProSch  = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_sheet.esch", proSch);
         bool okProEpro = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_project.epro", proEpro);
-        bool okProEprj = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_manifest.eprj", proEprj);
+        bool okProEprj = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_project.eprj", proEprj);
 
         tc.Record(okStdPcb && stdPcb.valid && stdPcb.components.size() == 2 &&
                   stdPcb.pads.size() == 6 && stdPcb.vias.size() == 1 && stdPcb.traces.size() >= 10 &&
@@ -712,8 +715,34 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
 
         tc.Record(okProEpro && proEpro.valid && proEpro.components.size() == 2 &&
                   proEpro.formatTitle.find(L"CH340N_USB_UART_Pro") != std::wstring::npos &&
-                  okProEprj && proEprj.valid && !proEprj.components.empty(),
-                  L"Stage15.Eda.EasyEda.ProEproZipAndEprjManifest");
+                  okProEprj && proEprj.valid && proEprj.components.size() == 2,
+                  L"Stage15.Eda.EasyEda.ProEproZipAndEprjDatabase");
+
+        // One project as a ZIP of V2 documents, as an SQLite database and as V3 texts (named fields, sheets with y
+        // downwards, rows that replace or delete earlier ones): the same drawing each time
+        {
+            auto same = [](const ParsedEdaBoard& a, const ParsedEdaBoard& b) {
+                if (a.traces.size() != b.traces.size() || a.pads.size() != b.pads.size() || a.vias.size() != b.vias.size() || a.labels.size() != b.labels.size() ||
+                    a.components.size() != b.components.size() || a.netCount != b.netCount || a.traces.empty()) return false;
+                auto eq = [](float x, float y) { return std::fabs(x - y) < 0.001f; };
+                for (const auto& x : a.traces) if (std::none_of(b.traces.begin(), b.traces.end(), [&](const EdaTraceSeg& y) {
+                    return x.layer == y.layer && eq(x.x1, y.x1) && eq(x.y1, y.y1) && eq(x.x2, y.x2) && eq(x.y2, y.y2) && eq(x.width, y.width); })) return false;
+                for (const auto& x : a.pads) if (std::none_of(b.pads.begin(), b.pads.end(), [&](const EdaPadPrim& y) {
+                    return x.layer == y.layer && eq(x.x, y.x) && eq(x.y, y.y) && eq(x.w, y.w) && eq(x.rotDeg, y.rotDeg) && x.pinName == y.pinName && x.netName == y.netName; })) return false;
+                for (const auto& x : a.labels) if (std::none_of(b.labels.begin(), b.labels.end(), [&](const EdaTextLabel& y) { return x.text == y.text && eq(x.x, y.x) && eq(x.y, y.y); })) return false;
+                for (const auto& x : a.components) if (std::none_of(b.components.begin(), b.components.end(), [&](const EdaComponent3D& y) {
+                    return x.refDes == y.refDes && x.value == y.value && x.bottomSide == y.bottomSide && x.pinCount == y.pinCount; })) return false;
+                return true;
+            };
+            ParsedEdaBoard v3, sheetsV2, sheetsV3;
+            const bool okV3 = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_project_v3.epro2", v3);
+            const bool okS2 = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_sheets.epro", sheetsV2);
+            const bool okS3 = EdaViewer::InspectEdaFile(edaDir + L"\\jlcpcb_pro_sheets_v3.epru", sheetsV3);
+            const bool db = same(proEpro, proEprj), board = okV3 && same(proEpro, v3), sheet = okS2 && okS3 && same(sheetsV2, sheetsV3);
+            tc.Record(db && board && sheet && proEprj.formatTitle.find(L"CH340N_USB_UART_Pro") != std::wstring::npos,
+                      L"Stage15.Eda.EasyEda.ProDatabaseAndV3DrawTheSame",
+                      L"database=" + std::to_wstring(db) + L" v3 board=" + std::to_wstring(board) + L" v3 sheet=" + std::to_wstring(sheet) + L" " + proEprj.formatTitle);
+        }
 
         // EasyEDA Pro as the editor writes it (fields as KiCad's importer reads them): footprints and symbols by uuid through
         // the project's devices, a bottom part turned over before its rotation, net names by PAD_NET, arcs by a signed

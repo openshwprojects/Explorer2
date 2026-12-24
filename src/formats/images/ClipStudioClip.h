@@ -1,13 +1,12 @@
 #pragma once
 // ClipStudioClip.h — Clip Studio Paint CSFCHUNK Structural SQLite3 & Tile Decoder (.clip)
 
+#include "../common/SqliteRows.h"
+
 namespace Formats {
 
 namespace DetailClipStudio {
 
-inline uint16_t Rd16BE(const uint8_t* p) noexcept {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
 inline uint32_t Rd32BE(const uint8_t* p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
            (static_cast<uint32_t>(p[1]) << 16) |
@@ -24,265 +23,7 @@ inline uint32_t Rd32LE(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-inline std::string ToLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
-
-struct SqliteValue {
-    enum class Kind : uint8_t { Null, Int, Float, Text, Blob };
-    Kind kind = Kind::Null;
-    int64_t i64 = 0;
-    double f64 = 0.0;
-    std::string text;
-    std::vector<uint8_t> blob;
-};
-
-class SqliteBTreeReader {
-public:
-    const uint8_t* db = nullptr;
-    size_t dbLen = 0;
-    uint32_t pageSize = 0;
-    uint32_t usableSize = 0;
-    uint32_t totalPages = 0;
-
-    bool Init(const uint8_t* data, size_t size) {
-        if (!data || size < 100 || std::memcmp(data, "SQLite format 3\0", 16) != 0) return false;
-        uint32_t ps = Rd16BE(data + 16);
-        if (ps == 1u) ps = 65536u;
-        if (ps < 512u || ps > 65536u || (ps & (ps - 1u)) != 0u) return false;
-        uint8_t reserved = data[20];
-        if (ps <= reserved + 35u || ps - reserved < 480u) return false;
-        db = data;
-        dbLen = size;
-        pageSize = ps;
-        usableSize = ps - reserved;
-        totalPages = static_cast<uint32_t>(size / ps);
-        return totalPages >= 1u;
-    }
-
-    static bool ReadVarint(const uint8_t* p, const uint8_t* end, size_t& adv, uint64_t& outVal) {
-        if (p >= end) return false;
-        uint64_t v = 0;
-        const size_t lim = static_cast<size_t>(std::min<ptrdiff_t>(9, end - p));
-        for (size_t i = 0; i < lim; ++i) {
-            uint8_t b = p[i];
-            if (i == 8) {
-                v = (v << 8) | b;
-                adv = 9;
-                outVal = v;
-                return true;
-            }
-            v = (v << 7) | (b & 0x7Fu);
-            if ((b & 0x80u) == 0u) {
-                adv = i + 1;
-                outVal = v;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool ReadTableLeafCellPayload(const uint8_t* cellPtr, const uint8_t* pageEnd, int64_t& outRowId, std::vector<uint8_t>& outPayload) const {
-        size_t a1 = 0, a2 = 0;
-        uint64_t paySize64 = 0, rowId64 = 0;
-        if (!ReadVarint(cellPtr, pageEnd, a1, paySize64)) return false;
-        if (!ReadVarint(cellPtr + a1, pageEnd, a2, rowId64)) return false;
-        if (paySize64 > 64ull * 1024ull * 1024ull) return false;
-        outRowId = static_cast<int64_t>(rowId64);
-        const size_t payloadSize = static_cast<size_t>(paySize64);
-        const uint8_t* body = cellPtr + a1 + a2;
-        if (body > pageEnd) return false;
-        const size_t availInPage = static_cast<size_t>(pageEnd - body);
-
-        const uint32_t maxLocal = usableSize - 35u;
-        const uint32_t minLocal = ((usableSize - 12u) * 32u / 255u) - 23u;
-        size_t localBytes = payloadSize;
-        if (payloadSize > maxLocal) {
-            const size_t mod = minLocal + (payloadSize - minLocal) % (usableSize - 4u);
-            localBytes = (mod <= maxLocal) ? mod : minLocal;
-        }
-
-        outPayload.clear();
-        if (payloadSize == localBytes) {
-            if (localBytes > availInPage) return false;
-            outPayload.assign(body, body + localBytes);
-            return true;
-        }
-
-        if (localBytes + 4u > availInPage) return false;
-        outPayload.reserve(payloadSize);
-        outPayload.insert(outPayload.end(), body, body + localBytes);
-
-        uint32_t nextOvPage = Rd32BE(body + localBytes);
-        uint32_t hops = 0;
-        while (outPayload.size() < payloadSize && nextOvPage >= 1u && nextOvPage <= totalPages) {
-            if (++hops > totalPages + 1u) return false;
-            const size_t ovOff = static_cast<size_t>(nextOvPage - 1u) * pageSize;
-            if (ovOff + usableSize > dbLen) return false;
-            nextOvPage = Rd32BE(db + ovOff);
-            const size_t chunkCap = usableSize - 4u;
-            const size_t take = std::min<size_t>(chunkCap, payloadSize - outPayload.size());
-            outPayload.insert(outPayload.end(), db + ovOff + 4u, db + ovOff + 4u + take);
-        }
-        return outPayload.size() == payloadSize;
-    }
-
-    static bool ParseRecord(const std::vector<uint8_t>& rec, std::vector<SqliteValue>& outCols) {
-        outCols.clear();
-        if (rec.empty()) return false;
-        const uint8_t* p = rec.data();
-        const uint8_t* end = p + rec.size();
-        size_t hdrAdv = 0;
-        uint64_t hdrSize = 0;
-        if (!ReadVarint(p, end, hdrAdv, hdrSize) || hdrSize < hdrAdv || hdrSize > rec.size()) return false;
-
-        std::vector<uint64_t> serialTypes;
-        serialTypes.reserve(16);
-        size_t hp = hdrAdv;
-        while (hp < hdrSize) {
-            size_t adv = 0;
-            uint64_t st = 0;
-            if (!ReadVarint(p + hp, p + hdrSize, adv, st)) return false;
-            hp += adv;
-            serialTypes.push_back(st);
-            if (serialTypes.size() > 512) return false;
-        }
-
-        size_t dp = static_cast<size_t>(hdrSize);
-        outCols.resize(serialTypes.size());
-        for (size_t i = 0; i < serialTypes.size(); ++i) {
-            const uint64_t st = serialTypes[i];
-            SqliteValue& v = outCols[i];
-            if (st == 0u) {
-                v.kind = SqliteValue::Kind::Null;
-            } else if (st >= 1u && st <= 6u) {
-                static constexpr uint8_t kIntLen[7] = { 0, 1, 2, 3, 4, 6, 8 };
-                const size_t n = kIntLen[st];
-                if (dp + n > rec.size()) return false;
-                uint64_t u = 0;
-                for (size_t k = 0; k < n; ++k) u = (u << 8) | rec[dp + k];
-                if (n < 8 && (rec[dp] & 0x80u) != 0u) {
-                    u |= (~0ull) << (n * 8u);
-                }
-                v.kind = SqliteValue::Kind::Int;
-                v.i64 = static_cast<int64_t>(u);
-                dp += n;
-            } else if (st == 7u) {
-                if (dp + 8u > rec.size()) return false;
-                uint64_t u = Rd64BE(rec.data() + dp);
-                double d = 0.0;
-                std::memcpy(&d, &u, 8);
-                v.kind = SqliteValue::Kind::Float;
-                v.f64 = d;
-                dp += 8u;
-            } else if (st == 8u) {
-                v.kind = SqliteValue::Kind::Int;
-                v.i64 = 0;
-            } else if (st == 9u) {
-                v.kind = SqliteValue::Kind::Int;
-                v.i64 = 1;
-            } else if (st >= 12u) {
-                const size_t len = static_cast<size_t>((st - 12u) / 2u);
-                if (dp + len > rec.size()) return false;
-                if ((st & 1u) == 0u) {
-                    v.kind = SqliteValue::Kind::Blob;
-                    v.blob.assign(rec.begin() + static_cast<ptrdiff_t>(dp), rec.begin() + static_cast<ptrdiff_t>(dp + len));
-                } else {
-                    v.kind = SqliteValue::Kind::Text;
-                    v.text.assign(reinterpret_cast<const char*>(rec.data() + dp), len);
-                }
-                dp += len;
-            } else {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    template <typename RowFn>
-    void WalkTableBTree(uint32_t pageNum1Based, RowFn&& onRow, int depth = 0) const {
-        if (depth > 16 || pageNum1Based < 1u || pageNum1Based > totalPages) return;
-        const size_t pageOff = static_cast<size_t>(pageNum1Based - 1u) * pageSize;
-        if (pageOff + usableSize > dbLen) return;
-        const uint8_t* page = db + pageOff;
-        const uint8_t* pageEnd = page + usableSize;
-        const size_t hdrOff = (pageNum1Based == 1u) ? 100u : 0u;
-        if (hdrOff + 8u > usableSize) return;
-
-        const uint8_t pageType = page[hdrOff];
-        const uint16_t cellCount = Rd16BE(page + hdrOff + 3u);
-        if (pageType == 0x05u) { // Interior table B-tree page
-            if (hdrOff + 12u + static_cast<size_t>(cellCount) * 2u > usableSize) return;
-            const uint32_t rightChild = Rd32BE(page + hdrOff + 8u);
-            for (uint16_t i = 0; i < cellCount; ++i) {
-                const uint16_t cellOff = Rd16BE(page + hdrOff + 12u + static_cast<size_t>(i) * 2u);
-                if (cellOff < hdrOff + 12u || static_cast<size_t>(cellOff) + 4u > usableSize) continue;
-                const uint32_t leftChild = Rd32BE(page + cellOff);
-                WalkTableBTree(leftChild, onRow, depth + 1);
-            }
-            WalkTableBTree(rightChild, onRow, depth + 1);
-        } else if (pageType == 0x0Du) { // Leaf table B-tree page
-            if (hdrOff + 8u + static_cast<size_t>(cellCount) * 2u > usableSize) return;
-            std::vector<uint8_t> payload;
-            std::vector<SqliteValue> cols;
-            for (uint16_t i = 0; i < cellCount; ++i) {
-                const uint16_t cellOff = Rd16BE(page + hdrOff + 8u + static_cast<size_t>(i) * 2u);
-                if (cellOff < hdrOff + 8u || cellOff >= usableSize) continue;
-                int64_t rowId = 0;
-                if (ReadTableLeafCellPayload(page + cellOff, pageEnd, rowId, payload) && ParseRecord(payload, cols)) {
-                    if (!onRow(rowId, cols)) return;
-                }
-            }
-        }
-    }
-};
-
-inline std::vector<std::string> ParseCreateTableColumns(std::string_view sql) {
-    std::vector<std::string> cols;
-    size_t openP = sql.find('(');
-    if (openP == std::string_view::npos) return cols;
-    int depth = 0;
-    size_t segStart = openP + 1;
-    for (size_t i = openP; i < sql.size(); ++i) {
-        char c = sql[i];
-        if (c == '(') {
-            if (depth == 0) segStart = i + 1;
-            ++depth;
-        } else if (c == ')' || (c == ',' && depth == 1)) {
-            if (c == ')') --depth;
-            if ((c == ',' && depth == 1) || (c == ')' && depth == 0)) {
-                std::string_view seg = sql.substr(segStart, i - segStart);
-                size_t p = 0;
-                while (p < seg.size() && static_cast<unsigned char>(seg[p]) <= 0x20u) ++p;
-                if (p < seg.size()) {
-                    char quote = 0;
-                    if (seg[p] == '"' || seg[p] == '`' || seg[p] == '[') {
-                        quote = (seg[p] == '[') ? ']' : seg[p];
-                        ++p;
-                        size_t e = p;
-                        while (e < seg.size() && seg[e] != quote) ++e;
-                        std::string name = ToLowerAscii(seg.substr(p, e - p));
-                        if (!name.empty()) cols.push_back(std::move(name));
-                    } else {
-                        size_t e = p;
-                        while (e < seg.size() && static_cast<unsigned char>(seg[e]) > 0x20u && seg[e] != '(' && seg[e] != ',') ++e;
-                        std::string kw = ToLowerAscii(seg.substr(p, e - p));
-                        if (!kw.empty() && kw != "primary" && kw != "unique" && kw != "constraint" && kw != "foreign" && kw != "check") {
-                            cols.push_back(std::move(kw));
-                        }
-                    }
-                }
-                segStart = i + 1;
-                if (c == ')' && depth == 0) break;
-            }
-        }
-    }
-    return cols;
-}
+using SqliteValue = SqliteRows::Value;
 
 inline int FindColIndex(const std::vector<std::string>& cols, std::string_view colLower) {
     for (size_t i = 0; i < cols.size(); ++i) {
@@ -502,7 +243,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
     }
 
     if (!sqlitePtr || sqliteLen < 100u) return false;
-    SqliteBTreeReader sq;
+    SqliteRows::Reader sq;
     if (!sq.Init(sqlitePtr, sqliteLen)) return false;
 
     struct TableSchema {
@@ -510,23 +251,13 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
         std::vector<std::string> cols;
     };
     std::unordered_map<std::string, TableSchema> tables;
-    sq.WalkTableBTree(1u, [&](int64_t, const std::vector<SqliteValue>& cols) -> bool {
-        if (cols.size() >= 5 && cols[0].kind == SqliteValue::Kind::Text && ToLowerAscii(cols[0].text) == "table") {
-            std::string tblName = ToLowerAscii(cols[1].text);
-            uint32_t rootPg = (cols[3].kind == SqliteValue::Kind::Int && cols[3].i64 > 0)
-                                  ? static_cast<uint32_t>(cols[3].i64) : 0u;
-            if (rootPg > 0 && !tblName.empty()) {
-                tables[tblName] = { rootPg, ParseCreateTableColumns(cols[4].text) };
-            }
-        }
-        return true;
-    });
+    for (auto& tb : sq.Tables()) tables[tb.name] = { tb.root, std::move(tb.columns) };
 
     uint32_t canvasW = headCanvasW, canvasH = headCanvasH;
     if (auto it = tables.find("canvas"); it != tables.end()) {
         const int cW = FindColIndex(it->second.cols, "canvaswidth");
         const int cH = FindColIndex(it->second.cols, "canvasheight");
-        sq.WalkTableBTree(it->second.rootPage, [&](int64_t, const std::vector<SqliteValue>& row) -> bool {
+        sq.WalkTable(it->second.rootPage, [&](int64_t, const std::vector<SqliteValue>& row) -> bool {
             int64_t wv = GetIntCol(row, cW), hv = GetIntCol(row, cH);
             if (wv == 0 && cW >= 0 && static_cast<size_t>(cW) < row.size() && row[cW].kind == SqliteValue::Kind::Float) {
                 wv = static_cast<int64_t>(std::llround(row[cW].f64));
@@ -557,7 +288,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
         const int cVis  = FindColIndex(it->second.cols, "layervisibility");
         const int cOp   = FindColIndex(it->second.cols, "layeropacity");
         const int cMip  = FindColIndex(it->second.cols, "layerrendermipmap");
-        sq.WalkTableBTree(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
+        sq.WalkTable(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
             CspLayerRow lr;
             lr.id = GetIntCol(row, cId, rowId, true);
             lr.name = GetTextCol(row, cName);
@@ -576,7 +307,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
     if (auto it = tables.find("canvaspreview"); it != tables.end()) {
         const int cImg = FindColIndex(it->second.cols, "imagedata");
         std::vector<uint8_t> previewBlob;
-        sq.WalkTableBTree(it->second.rootPage, [&](int64_t, const std::vector<SqliteValue>& row) -> bool {
+        sq.WalkTable(it->second.rootPage, [&](int64_t, const std::vector<SqliteValue>& row) -> bool {
             if (cImg >= 0 && static_cast<size_t>(cImg) < row.size() &&
                 row[cImg].kind == SqliteValue::Kind::Blob && row[cImg].blob.size() >= 24u)
             {
@@ -616,7 +347,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
         if (auto it = tables.find("mipmap"); it != tables.end()) {
             const int cId = FindColIndex(it->second.cols, "_pw_id");
             const int cBase = FindColIndex(it->second.cols, "basemipmapinfo");
-            sq.WalkTableBTree(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
+            sq.WalkTable(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
                 mipToBaseInfo[GetIntCol(row, cId, rowId, true)] = GetIntCol(row, cBase);
                 return true;
             });
@@ -626,7 +357,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
         if (auto it = tables.find("mipmapinfo"); it != tables.end()) {
             const int cId = FindColIndex(it->second.cols, "_pw_id");
             const int cOff = FindColIndex(it->second.cols, "offscreen");
-            sq.WalkTableBTree(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
+            sq.WalkTable(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
                 infoToOffscreen[GetIntCol(row, cId, rowId, true)] = GetIntCol(row, cOff);
                 return true;
             });
@@ -636,7 +367,7 @@ inline bool DecodeClipStudio(const uint8_t* data, size_t size, ExtendedImageInfo
         if (auto it = tables.find("offscreen"); it != tables.end()) {
             const int cId = FindColIndex(it->second.cols, "_pw_id");
             const int cBlk = FindColIndex(it->second.cols, "blockdata");
-            sq.WalkTableBTree(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
+            sq.WalkTable(it->second.rootPage, [&](int64_t rowId, const std::vector<SqliteValue>& row) -> bool {
                 std::string bid = GetTextCol(row, cBlk);
                 while (!bid.empty() && bid.back() == '\0') bid.pop_back();
                 if (!bid.empty()) offscreenToBlockId[GetIntCol(row, cId, rowId, true)] = std::move(bid);

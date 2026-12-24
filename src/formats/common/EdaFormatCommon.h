@@ -1858,13 +1858,17 @@ inline void HatchPolygonHorizontal(
         minY = std::min(minY, p.second); maxY = std::max(maxY, p.second);
     }
     const float spanY = maxY - minY;
-    if (spanY < 0.05f || (maxX - minX) < 0.05f) return;
+    if (!(spanY >= 0.05f) || !((maxX - minX) >= 0.05f)) return;
 
-    const float pitch = std::clamp(spanY / pitchDiv, minPitch, maxPitch);
+    // counted lines: at a far (damaged) coordinate a step no longer changes a float, and an area of kilometres needs no millimetres
+    constexpr int kMaxLines = 4000;
+    const float pitch = std::max(std::clamp(spanY / pitchDiv, minPitch, maxPitch), spanY / static_cast<float>(kMaxLines));
     const float strokeW = pitch * strokeFrac;
     std::vector<float> xs;
     xs.reserve(16);
-    for (float y = minY + pitch * 0.5f; y < maxY - 1e-4f && out.traces.size() < 58000; y += pitch) {
+    for (int line = 0; line < kMaxLines && out.traces.size() < 58000; ++line) {
+        const float y = minY + pitch * (static_cast<float>(line) + 0.5f);
+        if (!(y < maxY - 1e-4f)) break;
         xs.clear();
         for (size_t i = 0; i < pts.size(); ++i) {
             const auto& a = pts[i];

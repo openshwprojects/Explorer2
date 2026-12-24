@@ -1,11 +1,17 @@
 #pragma once
-// EasyEdaPro.h — EasyEDA / JLCPCB Pro (.epro, .eprj, .epcb, .esch, .esym, .efoo) Reader
+// EasyEdaPro.h — EasyEDA / JLCPCB Pro (.epro, .epro2, .eprj, .eprj2, .epru, .epcb, .esch, .esym, .efoo) Reader
 // NOTE: Included inside `namespace Explorer2` in src/EdaReaders.cpp. Do NOT add `#include` directives here.
 //
-// A Pro document holds one JSON array per line, the record type first and the fields at fixed places (the ones KiCad's
+// A V2 document holds one JSON array per line, the record type first and the fields at fixed places (the ones KiCad's
 // importer reads). In the .epro ZIP, project.json lists the devices; a placed part names its device, whose attributes
 // name the footprint (FOOTPRINT/<uuid>.efoo) and the symbol (SYMBOL/<uuid>.esym), files being found by their base name.
 // Boards count in mils, schematics in 10 mils, both with y upwards.
+// A V3 document (.epru, several in an .epro2 ZIP) has named fields: {"type":..,"id":..,"ticket":..}||{the fields}| per
+// line; its rows are turned into V2 records here. Sheets and symbols have y downwards there.
+// An .eprj is the project as an SQLite database. Its tables are not documented, so the documents are found by what they
+// look like (plain, or gzip in Base64 after the word "base64") and go by the uuids that stand in the same row.
+
+#include "../common/SqliteRows.h"
 
 namespace Formats {
 
@@ -191,6 +197,12 @@ inline BoardDoc ReadBoardDoc(const std::vector<JVal>& recs, size_t from, size_t 
             ar.layer = static_cast<int>(N(r, 4));
             ar.net = S(r, 3);
             if (!ar.rings.empty()) d.areas.push_back(std::move(ar));
+        } else if (t == "TEARDROP") {
+            Area ar;
+            if (const JVal* a = Arr(r, 5)) ReadPaths(*a, 1.0, ar.rings);
+            ar.layer = static_cast<int>(N(r, 4));
+            ar.net = S(r, 3);
+            if (!ar.rings.empty()) d.areas.push_back(std::move(ar));
         } else if (t == "POUR") {
             Pour p;
             if (const JVal* a = Arr(r, 8)) ReadPaths(*a, 1.0, p.outline);
@@ -364,7 +376,7 @@ inline void EmitDoc(const BoardDoc& d, const Pt& org, double rotDeg, bool bottom
 // ---------------------------------------------------------------- schematics
 struct SymPin { std::string id, num, name; Pt at; double len = 0.0, rot = 0.0; };
 struct SymPart { std::vector<Poly> lines; std::vector<SymPin> pins; };
-struct Symbol { std::unordered_map<std::string, SymPart> parts; std::vector<std::string> order; };
+struct Symbol { std::unordered_map<std::string, SymPart> parts; std::vector<std::string> order; std::unordered_map<std::string, std::string> byTitle; };
 
 inline Poly ThreePointArc(const Pt& a, const Pt& m, const Pt& b) {
     const double d = 2.0 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y));
@@ -424,6 +436,7 @@ inline Symbol ReadSymbol(const std::vector<JVal>& recs) {
         if (t == "PART") {
             part = S(r, 1);
             if (!s.parts.count(part)) { s.parts[part] = {}; s.order.push_back(part); }
+            if (!S(r, 2).empty()) s.byTitle.emplace(S(r, 2), part);
             continue;
         }
         if (t == "PIN") {
@@ -450,9 +463,19 @@ inline Symbol ReadSymbol(const std::vector<JVal>& recs) {
 }
 
 struct Project {
+    struct Page { std::string title; double order = 0.0; std::vector<JVal> recs; };
+    std::string title;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> deviceAttrs;
-    std::unordered_map<std::string, BoardDoc> footprints; // by uuid
-    std::unordered_map<std::string, Symbol> symbols;      // by uuid
+    std::vector<BoardDoc> footprints;
+    std::vector<Symbol> symbols;
+    std::unordered_map<std::string, size_t> footprintAt, symbolAt; // by uuid
+    std::vector<Page> boards, sheets;
+    size_t textLeft = size_t(512) * 1024 * 1024; // of unpacked documents
+    template <typename T>
+    static const T* Find(const std::vector<T>& v, const std::unordered_map<std::string, size_t>& at, const std::string& id) {
+        auto it = at.find(id);
+        return it != at.end() ? &v[it->second] : nullptr;
+    }
     std::string Attr(const std::string& device, const char* key) const {
         auto d = deviceAttrs.find(device);
         if (d == deviceAttrs.end()) return {};
@@ -538,10 +561,11 @@ inline float EmitSheet(const std::vector<JVal>& recs, const Project& prj, float 
         };
         size_t pins = 0;
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
-        auto sym = prj.symbols.find(symId);
-        if (sym != prj.symbols.end() && !sym->second.order.empty()) {
-            auto part = sym->second.parts.find(c.name);
-            if (part == sym->second.parts.end()) part = sym->second.parts.find(sym->second.order.front());
+        const Symbol* sym = Project::Find(prj.symbols, prj.symbolAt, symId);
+        if (sym && !sym->order.empty()) {
+            auto part = sym->parts.find(c.name);
+            if (auto named = sym->byTitle.find(c.name); part == sym->parts.end() && named != sym->byTitle.end()) part = sym->parts.find(named->second);
+            if (part == sym->parts.end()) part = sym->parts.find(sym->order.front());
             drawLines(part->second.lines, 0.22f, EdaLayerId::SchSymbol, 0, xf);
             for (const auto& l : part->second.lines) for (const auto& p : l) {
                 const Pt w = xf(p);
@@ -603,20 +627,8 @@ inline bool ReadRecords(std::string_view sv, std::vector<JVal>& recs) {
     return !recs.empty() && recs[0].arrVal[0].strVal == "DOCTYPE";
 }
 
-// The board of a .epcb (or the footprint of a .efoo); FOOTPRINT documents inside the same file join the project's
-inline bool EmitBoardText(std::string_view sv, Project& prj, ParsedEdaBoard& out) {
-    std::vector<JVal> recs;
-    if (!ReadRecords(sv, recs)) return false;
-    std::vector<size_t> starts;
-    for (size_t i = 0; i < recs.size(); ++i) if (recs[i].arrVal[0].strVal == "DOCTYPE") starts.push_back(i);
-    BoardDoc board;
-    bool have = false;
-    for (size_t k = 0; k < starts.size(); ++k) {
-        BoardDoc d = ReadBoardDoc(recs, starts[k], k + 1 < starts.size() ? starts[k + 1] : recs.size());
-        if (d.type == "FOOTPRINT" && starts.size() > 1) { if (!d.uuid.empty()) prj.footprints[d.uuid] = std::move(d); }
-        else if (!have) { board = std::move(d); have = true; }
-    }
-    if (!have) return false;
+// A PCB with its parts, or a lone footprint
+inline bool EmitBoard(BoardDoc& board, const Project& prj, ParsedEdaBoard& out) {
     NetIds nets;
     for (const auto& n : board.nets) nets.Of(n);
     board.origin = {};
@@ -632,16 +644,15 @@ inline bool EmitBoardText(std::string_view sv, Project& prj, ParsedEdaBoard& out
         comp.y = static_cast<float>(c.at.y * 0.0254);
         comp.rotDeg = static_cast<float>(c.rot);
         comp.bottomSide = bottom;
-        auto fp = prj.footprints.find(fpId);
-        if (fp != prj.footprints.end()) {
-            EmitDoc(fp->second, c.at, c.rot, bottom, c.id, &board.padNets, nets, out);
+        if (const BoardDoc* fp = Project::Find(prj.footprints, prj.footprintAt, fpId)) {
+            EmitDoc(*fp, c.at, c.rot, bottom, c.id, &board.padNets, nets, out);
             double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
-            for (const auto& p : fp->second.pads) {
+            for (const auto& p : fp->pads) {
                 const double h = std::max(p.w, p.h) * 0.5;
                 x0 = std::min(x0, p.at.x - h); x1 = std::max(x1, p.at.x + h); y0 = std::min(y0, p.at.y - h); y1 = std::max(y1, p.at.y + h);
             }
             if (x0 < x1 && y0 < y1) { comp.widthMm = static_cast<float>((x1 - x0) * 0.0254); comp.lengthMm = static_cast<float>((y1 - y0) * 0.0254); }
-            comp.pinCount = static_cast<int>(fp->second.pads.size());
+            comp.pinCount = static_cast<int>(fp->pads.size());
         }
         comp.footprint = PathUtils::Utf8ToWide(prj.Attr(device, "Supplier Footprint"));
         comp.category = ClassifyComponent(comp.refDes, comp.footprint, comp.widthMm, comp.lengthMm, comp.heightMm, comp.pinCount);
@@ -656,8 +667,7 @@ inline bool EmitBoardText(std::string_view sv, Project& prj, ParsedEdaBoard& out
 }
 
 // A lone symbol (.esym): its parts side by side
-inline bool EmitSymbolText(const std::vector<JVal>& recs, ParsedEdaBoard& out) {
-    const Symbol s = ReadSymbol(recs);
+inline bool EmitSymbol(const Symbol& s, ParsedEdaBoard& out) {
     double left = 0.0;
     for (const auto& name : s.order) {
         const SymPart& p = s.parts.at(name);
@@ -690,194 +700,437 @@ inline bool EmitSymbolText(const std::vector<JVal>& recs, ParsedEdaBoard& out) {
     return !out.traces.empty() || !out.pads.empty();
 }
 
-} // namespace DetailEasyEdaPro
-
-// A lone EasyEDA Pro document (.epcb, .esch, .esym, .efoo): parts show without the footprints or symbols of their project
-inline bool ParseEasyEdaProJsonLines(std::string_view sv, ParsedEdaBoard& out) {
-    using namespace DetailEasyEdaPro;
-    std::vector<JVal> recs;
-    if (!ReadRecords(sv, recs)) return false;
+// ---------------------------------------------------------------- projects
+// Files the records of one document under the uuids it goes by; the first document of a uuid stays
+inline void AddDocument(Project& prj, std::vector<JVal>&& recs, const std::vector<std::string>& ids, const std::string& title, double order) {
     const std::string type = S(recs[0], 1);
-    Project none;
-    if (type == "SYMBOL") return EmitSymbolText(recs, out);
-    if (type == "SCH" || type == "SCH_PAGE") {
-        NetIds nets;
-        EmitSheet(recs, none, 0.0f, nets, out);
-        out.kind = EdaDocKind::KiCadSch;
-        out.formatTitle = L"EasyEDA Pro Schematic (.esch)";
-        out.netCount = nets.ids.size();
-        return !out.traces.empty() || !out.components.empty();
+    if (type == "FOOTPRINT") {
+        prj.footprints.push_back(ReadBoardDoc(recs, 0, recs.size()));
+        for (const auto& id : ids) prj.footprintAt.emplace(id, prj.footprints.size() - 1);
+    } else if (type == "SYMBOL") {
+        prj.symbols.push_back(ReadSymbol(recs));
+        for (const auto& id : ids) prj.symbolAt.emplace(id, prj.symbols.size() - 1);
+    } else if (type == "PCB") {
+        prj.boards.push_back({ title, order, std::move(recs) });
+    } else if (type == "SCH" || type == "SCH_PAGE") {
+        bool drawn = false;
+        for (const auto& r : recs) { const std::string t = S(r, 0); if (t == "COMPONENT" || t == "WIRE" || t == "TEXT" || t == "BUS") { drawn = true; break; } }
+        if (drawn) prj.sheets.push_back({ title, order, std::move(recs) });
     }
-    return EmitBoardText(sv, none, out);
 }
 
-inline bool ParseEasyEdaProFile(const uint8_t* data, size_t size, const std::wstring& fullPath, const std::wstring& ext, ParsedEdaBoard& out) {
-    using namespace DetailEasyEdaPro;
-    if (!data || size < 16 || size > 64 * 1024 * 1024) return false;
+inline double Field(const JVal& o, const char* key) {
+    const JVal* v = o.Find(key);
+    return v && v->kind == JVal::Kind::Number && std::isfinite(v->numVal) ? v->numVal : 0.0;
+}
+inline JVal Num(double v) { JVal j; j.kind = JVal::Kind::Number; j.numVal = v; return j; }
+inline JVal Str(std::string s) { JVal j; j.kind = JVal::Kind::String; j.strVal = std::move(s); return j; }
+inline JVal List(std::vector<JVal> v) { JVal j; j.kind = JVal::Kind::Array; j.arrVal = std::move(v); return j; }
 
-    // 1. EasyEDA Pro .epro ZIP project archive: project.json, the boards, sheets, footprints and symbols by uuid
-    if (ext == L".epro" || (size >= 22 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4)) {
-        std::vector<ZipDeflate::ArchiveItemMeta> zEntries;
-        if (!ZipDeflate::ListZipEntriesFromMemory(data, size, zEntries) || zEntries.empty()) {
-            return false;
+// One row of a V3 document as V2 records: named fields put where the V2 reader looks for them
+struct V3Row {
+    std::string type, part, group; // its part of the symbol, the wire a line belongs to
+    double ticket = 0.0;
+    std::vector<JVal> recs;
+};
+
+inline void ReadV3Row(bool sch, const std::string& id, const std::vector<std::string>& idList, const JVal& f, V3Row& row) {
+    const std::string& t = row.type;
+    auto num = [&](const char* k, double def = 0.0) { const JVal* v = f.Find(k); return Num(v && (v->kind == JVal::Kind::Number || v->kind == JVal::Kind::Bool) && std::isfinite(v->numVal) ? v->numVal : def); };
+    auto up = [&](const char* k) { JVal v = num(k); v.numVal = -v.numVal; return v; }; // y of a sheet
+    auto str = [&](const char* k) { const JVal* v = f.Find(k); return Str(v ? AsText(*v) : std::string()); };
+    auto any = [&](const char* k) { const JVal* v = f.Find(k); return v ? *v : JVal{}; };
+    auto has = [&](const char* k) { const JVal* v = f.Find(k); return v && v->kind == JVal::Kind::Number; };
+    auto idAt = [&](size_t i) { return i < idList.size() ? idList[i] : std::string(); };
+    auto put = [&](std::vector<JVal> v) { row.recs.push_back(List(std::move(v))); };
+    const JVal none;
+    if (sch) {
+        row.part = str("partId").strVal;
+        if (t == "PART") { row.part = id; put({ Str(t), Str(id), str("title") }); }
+        else if (t == "COMPONENT") put({ Str(t), Str(id), str("partId"), num("x"), up("y"), num("rotation"), num("isMirror") });
+        else if (t == "ATTR") put({ Str(t), Str(id), str("parentId"), str("key"), str("value"), num("keyVisible"), num("valueVisible"), has("x") ? num("x") : none, has("y") ? up("y") : none });
+        else if (t == "PIN") put({ Str(t), Str(id), none, none, num("x"), up("y"), num("length"), num("rotation") });
+        else if (t == "RECT") put({ Str(t), Str(id), num("dotX1"), up("dotY1"), num("dotX2"), up("dotY2") });
+        else if (t == "CIRCLE") put({ Str(t), Str(id), num("centerX"), up("centerY"), num("radius") });
+        else if (t == "ARC") put({ Str(t), Str(id), num("startX"), up("startY"), num("referX"), up("referY"), num("endX"), up("endY") });
+        else if (t == "TEXT") put({ Str(t), Str(id), num("x"), up("y"), num("rotation"), str("value") });
+        else if (t == "LINE") {
+            row.group = str("lineGroup").strVal;
+            std::vector<JVal> pts{ num("startX"), up("startY"), num("endX"), up("endY") };
+            if (row.group.empty()) put({ Str("POLY"), Str(id), List(std::move(pts)) });
+            else put(std::move(pts));
+        } else if (t == "WIRE" || t == "BUS") put({ Str(t), Str(id), List({}) });
+        else if (t == "POLY" || t == "BEZIER") {
+            // numbers in a row, pairs, or {x, y}
+            const JVal* v = f.Find(t == "POLY" ? "points" : "controls");
+            std::vector<JVal> pts;
+            if (v) for (const auto& e : v->arrVal) {
+                if (e.kind == JVal::Kind::Number) pts.push_back(e);
+                else if (e.kind == JVal::Kind::Array && e.arrVal.size() >= 2) { pts.push_back(e.arrVal[0]); pts.push_back(e.arrVal[1]); }
+                else if (e.kind == JVal::Kind::Object && e.Find("x") && e.Find("y")) { pts.push_back(*e.Find("x")); pts.push_back(*e.Find("y")); }
+            }
+            for (size_t i = 1; i < pts.size(); i += 2) pts[i].numVal = -pts[i].numVal;
+            put({ Str(t), Str(id), List(std::move(pts)) });
         }
-        std::unordered_map<std::string, const ZipDeflate::ArchiveItemMeta*> byPath;
-        auto extract = [&](const std::string& name, std::string& text) {
+        return;
+    }
+    const JVal layer = num("layerId", t == "ATTR" || t == "STRING" ? 3.0 : 1.0), net = str("netName");
+    if (t == "CANVAS") put({ Str(t), num("originX"), num("originY") });
+    else if (t == "NET") put({ Str(t), Str(idAt(1)) });
+    else if (t == "LINE") put({ Str(t), Str(id), none, net, layer, num("startX"), num("startY"), num("endX"), num("endY"), num("width") });
+    else if (t == "ARC") put({ Str(t), Str(id), none, net, layer, num("startX"), num("startY"), num("endX"), num("endY"), num("angle"), num("width") });
+    else if (t == "VIA") put({ Str(t), Str(id), none, net, none, num("centerX"), num("centerY"), num("holeDiameter"), num("viaDiameter") });
+    else if (t == "POLY") put({ Str(t), Str(id), none, net, layer, num("width"), any("path") });
+    else if (t == "FILL") put({ Str(t), Str(id), none, net, layer, none, none, any("path") });
+    else if (t == "TEARDROP") put({ Str(t), Str(id), none, net, layer, any("path") });
+    else if (t == "POUR") put({ Str(t), Str(id), none, net, layer, none, none, none, any("path") });
+    else if (t == "POURED") {
+        if (const JVal* fills = f.Find("pourFill")) for (const auto& p : fills->arrVal) {
+            const JVal* solid = p.Find("fill");
+            const JVal* path = p.Find("path");
+            if (path) put({ Str(t), Str(id), Str(idAt(1)), none, Num(solid ? solid->numVal : 0.0), *path });
+        }
+    } else if (t == "PAD") {
+        JVal hole, shape;
+        if (const JVal* h = f.Find("hole"); h && h->kind == JVal::Kind::Object)
+            hole = List({ Str(h->GetString("holeType", "ROUND")), Num(Field(*h, "width")), Num(Field(*h, "height")) });
+        if (const JVal* s = f.Find("defaultPad"); s && s->kind == JVal::Kind::Object) {
+            const std::string kind = s->GetString("padType", "RECT");
+            if (const JVal* path = s->Find("path"); path && (kind == "POLY" || kind == "POLYGON")) shape = List({ Str(kind), *path });
+            else shape = List({ Str(kind), Num(Field(*s, "width")), Num(Field(*s, "height")), Num(Field(*s, "radius")) });
+        }
+        put({ Str(t), Str(id), none, net, layer, str("num"), num("centerX"), num("centerY"), num("padAngle"), hole, shape });
+    } else if (t == "COMPONENT") put({ Str(t), Str(id), none, layer, num("x"), num("y"), num("angle"), any("attrs") });
+    else if (t == "ATTR") put({ Str(t), Str(id), none, str("parentId"), layer, has("x") ? num("x") : none, has("y") ? num("y") : none, str("key"), str("value") });
+    else if (t == "PAD_NET") put({ Str(t), Str(idAt(1)), Str(idAt(2)), str("padNet") });
+    else if (t == "STRING") put({ Str(t), Str(id), none, layer, num("x"), num("y"), str("text") });
+}
+
+inline void AddV3Document(Project& prj, const std::string& type, const JVal& meta, std::vector<V3Row>& rows, const std::vector<std::string>& ids, const std::string& title) {
+    const std::string name = title.empty() ? meta.GetString("title") : title;
+    if (type == "DEVICE") {
+        const JVal* at = meta.Find("attributes");
+        for (const auto& id : ids) {
+            auto& m = prj.deviceAttrs[id];
+            if (at && at->kind == JVal::Kind::Object) for (const auto& kv : at->objVal) m.emplace(kv.first, AsText(kv.second));
+            if (!name.empty()) m.emplace("Name", name);
+        }
+        return;
+    }
+    const bool sch = (type == "SCH" || type == "SCH_PAGE" || type == "SYMBOL");
+    if (!sch && type != "PCB" && type != "FOOTPRINT") return;
+
+    // the part of a shape is the one it names, by id or title, or else the last PART row before it
+    std::unordered_map<std::string, std::string> parts;
+    for (const auto& r : rows) if (r.type == "PART" && !r.recs.empty()) { parts.emplace(r.part, r.part); parts.emplace(S(r.recs[0], 2), r.part); }
+    std::string cur;
+    if (!parts.empty()) for (auto& r : rows) {
+        auto p = parts.find(r.part);
+        if (r.type == "PART") cur = r.part;
+        r.part = (!r.part.empty() && p != parts.end()) ? p->second : cur;
+    }
+    // the lines of a wire
+    std::unordered_map<std::string, std::vector<JVal>> wires;
+    for (auto& r : rows) if (!r.group.empty()) for (auto& l : r.recs) wires[r.group].push_back(std::move(l));
+    // what others refer to first, what refers to others last
+    auto rank = [](const std::string& t) { return (t == "CANVAS" || t == "COMPONENT" || t == "POUR" || t == "PART" || t == "PIN") ? 0 : (t == "ATTR" || t == "POURED" || t == "PAD_NET") ? 2 : 1; };
+    std::vector<JVal> recs;
+    recs.push_back(List({ Str("DOCTYPE"), Str(type) }));
+    cur.clear();
+    for (int k = 0; k < 3; ++k) for (auto& r : rows) {
+        if (rank(r.type) != k || !r.group.empty()) continue;
+        if (!parts.empty() && r.type != "PART" && r.part != cur) recs.push_back(List({ Str("PART"), Str(r.part) }));
+        if (!parts.empty()) cur = r.part;
+        for (auto& rec : r.recs) {
+            if (r.type == "WIRE" || r.type == "BUS") {
+                if (auto w = wires.find(S(rec, 1)); w != wires.end()) rec.arrVal[2].arrVal = w->second;
+            } else if (sch && r.type == "ATTR" && S(rec, 3) == "NET" && rec.arrVal[7].IsNull()) {
+                // a net name without a place stands at the start of its wire
+                if (auto w = wires.find(S(rec, 2)); w != wires.end() && !w->second.empty()) { rec.arrVal[7] = w->second[0].arrVal[0]; rec.arrVal[8] = w->second[0].arrVal[1]; }
+            }
+            recs.push_back(std::move(rec));
+        }
+    }
+    AddDocument(prj, std::move(recs), ids, name, Field(meta, "zIndex"));
+}
+
+// V3 text: a DOCHEAD line starts each document; a line replaces an earlier one with its id, or removes it when it has no fields
+inline bool AddV3Text(Project& prj, std::string_view sv, const std::vector<std::string>& rowIds, const std::string& title) {
+    std::vector<V3Row> rows;
+    std::unordered_map<std::string, size_t> at;
+    std::string type, uuid;
+    JVal meta;
+    size_t docs = 0;
+    auto finish = [&](bool last) {
+        if (!type.empty()) {
+            std::vector<std::string> ids;
+            if (!uuid.empty()) ids.push_back(uuid);
+            if (docs == 0 && last) ids.insert(ids.end(), rowIds.begin(), rowIds.end());
+            AddV3Document(prj, type, meta, rows, ids, title);
+            ++docs;
+        }
+        rows.clear();
+        at.clear();
+        meta = JVal{};
+    };
+    size_t pos = 0, lines = 0;
+    while (pos < sv.size() && ++lines < 4000000) {
+        size_t eol = sv.find_first_of("\r\n", pos);
+        if (eol == std::string_view::npos) eol = sv.size();
+        const std::string_view ln = ReaderText::TrimSv(sv.substr(pos, eol - pos));
+        pos = eol + 1;
+        if (ln.empty()) continue;
+        size_t p = 0;
+        JVal o, f;
+        if (!DetailEasyEda::ParseJsonValue(ln, p, 0, o) || o.kind != JVal::Kind::Object) { if (type.empty()) return false; continue; }
+        while (p < ln.size() && ln[p] == ' ') ++p;
+        if (ln.substr(p, 2) != "||") continue;
+        p += 2;
+        const bool fields = p < ln.size() && ln[p] != '|' && DetailEasyEda::ParseJsonValue(ln, p, 0, f) && f.kind == JVal::Kind::Object;
+        const std::string t = o.GetString("type");
+        if (t == "DOCHEAD") {
+            finish(false);
+            type = f.GetString("docType");
+            uuid = f.GetString("uuid");
+            continue;
+        }
+        if (type.empty()) return false;
+        if (t == "META") { if (fields) meta = std::move(f); continue; }
+        // an id is a name or a list written as text: ["PAD_NET", component, pad]
+        const JVal* idv = o.Find("id");
+        std::string id = idv ? AsText(*idv) : std::string();
+        std::vector<std::string> idList;
+        JVal list;
+        size_t q = 0;
+        if (idv && idv->kind == JVal::Kind::Array) list = *idv;
+        else if (!id.empty() && id[0] == '[') DetailEasyEda::ParseJsonValue(id, q, 0, list);
+        for (const auto& e : list.arrVal) idList.push_back(AsText(e));
+        if (id.empty()) { for (const auto& e : idList) id += e + "\n"; }
+        if (id.empty()) id = "\n" + std::to_string(lines);
+        V3Row row;
+        row.type = t;
+        row.ticket = Field(o, "ticket");
+        if (fields) ReadV3Row(type == "SCH" || type == "SCH_PAGE" || type == "SYMBOL", id, idList, f, row);
+        const auto ins = at.emplace(id, rows.size());
+        if (ins.second) rows.push_back(std::move(row));
+        else if (row.ticket >= rows[ins.first->second].ticket) rows[ins.first->second] = std::move(row);
+    }
+    finish(true);
+    return docs > 0;
+}
+
+// The documents in a text of either form
+inline bool AddText(Project& prj, std::string_view sv, const std::vector<std::string>& rowIds, const std::string& title, double order) {
+    while (!sv.empty() && (static_cast<unsigned char>(sv[0]) <= 0x20u)) sv.remove_prefix(1);
+    if (sv.empty()) return false;
+    if (sv[0] == '{') return sv.substr(0, 400).find("\"DOCHEAD\"") != std::string_view::npos && AddV3Text(prj, sv, rowIds, title);
+    std::vector<JVal> recs;
+    if (sv[0] != '[' || sv.substr(0, 40).find("\"DOCTYPE\"") == std::string_view::npos || !ReadRecords(sv, recs)) return false;
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < recs.size(); ++i) if (recs[i].arrVal[0].strVal == "DOCTYPE") starts.push_back(i);
+    starts.push_back(recs.size());
+    for (size_t k = 0; k + 1 < starts.size(); ++k) {
+        std::vector<JVal> doc(std::make_move_iterator(recs.begin() + static_cast<ptrdiff_t>(starts[k])), std::make_move_iterator(recs.begin() + static_cast<ptrdiff_t>(starts[k + 1])));
+        std::vector<std::string> ids;
+        if (doc.size() > 1 && S(doc[1], 0) == "HEAD" && doc[1].arrVal.size() > 1) if (const JVal* u = doc[1].arrVal[1].Find("uuid")) ids.push_back(AsText(*u));
+        if (starts.size() == 2) ids.insert(ids.end(), rowIds.begin(), rowIds.end());
+        AddDocument(prj, std::move(doc), ids, title, order);
+    }
+    return true;
+}
+
+inline bool FromBase64(std::string_view in, std::vector<uint8_t>& out) {
+    out.clear();
+    out.reserve(in.size() / 4 * 3 + 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (const char c : in) {
+        int v;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+' || c == '-') v = 62;
+        else if (c == '/' || c == '_') v = 63;
+        else if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
+        else return false;
+        acc = (acc << 6) | static_cast<uint32_t>(v);
+        if ((bits += 6) >= 8) { bits -= 8; out.push_back(static_cast<uint8_t>(acc >> bits)); acc &= (1u << bits) - 1u; }
+    }
+    return true;
+}
+
+// A database cell as the text of a document: as it is, gzip or zlib, or those in Base64
+inline bool CellText(const SqliteRows::Value& v, size_t& left, std::string& out) {
+    const uint8_t* p = v.kind == SqliteRows::Value::Kind::Text ? reinterpret_cast<const uint8_t*>(v.text.data()) : v.blob.data();
+    size_t n = v.kind == SqliteRows::Value::Kind::Text ? v.text.size() : v.blob.size();
+    if (n < 16) return false;
+    std::vector<uint8_t> raw, plain;
+    if (std::memcmp(p, "base64", 6) == 0 || std::memcmp(p, "H4sI", 4) == 0) {
+        const size_t skip = p[0] == 'b' ? 6 : 0;
+        if (!FromBase64({ reinterpret_cast<const char*>(p) + skip, n - skip }, raw) || raw.size() < 4) return false;
+        p = raw.data();
+        n = raw.size();
+    }
+    if (p[0] == 0x1F && p[1] == 0x8B) { if (!ZipDeflate::InflateGzip(p, n, plain, std::min<size_t>(left, 128u * 1024 * 1024)) || plain.empty()) return false; }
+    else if (p[0] == 0x78 && ((p[0] << 8) | p[1]) % 31 == 0) { if (!ZipDeflate::InflateZlib(p, n, plain, std::min<size_t>(left, 128u * 1024 * 1024)) || plain.empty()) return false; }
+    else if (p[0] == '[' || p[0] == '{') { if (n > left) return false; out.assign(reinterpret_cast<const char*>(p), n); left -= n; return true; }
+    else return false;
+    left -= std::min(left, plain.size());
+    out.assign(plain.begin(), plain.end());
+    return true;
+}
+
+// The documents and device attributes of a project database, whatever its tables are called
+inline bool AddDatabase(Project& prj, const uint8_t* data, size_t size) {
+    SqliteRows::Reader db;
+    if (!db.Init(data, size)) return false;
+    auto isId = [](const std::string& s) { return s.size() >= 16 && s.size() <= 40 && s.find_first_not_of("0123456789abcdefABCDEF-") == std::string::npos; };
+    double order = 0.0;
+    std::vector<std::string> ids;
+    std::string text;
+    for (const auto& t : db.Tables()) {
+        bool old = false;
+        for (const char* w : { "sqlite_", "history", "backup", "recycle", "trash", "deleted" }) if (t.name.find(w) != std::string::npos) old = true;
+        if (old) continue;
+        int cTitle = -1;
+        for (const char* w : { "display_title", "title", "display_name", "name" }) if (cTitle < 0) cTitle = t.Column(w);
+        const int cValue = t.Column("value");
+        db.WalkTable(t.root, [&](int64_t, const std::vector<SqliteRows::Value>& row) {
+            ids.clear();
+            for (const auto& c : row) if (isId(c.text)) ids.push_back(c.text);
+            const std::string title = (cTitle >= 0 && static_cast<size_t>(cTitle) < row.size()) ? row[static_cast<size_t>(cTitle)].text : std::string();
+            auto attr = [&](const std::string& key, const std::string& value) {
+                if (!value.empty()) for (const auto& id : ids) if (id != value) prj.deviceAttrs[id].emplace(key, value);
+            };
+            bool doc = false;
+            for (size_t i = 0; i < row.size(); ++i) {
+                const auto& c = row[i];
+                if (CellText(c, prj.textLeft, text)) {
+                    if (AddText(prj, text, ids, title, order)) { doc = true; order += 1.0; continue; }
+                    // the attributes of a device as an object, bare or under "attributes"
+                    if (ids.empty() || text[0] != '{' || text.size() > 1024 * 1024 || (text.find("\"Symbol\"") == std::string::npos && text.find("\"Footprint\"") == std::string::npos)) continue;
+                    size_t p = 0;
+                    JVal o;
+                    if (!DetailEasyEda::ParseJsonValue(text, p, 0, o)) continue;
+                    const JVal* at = o.Find("attributes");
+                    if (!at) at = &o;
+                    for (const auto& kv : at->objVal) attr(kv.first, AsText(kv.second));
+                    continue;
+                }
+                // or a row for each: key, value
+                for (const char* k : { "Symbol", "Footprint", "Value", "Manufacturer Part", "Supplier Footprint", "Global Net Name" }) if (c.text == k) {
+                    const size_t v = cValue >= 0 ? static_cast<size_t>(cValue) : i + 1;
+                    if (v < row.size() && v != i) attr(k, row[v].kind == SqliteRows::Value::Kind::Int ? std::to_string(row[v].i64) : row[v].text);
+                }
+                // or columns of their own
+                if (i < t.columns.size() && isId(c.text)) {
+                    if (t.columns[i].rfind("symbol", 0) == 0) attr("Symbol", c.text);
+                    else if (t.columns[i].rfind("footprint", 0) == 0) attr("Footprint", c.text);
+                }
+            }
+            if (!doc && !title.empty()) {
+                attr("Name", title);
+                if (prj.title.empty() && t.name.rfind("project", 0) == 0) prj.title = title;
+            }
+            return true;
+        });
+    }
+    return true;
+}
+
+// The first board that has something on it, else the sheets side by side, else what else there is
+inline bool EmitProject(Project& prj, const std::wstring& label, ParsedEdaBoard& out) {
+    auto byOrder = [](const Project::Page& a, const Project::Page& b) { return a.order < b.order; };
+    std::stable_sort(prj.boards.begin(), prj.boards.end(), byOrder);
+    std::stable_sort(prj.sheets.begin(), prj.sheets.end(), byOrder);
+    for (auto& page : prj.boards) {
+        BoardDoc d = ReadBoardDoc(page.recs, 0, page.recs.size());
+        if (d.comps.empty() && d.segs.empty() && d.pads.empty() && d.vias.empty() && d.areas.empty()) continue;
+        if (!EmitBoard(d, prj, out)) continue;
+        const std::string& title = prj.title.empty() ? page.title : prj.title;
+        out.formatTitle = L"EasyEDA Pro Project (" + label + L" — PCB" + (title.empty() ? std::wstring() : L": " + PathUtils::Utf8ToWide(title)) + L")";
+        return true;
+    }
+    float offX = 0.0f;
+    size_t sheets = 0;
+    NetIds nets;
+    for (const auto& page : prj.sheets) {
+        if (sheets >= 64) break;
+        offX = EmitSheet(page.recs, prj, offX, nets, out) + 15.0f;
+        ++sheets;
+    }
+    if (sheets > 0) {
+        out.kind = EdaDocKind::KiCadSch;
+        out.netCount = nets.ids.size();
+        out.formatTitle = L"EasyEDA Pro Project (" + label + L" — " + std::to_wstring(sheets) + L" Schematic Sheet" + (sheets > 1 ? L"s)" : L")");
+        return !out.traces.empty() || !out.components.empty();
+    }
+    if (!prj.footprints.empty()) return EmitBoard(prj.footprints.front(), prj, out);
+    return !prj.symbols.empty() && EmitSymbol(prj.symbols.front(), out);
+}
+
+} // namespace DetailEasyEdaPro
+
+inline bool ParseEasyEdaProFile(const uint8_t* data, size_t size, const std::wstring& ext, ParsedEdaBoard& out) {
+    using namespace DetailEasyEdaPro;
+    if (!data || size < 16 || size > size_t(256) * 1024 * 1024) return false;
+    Project prj;
+
+    // 1. A ZIP: project.json with the documents by uuid (.epro), or V3 texts (.epro2)
+    if (ext == L".epro" || ext == L".epro2" || (size >= 22 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4)) {
+        std::vector<ZipDeflate::ArchiveItemMeta> entries;
+        if (!ZipDeflate::ListZipEntriesFromMemory(data, size, entries) || entries.empty()) return false;
+        auto extract = [&](const ZipDeflate::ArchiveItemMeta& e, std::string& text) {
             std::vector<uint8_t> b;
-            const auto it = byPath.find(name);
-            if (it == byPath.end() || !ZipDeflate::ExtractZipEntryFromMemory(data, size, *it->second, b) || b.empty()) return false;
+            if (e.uncompressedSize > prj.textLeft || !ZipDeflate::ExtractZipEntryFromMemory(data, size, e, b) || b.empty()) return false;
+            prj.textLeft -= std::min(prj.textLeft, b.size());
             text.assign(b.begin(), b.end());
             return true;
         };
-        auto baseName = [](const std::string& path) {
-            const size_t sl = path.find_last_of("/\\");
-            const std::string f = (sl == std::string::npos) ? path : path.substr(sl + 1);
-            return f.substr(0, f.find('.'));
-        };
-        std::vector<std::string> epcbPaths, eschPaths, efooPaths, esymPaths;
-        Project prj;
-        std::string projTitle;
-        JVal root;
-        for (const auto& ze : zEntries) {
-            if (ze.isDirectory) continue;
-            const std::string p = PathUtils::WideToUtf8(ze.pathInArchive);
-            byPath[p] = &ze;
-            const std::wstring low = PathUtils::ToLower(ze.pathInArchive);
-            const std::wstring e5 = low.size() > 5 ? low.substr(low.size() - 5) : std::wstring();
-            if (e5 == L".epcb") epcbPaths.push_back(p);
-            else if (e5 == L".esch") eschPaths.push_back(p);
-            else if (e5 == L".efoo") efooPaths.push_back(p);
-            else if (e5 == L".esym") esymPaths.push_back(p);
-            else if (low == L"project.json") {
-                std::string text;
-                size_t at = 0;
-                if (!extract(p, text) || !DetailEasyEda::ParseJsonValue(text, at, 0, root) || root.kind != JVal::Kind::Object) root = JVal{};
-            }
-        }
-        if (epcbPaths.empty() && eschPaths.empty()) return false;
         auto text = [](const JVal* v) { return v ? AsText(*v) : std::string(); };
-        if (root.kind == JVal::Kind::Object) {
-            projTitle = text(root.Find("title"));
-            if (const JVal* devs = root.Find("devices"); devs && devs->kind == JVal::Kind::Object) {
-                for (const auto& dv : devs->objVal) {
-                    auto& m = prj.deviceAttrs[dv.first];
-                    if (const JVal* at = dv.second.Find("attributes"); at && at->kind == JVal::Kind::Object) for (const auto& kv : at->objVal) m[kv.first] = AsText(kv.second);
-                }
-            }
+        std::string t, firstPcb;
+        JVal root;
+        for (const auto& e : entries) {
+            const std::wstring low = PathUtils::ToLower(e.pathInArchive);
+            size_t p = 0;
+            if (!e.isDirectory && (low == L"project.json" || low == L"project2.json") && extract(e, t) && DetailEasyEda::ParseJsonValue(t, p, 0, root) && root.kind == JVal::Kind::Object) break;
+            root = JVal{};
         }
-
-        if (!epcbPaths.empty()) {
-            // the first board's PCB, and that PCB's own title
-            size_t pick = 0;
-            if (const JVal* boards = root.Find("boards"); boards && boards->kind == JVal::Kind::Object && !boards->objVal.empty()) {
-                const std::string want = text(boards->objVal.begin()->second.Find("pcb"));
-                for (size_t i = 0; i < epcbPaths.size(); ++i) if (!want.empty() && baseName(epcbPaths[i]) == want) pick = i;
-            }
-            if (const JVal* pcbs = root.Find("pcbs"); projTitle.empty() && pcbs && pcbs->kind == JVal::Kind::Object) {
-                if (const JVal* p = pcbs->Find(baseName(epcbPaths[pick]))) projTitle = (p->kind == JVal::Kind::Object) ? text(p->Find("title")) : AsText(*p);
-            }
-            std::string t;
-            for (size_t i = 0; i < efooPaths.size() && i < 4000; ++i) {
-                std::vector<JVal> recs;
-                if (extract(efooPaths[i], t) && ReadRecords(t, recs)) prj.footprints[baseName(efooPaths[i])] = ReadBoardDoc(recs, 0, recs.size());
-            }
-            if (!extract(epcbPaths[pick], t) || !EmitBoardText(t, prj, out)) return false;
-            out.formatTitle = L"EasyEDA Pro Project (.epro — PCB";
-            if (!projTitle.empty()) out.formatTitle += L": " + PathUtils::Utf8ToWide(projTitle);
-            out.formatTitle += L")";
-            return true;
+        prj.title = text(root.Find("title"));
+        if (const JVal* devs = root.Find("devices"); devs && devs->kind == JVal::Kind::Object) for (const auto& dv : devs->objVal) {
+            auto& m = prj.deviceAttrs[dv.first];
+            if (const JVal* at = dv.second.Find("attributes"); at && at->kind == JVal::Kind::Object) for (const auto& kv : at->objVal) m[kv.first] = AsText(kv.second);
         }
-
-        std::string t;
-        for (size_t i = 0; i < esymPaths.size() && i < 4000; ++i) {
-            std::vector<JVal> recs;
-            if (extract(esymPaths[i], t) && ReadRecords(t, recs)) prj.symbols[baseName(esymPaths[i])] = ReadSymbol(recs);
+        if (const JVal* boards = root.Find("boards"); boards && boards->kind == JVal::Kind::Object && !boards->objVal.empty()) firstPcb = text(boards->objVal.begin()->second.Find("pcb"));
+        const JVal* pcbs = root.Find("pcbs");
+        double order = 0.0;
+        for (const auto& e : entries) {
+            if (e.isDirectory) continue;
+            const std::string path = PathUtils::WideToUtf8(e.pathInArchive);
+            const size_t sl = path.find_last_of("/\\"), dot = path.rfind('.');
+            const std::string name = path.substr(sl == std::string::npos ? 0 : sl + 1), id = name.substr(0, name.find('.'));
+            const std::string kind = dot == std::string::npos ? std::string() : path.substr(dot);
+            if ((kind != ".epcb" && kind != ".esch" && kind != ".efoo" && kind != ".esym" && kind != ".epru") || !extract(e, t)) continue;
+            std::string title;
+            if (kind == ".epcb" && pcbs) if (const JVal* p = pcbs->Find(id)) title = (p->kind == JVal::Kind::Object) ? text(p->Find("title")) : AsText(*p);
+            order += 1.0;
+            AddText(prj, t, { id }, title, (!firstPcb.empty() && id == firstPcb) ? 0.0 : order);
         }
-        float offX = 0.0f;
-        size_t sheetsOk = 0;
-        NetIds nets;
-        for (size_t i = 0; i < eschPaths.size() && i < 24; ++i) {
-            std::vector<JVal> recs;
-            if (!extract(eschPaths[i], t) || !ReadRecords(t, recs)) continue;
-            offX = EmitSheet(recs, prj, offX, nets, out) + 15.0f;
-            ++sheetsOk;
-        }
-        if (sheetsOk == 0) return false;
-        out.kind = EdaDocKind::KiCadSch;
-        out.netCount = nets.ids.size();
-        out.formatTitle = L"EasyEDA Pro Project (.epro — " + std::to_wstring(sheetsOk) + L" Schematic Sheet" + (sheetsOk > 1 ? L"s)" : L")");
-        return !out.traces.empty() || !out.components.empty();
+        if (prj.boards.empty() && prj.sheets.empty()) return false;
+        return EmitProject(prj, ext.empty() ? std::wstring(L".epro") : ext, out);
     }
 
+    // 2. A database
+    if (std::memcmp(data, "SQLite format 3\0", 16) == 0) return AddDatabase(prj, data, size) && EmitProject(prj, ext.empty() ? std::wstring(L".eprj") : ext, out);
+
+    // 3. A text: a V3 one with its documents, or one V2 document, whose parts show without the footprints or symbols of their project
     std::string_view sv(reinterpret_cast<const char*>(data), size);
-
-    // 2. EasyEDA Pro .eprj project manifest JSON
-    if (ext == L".eprj") {
-        if (!DetailEasyEda::IsBalancedJsonText(sv)) return false;
-        size_t p = 0;
-        DetailEasyEda::JVal root;
-        if (!DetailEasyEda::ParseJsonValue(sv, p, 0, root) || root.kind != DetailEasyEda::JVal::Kind::Object) return false;
-        const auto* boards = root.Find("boards");
-        const auto* schs   = root.Find("schematics");
-        if (!boards && !schs && !root.Find("config")) return false;
-
-        // Try loading companion PCB/*.epcb from disk if present alongside .eprj
-        if (!fullPath.empty()) {
-            std::vector<std::wstring> epcbFiles;
-            ListCompanionFilesByExt(fullPath, ".epcb", 4u, epcbFiles);
-            for (const auto& epcbFile : epcbFiles) {
-                std::vector<uint8_t> eb;
-                if (PathUtils::ReadFileBytes(epcbFile, 16 * 1024 * 1024, eb) && !eb.empty()) {
-                    std::string_view esv(reinterpret_cast<const char*>(eb.data()), eb.size());
-                    if (ParseEasyEdaProJsonLines(esv, out)) {
-                        out.formatTitle = L"EasyEDA Pro Project (.eprj + .epcb)";
-                        return true;
-                    }
-                }
-            }
-        }
-
-        // Render structured project hierarchy card diagram from .eprj manifest
-        std::string title;
-        if (const auto* t = root.Find("title"); t && t->kind == DetailEasyEda::JVal::Kind::String) title = t->strVal;
-        out.kind = EdaDocKind::KiCadSch;
-        out.formatTitle = L"EasyEDA Pro Project Manifest (.eprj" + (title.empty() ? std::wstring(L")") : (L" — " + PathUtils::Utf8ToWide(title) + L")"));
-
-        float y = 20.0f;
-        size_t nodeCnt = 0;
-        auto addProjBlock = [&](const std::string& kindTag, const std::string& itemName) {
-            float x0 = 0.0f, x1 = 44.0f, y0 = y - 3.5f, y1 = y + 3.5f;
-            out.traces.push_back({ x0, y0, x1, y0, 0.25f, EdaLayerId::SchSymbol, 0 });
-            out.traces.push_back({ x1, y0, x1, y1, 0.25f, EdaLayerId::SchSymbol, 0 });
-            out.traces.push_back({ x1, y1, x0, y1, 0.25f, EdaLayerId::SchSymbol, 0 });
-            out.traces.push_back({ x0, y1, x0, y0, 0.25f, EdaLayerId::SchSymbol, 0 });
-            out.labels.push_back({ x0 + 1.5f, y, 1.0f, EdaLayerId::SchLabel, PathUtils::Utf8ToWide("[" + kindTag + "] " + itemName) });
-            EdaComponent3D c;
-            c.refDes = PathUtils::Utf8ToWide(kindTag + std::to_string(nodeCnt + 1));
-            c.value = PathUtils::Utf8ToWide(itemName);
-            c.footprint = PathUtils::Utf8ToWide(kindTag);
-            c.x = 22.0f; c.y = y; c.widthMm = 44.0f; c.lengthMm = 7.0f;
-            out.components.push_back(std::move(c));
-            y -= 10.0f;
-            ++nodeCnt;
-        };
-        if (boards && boards->kind == DetailEasyEda::JVal::Kind::Object) {
-            for (const auto& kv : boards->objVal) addProjBlock("PCB", kv.first);
-        }
-        if (schs && schs->kind == DetailEasyEda::JVal::Kind::Object) {
-            for (const auto& kv : schs->objVal) addProjBlock("SCH", kv.first);
-        }
-        if (nodeCnt == 0) return false;
-        out.netCount = nodeCnt;
-        return true;
-    }
-
-    // 3. EasyEDA Pro JSON-Lines (.epcb, .esch, .esym, .efoo)
-    if (ext == L".epcb" || ext == L".esch" || ext == L".esym" || ext == L".efoo" ||
-        sv.find("[\"DOCTYPE\"") != std::string_view::npos || sv.find("[ \"DOCTYPE\"") != std::string_view::npos) {
-        return ParseEasyEdaProJsonLines(sv, out);
-    }
-    return false;
+    if (!AddText(prj, sv, {}, {}, 0.0)) return false;
+    const bool v3 = ReaderText::TrimSv(sv.substr(0, 400)).substr(0, 1) == "{";
+    if (!EmitProject(prj, v3 ? L".epru" : ext, out)) return false;
+    if (!v3 && !prj.boards.empty()) out.formatTitle = L"EasyEDA Pro 3D PCB (.epcb)";
+    if (!v3 && prj.boards.empty() && !prj.sheets.empty()) out.formatTitle = L"EasyEDA Pro Schematic (.esch)";
+    return true;
 }
 
 } // namespace Formats

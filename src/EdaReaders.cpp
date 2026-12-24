@@ -196,11 +196,11 @@ E2_EDA_DISPATCH_NOINLINE bool DispatchEdaEnterpriseBoard(
         return false;
     }
     if (ext == L".epro" || ext == L".eprj" || ext == L".epcb" || ext == L".esch" ||
-        ext == L".esym" || ext == L".efoo")
-        return Formats::ParseEasyEdaProFile(data, size, fullPath, ext, outBoard);
+        ext == L".esym" || ext == L".efoo" || ext == L".epro2" || ext == L".eprj2" || ext == L".epru")
+        return Formats::ParseEasyEdaProFile(data, size, ext, outBoard);
     if (ext == L".json")
         return Formats::ParseEasyEdaStdJsonFile(data, size, outBoard) ||
-               Formats::ParseEasyEdaProFile(data, size, fullPath, ext, outBoard);
+               Formats::ParseEasyEdaProFile(data, size, ext, outBoard);
     if (ext == L".hyp")
         return Formats::ParseHyperLynxPcbBoard(sv, outBoard);
 
@@ -253,6 +253,7 @@ bool IsEdaExtension(const std::wstring& extLower) {
            extLower == L".raw"       || extLower == L".tr0"       || extLower == L".ac0"       || extLower == L".sw0"  ||
            extLower == L".epro"      || extLower == L".eprj"      || extLower == L".epcb"      || extLower == L".esch" ||
            extLower == L".esym"      || extLower == L".efoo"      || extLower == L".json"      ||
+           extLower == L".epro2"     || extLower == L".eprj2"     || extLower == L".epru"      ||
            extLower == L".edif"      || extLower == L".edn"       || extLower == L".blif"      || extLower == L".eblif"||
            extLower == L".aig"       || extLower == L".aag"       || extLower == L".lib"       || extLower == L".sdf"  ||
            extLower == L".tdms"      || extLower == L".tgz"       || extLower == L".fzz"       || extLower == L".fzpz" ||
@@ -301,11 +302,13 @@ bool InspectEdaFile(const std::wstring& fullPath, ParsedEdaBoard& outBoard) try 
     outBoard.filePath = fullPath;
 
     std::vector<uint8_t> raw;
-    if (!PathUtils::ReadFileBytes(fullPath, 32 * 1024 * 1024, raw) || raw.empty()) {
+    std::wstring ext = PathUtils::GetExtension(fullPath);
+    // whole projects with every library part they use
+    const bool project = ext == L".epro" || ext == L".epro2" || ext == L".eprj" || ext == L".eprj2" || ext == L".epru";
+    if (!PathUtils::ReadFileBytes(fullPath, (project ? size_t(256) : size_t(32)) * 1024 * 1024, raw) || raw.empty()) {
         return false;
     }
 
-    std::wstring ext = PathUtils::GetExtension(fullPath);
     std::string_view sv(reinterpret_cast<const char*>(raw.data()), raw.size());
 
     if (ext == L".dxf") {

@@ -1,0 +1,45 @@
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","client":"0","uuid":"5b00000000000001","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"CH340N"}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"PART","id":"pt3","ticket":4}||{"title":"CH340N.1","BBOX":[-60,-30,60,30]}|
+{"type":"RECT","id":"e1","ticket":5}||{"partId":"pt3","dotX1":-40,"dotY1":-30,"dotX2":40,"dotY2":30,"radiusX":0,"radiusY":0}|
+{"type":"ARC","id":"e2","ticket":6}||{"partId":"pt3","startX":-10,"startY":-30,"referX":0,"referY":-20,"endX":10,"endY":-30}|
+{"type":"PIN","id":"p1","ticket":7}||{"partId":"pt3","x":-60,"y":-20,"length":20,"rotation":0,"pinShape":"NONE"}|
+{"type":"ATTR","id":"a1","ticket":8}||{"parentId":"p1","key":"NAME","value":"VCC","keyVisible":false,"valueVisible":true,"x":-38,"y":-20,"rotation":0,"partId":"pt3"}|
+{"type":"ATTR","id":"a2","ticket":9}||{"parentId":"p1","key":"NUMBER","value":"5","keyVisible":false,"valueVisible":true,"x":-45,"y":-20,"rotation":0,"partId":"pt3"}|
+{"type":"PIN","id":"p2","ticket":10}||{"partId":"pt3","x":60,"y":-20,"length":20,"rotation":180,"pinShape":"NONE"}|
+{"type":"ATTR","id":"a3","ticket":11}||{"parentId":"p2","key":"NAME","value":"TXD","keyVisible":false,"valueVisible":true,"x":38,"y":-20,"rotation":0,"partId":"pt3"}|
+{"type":"LINE","id":"gone","ticket":12}|||
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","client":"0","uuid":"5b00000000000003","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"GND"}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"PART","id":"pt3","ticket":4}||{"title":"GND.1","BBOX":[-10,-20,10,0]}|
+{"type":"POLY","id":"e1","ticket":5}||{"partId":"pt3","points":[{"x":-10,"y":10},{"x":10,"y":10}],"closed":false}|
+{"type":"PIN","id":"p1","ticket":6}||{"partId":"pt3","x":0,"y":0,"length":10,"rotation":270,"pinShape":"NONE"}|
+{"type":"LINE","id":"gone","ticket":7}|||
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","client":"0","uuid":"5e00000000000001","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"P1"}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"COMPONENT","id":"e1","ticket":4}||{"name":"CH340N.1","partId":"CH340N.1","x":300,"y":-250,"rotation":90,"isMirror":true,"attrs":{},"zIndex":1}|
+{"type":"ATTR","id":"e2","ticket":5}||{"parentId":"e1","key":"Designator","value":"U1","keyVisible":false,"valueVisible":true,"x":290,"y":-330,"rotation":0,"partId":""}|
+{"type":"ATTR","id":"e3","ticket":6}||{"parentId":"e1","key":"Device","value":"d1a0000000000001","keyVisible":false,"valueVisible":false,"x":null,"y":null,"rotation":0,"partId":""}|
+{"type":"COMPONENT","id":"e4","ticket":7}||{"name":"GND.1","partId":"GND.1","x":400,"y":-100,"rotation":0,"isMirror":false,"attrs":{},"zIndex":1}|
+{"type":"ATTR","id":"e5","ticket":8}||{"parentId":"e4","key":"Device","value":"d3a0000000000003","keyVisible":false,"valueVisible":false,"x":null,"y":null,"rotation":0,"partId":""}|
+{"type":"WIRE","id":"e6","ticket":9}||{"zIndex":2}|
+{"type":"LINE","id":"e6l0","ticket":10}||{"lineGroup":"e6","startX":320,"startY":-190,"endX":320,"endY":-100}|
+{"type":"LINE","id":"e6l1","ticket":11}||{"lineGroup":"e6","startX":320,"startY":-100,"endX":400,"endY":-100}|
+{"type":"ATTR","id":"e7","ticket":12}||{"parentId":"e6","key":"NET","value":"GND","keyVisible":false,"valueVisible":true,"x":350,"y":-100,"rotation":0,"partId":""}|
+{"type":"TEXT","id":"e8","ticket":13}||{"x":300,"y":-400,"rotation":0,"value":"USB to UART"}|
+{"type":"LINE","id":"gone","ticket":14}|||
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"DEVICE","client":"0","uuid":"d1a0000000000001","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"CH340N","attributes":{"Symbol":"5b00000000000001","Footprint":"f000000000000001","Designator":"U?","Manufacturer Part":"CH340N"}}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"LINE","id":"gone","ticket":4}|||
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"DEVICE","client":"0","uuid":"d2a0000000000002","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"LED","attributes":{"Symbol":"5b00000000000009","Footprint":"f000000000000002","Value":"GREEN"}}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"LINE","id":"gone","ticket":4}|||
+{"type":"DOCHEAD","id":"DOCHEAD","ticket":1}||{"docType":"DEVICE","client":"0","uuid":"d3a0000000000003","updateTime":0,"version":"1"}|
+{"type":"META","id":"META","ticket":2}||{"title":"Ground","attributes":{"Symbol":"5b00000000000003","Global Net Name":"GND"}}|
+{"type":"LINE","id":"gone","ticket":3}||{"layerId":1,"startX":0,"startY":0,"endX":999,"endY":999,"width":50,"netName":""}|
+{"type":"LINE","id":"gone","ticket":4}|||

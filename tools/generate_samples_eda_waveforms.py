@@ -1953,6 +1953,116 @@ def gen_domain_fritzing(out_dir: Path):
     write_zip("fritzing_sensor_shield.fzz", part + [("sensor_shield.fz", fz)])
     write_zip("fritzing_bme280_part.fzpz", part)
 
+def easyeda_v3(kind, recs, uuid, meta):
+    """The V2 records of a document as V3 rows: {type, id, ticket}||{named fields}|, y downwards on sheets and in symbols."""
+    sch = kind in ("SCH", "SCH_PAGE", "SYMBOL")
+    rows, tick = [], [0]
+
+    def row(rtype, rid, fields):
+        tick[0] += 1
+        outer = {"type": rtype, "id": rid, "ticket": tick[0]}
+        rows.append(json.dumps(outer, separators=(",", ":")) + "||" + ("" if fields is None else json.dumps(fields, separators=(",", ":"))) + "|")
+
+    def listed(*items):
+        return json.dumps(list(items), separators=(",", ":"))
+
+    def neg(v):
+        return None if v is None else -v
+
+    row("DOCHEAD", "DOCHEAD", {"docType": kind, "client": "0", "uuid": uuid, "updateTime": 0, "version": "1"})
+    row("META", "META", meta)
+    part = ""
+    row("LINE", "gone", {"layerId": 1, "startX": 0, "startY": 0, "endX": 999, "endY": 999, "width": 50, "netName": ""})
+    for r in recs:
+        t = r[0]
+        if t in ("DOCTYPE", "HEAD", "LINESTYLE"):
+            continue
+        if sch:
+            if t == "PART":
+                part = "pt" + str(len(rows))
+                row(t, part, {"title": r[1], "BBOX": r[2]["BBOX"]})
+            elif t == "COMPONENT":
+                row(t, r[1], {"name": r[2], "partId": r[2], "x": r[3], "y": neg(r[4]), "rotation": r[5], "isMirror": bool(r[6]), "attrs": {}, "zIndex": 1})
+            elif t == "ATTR":
+                row(t, r[1], {"parentId": r[2], "key": r[3], "value": r[4], "keyVisible": r[5], "valueVisible": r[6], "x": r[7], "y": neg(r[8]), "rotation": r[9], "partId": part})
+            elif t == "WIRE":
+                row(t, r[1], {"zIndex": 2})
+                for k, pl in enumerate(r[2]):
+                    row("LINE", f"{r[1]}l{k}", {"lineGroup": r[1], "startX": pl[0], "startY": neg(pl[1]), "endX": pl[2], "endY": neg(pl[3])})
+            elif t == "RECT":
+                row(t, r[1], {"partId": part, "dotX1": r[2], "dotY1": neg(r[3]), "dotX2": r[4], "dotY2": neg(r[5]), "radiusX": 0, "radiusY": 0})
+            elif t == "ARC":
+                row(t, r[1], {"partId": part, "startX": r[2], "startY": neg(r[3]), "referX": r[4], "referY": neg(r[5]), "endX": r[6], "endY": neg(r[7])})
+            elif t == "POLY":
+                row(t, r[1], {"partId": part, "points": [{"x": r[2][i], "y": -r[2][i + 1]} for i in range(0, len(r[2]), 2)], "closed": False})
+            elif t == "PIN":
+                row(t, r[1], {"partId": part, "x": r[4], "y": neg(r[5]), "length": r[6], "rotation": r[7], "pinShape": "NONE"})
+            elif t == "TEXT":
+                row(t, r[1], {"x": r[2], "y": neg(r[3]), "rotation": r[4], "value": r[5]})
+            else:
+                raise ValueError(t)
+        elif t == "CANVAS":
+            row(t, t, {"originX": r[1], "originY": r[2], "unit": r[3]})
+        elif t == "LAYER":
+            row(t, listed(t, r[1]), {"layerId": r[1], "layerType": r[2], "layerName": r[3], "use": True})
+        elif t == "NET":
+            row(t, listed(t, r[1]), {"netType": None, "retLineHidden": False})
+        elif t == "PAD_NET":
+            row(t, listed(t, r[1], r[2]), {"padNet": r[3]})
+        elif t == "POLY":
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "width": r[5], "path": r[6]})
+        elif t == "PAD":
+            hole = None if not r[9] else {"holeType": r[9][0], "width": r[9][1], "height": r[9][2]}
+            shape = {"padType": r[10][0], "width": r[10][1], "height": r[10][2]}
+            if r[10][0] == "RECT":
+                shape["radius"] = r[10][3]
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "num": r[5], "centerX": r[6], "centerY": r[7], "padAngle": r[8], "hole": hole, "defaultPad": shape, "plated": True})
+        elif t == "LINE":
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "startX": 1, "startY": 2, "endX": 3, "endY": 4, "width": 5})
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "startX": r[5], "startY": r[6], "endX": r[7], "endY": r[8], "width": r[9]})
+        elif t == "ARC":
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "startX": r[5], "startY": r[6], "endX": r[7], "endY": r[8], "angle": r[9], "width": r[10]})
+        elif t == "VIA":
+            row(t, r[1], {"netName": r[3], "centerX": r[5], "centerY": r[6], "holeDiameter": r[7], "viaDiameter": r[8]})
+        elif t == "FILL":
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "path": r[7]})
+        elif t == "POURED":
+            row(t, listed(t, r[2]), {"pourFill": [{"id": r[1], "strokeWidth": r[3], "fill": r[4], "path": r[5]}]})
+        elif t == "POUR":
+            row(t, r[1], {"netName": r[3], "layerId": r[4], "pourType": "SOLID", "order": r[7], "path": r[8]})
+        elif t == "COMPONENT":
+            row(t, r[1], {"layerId": r[3], "x": r[4], "y": r[5], "angle": r[6], "attrs": r[7]})
+        elif t == "ATTR":
+            row(t, r[1], {"parentId": r[3], "layerId": r[4], "x": r[5], "y": r[6], "key": r[7], "value": r[8], "keyVisible": bool(r[9]), "valueVisible": bool(r[10])})
+        elif t == "STRING":
+            row(t, r[1], {"layerId": r[3], "x": r[4], "y": r[5], "text": r[6], "fontSize": r[8]})
+        else:
+            raise ValueError(t)
+    row("LINE", "gone", None)
+    return "\n".join(rows) + "\n"
+
+def easyeda_db(path: Path, title, docs, devices):
+    """An .eprj database. How the editor names its tables is not published; the reader does not go by these names."""
+    import sqlite3
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE projects (uuid TEXT PRIMARY KEY, title TEXT, introduction TEXT);
+        CREATE TABLE documents (uuid TEXT PRIMARY KEY, title TEXT, docType INTEGER, project_uuid TEXT, dataStr TEXT);
+        CREATE TABLE devices (uuid TEXT PRIMARY KEY, title TEXT, project_uuid TEXT);
+        CREATE TABLE attributes (id INTEGER PRIMARY KEY, device_uuid TEXT, key TEXT, value TEXT);""")
+    prj = "aa00000000000001"
+    db.execute("INSERT INTO projects VALUES (?,?,'')", (prj, title))
+    for uuid, name, kind, data in docs:
+        packed = "base64" + _b64_legacy.b64encode(_gzip_legacy.compress(data, 9, mtime=0)).decode("ascii")
+        db.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (uuid, name, kind, prj, packed))
+    for uuid, dev in devices.items():
+        db.execute("INSERT INTO devices VALUES (?,?,?)", (uuid, dev["title"], prj))
+        for key, value in dev["attributes"].items():
+            db.execute("INSERT INTO attributes (device_uuid, key, value) VALUES (?,?,?)", (uuid, key, value))
+    db.commit()
+    db.close()
+
 def gen_domain_easyeda_pro(out_dir: Path):
     """EasyEDA Pro: one JSON array per line; files in the .epro ZIP are found by uuid through project.json's devices."""
     def doc(recs):
@@ -2059,6 +2169,20 @@ def gen_domain_easyeda_pro(out_dir: Path):
     write_zip("jlcpcb_pro_sheets.epro", [("project.json", proj_bytes)] + symbols + sheet)
     (out_dir / "jlcpcb_pro_board.epcb").write_bytes(doc(pcb))
     (out_dir / "jlcpcb_pro_sheet.esch").write_bytes(doc(sch))
+
+    # the same project as a database, and in the V3 form: one text for each document, or all in one
+    title = "CH340N_USB_UART_Pro"
+    boards = [("bc00000000000001", title, "PCB", pcb), ("f000000000000001", "SOP-8", "FOOTPRINT", fp_sop8), ("f000000000000002", "LED0603", "FOOTPRINT", fp_led)]
+    sheets = [("5b00000000000001", "CH340N", "SYMBOL", sym), ("5b00000000000003", "GND", "SYMBOL", sym_gnd), ("5e00000000000001", "P1", "SCH", sch)]
+    easyeda_db(out_dir / "jlcpcb_pro_project.eprj", title, [(u, n, k, doc(r)) for u, n, k, r in sheets + boards], project["devices"])
+    device_docs = [easyeda_v3("DEVICE", [], u, {"title": d["title"], "attributes": d["attributes"]}) for u, d in project["devices"].items()]
+
+    def v3(docs):
+        return [(u, easyeda_v3("SCH_PAGE" if k == "SCH" else k, r, u, {"title": n})) for u, n, k, r in docs]
+
+    write_zip("jlcpcb_pro_project_v3.epro2", [("project2.json", json.dumps({"title": title}).encode("utf-8"))] +
+              [(f"{u}.epru", t.encode("utf-8")) for u, t in v3(sheets + boards)] + [("devices.epru", "".join(device_docs).encode("utf-8"))])
+    (out_dir / "jlcpcb_pro_sheets_v3.epru").write_bytes(("".join(t for _, t in v3(sheets)) + "".join(device_docs)).encode("utf-8"))
 
 def gen_domain_magic_mag(out_dir: Path):
     text = """magic
