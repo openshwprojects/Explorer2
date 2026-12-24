@@ -4718,6 +4718,104 @@ void RunFormatTestsArchives(TestCounter& tc) {
     }
 
     // ------------------------------------------------------------------------
+    // Test 15.7b: LZMA-alone streams (.lzma, .tlz) and lzip (.lz, several members, .tar.lz)
+    // ------------------------------------------------------------------------
+    {
+        // Written by liblzma (FORMAT_ALONE): 13-byte header with the size unknown, stream closed by an end marker
+        static const uint8_t kLzmaAloneEos[] = {
+            0x5D, 0x00, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x26, 0x1E, 0x89, 0x27,
+            0x31, 0x1B, 0x19, 0xC3, 0x86, 0x1B, 0x40, 0x88, 0x39, 0x12, 0xED, 0xF3, 0x1D, 0xFC, 0x9B, 0xC7, 0x45, 0x27,
+            0xC4, 0x4D, 0xD8, 0xE5, 0x14, 0x91, 0xF6, 0xF4, 0x74, 0xC0, 0x3F, 0x2F, 0x5D, 0xEA, 0xD6, 0x94, 0xCB, 0x67,
+            0xDC, 0xC4, 0x39, 0xBA, 0xB1, 0x8B, 0x46, 0x42, 0xB0, 0xEF, 0xC9, 0x33, 0xFF, 0xFF, 0xF5, 0x2A, 0x84, 0x00,
+        };
+        const std::string want = "Lzip and LZMA-alone payload: repeated phrase repeated phrase repeated phrase!\n";
+        const std::vector<uint8_t> lzmaEos(kLzmaAloneEos, kLzmaAloneEos + sizeof(kLzmaAloneEos));
+
+        // The same stream as one lzip member: header (dictionary 2^16), stream, CRC-32, data size, member size
+        std::vector<uint8_t> lzMember = { 'L', 'Z', 'I', 'P', 1, 16 };
+        lzMember.insert(lzMember.end(), lzmaEos.begin() + 13, lzmaEos.end());
+        AppendU32LE(lzMember, Checksum::Crc32(reinterpret_cast<const uint8_t*>(want.data()), want.size()));
+        AppendU64LE(lzMember, want.size());
+        AppendU64LE(lzMember, lzMember.size() + 8);
+        std::vector<uint8_t> lzTwoMembers = lzMember;
+        lzTwoMembers.insert(lzTwoMembers.end(), lzMember.begin(), lzMember.end());
+
+        // A tarball in an LZMA-alone stream that states its size and has no end marker
+        auto innerTar = BuildPosixTar({
+            { "pkg/manifest.json", "{\"name\":\"explorer2\",\"ok\":true}\n" },
+            { "pkg/src/main.cpp",  "int main() { return 0; }\n" }
+        });
+        std::vector<uint8_t> tlz = { 0x5D };
+        AppendU32LE(tlz, 1u << 24);
+        AppendU64LE(tlz, innerTar.size());
+        const auto tarPacked = EncodeTestLzma1Raw(innerTar.data(), innerTar.size());
+        tlz.insert(tlz.end(), tarPacked.begin(), tarPacked.end());
+
+        auto put = [&](const wchar_t* name, const std::vector<uint8_t>& b) {
+            std::wstring p = baseDir + L"\\" + name;
+            PathUtils::WriteFileBytes(p, b.data(), b.size());
+            return p;
+        };
+        auto singleOk = [&](const std::wstring& path, const std::wstring& inner, const std::string& wantText, const wchar_t* formatName) {
+            ArchiveSummaryInfo info;
+            std::vector<uint8_t> got;
+            return ArchiveExplorer::InspectArchiveFile(path, info) && info.valid && info.entries.size() == 1 &&
+                   info.formatName == formatName && info.entries[0].uncompressedSize == wantText.size() &&
+                   ArchiveExplorer::ExtractSingleEntryToMemory(path, inner, got) && BytesMatchStr(got, wantText);
+        };
+        auto tarOk = [&](const std::wstring& path, const wchar_t* formatName) {
+            ArchiveSummaryInfo info;
+            std::vector<uint8_t> got;
+            return ArchiveExplorer::InspectArchiveFile(path, info) && info.valid && info.entries.size() == 2 &&
+                   info.formatName == formatName && FindEntryCI(info, L"pkg/src/main.cpp") != nullptr &&
+                   ArchiveExplorer::ExtractSingleEntryToMemory(path, L"pkg/src/main.cpp", got) &&
+                   BytesMatchStr(got, "int main() { return 0; }\n");
+        };
+        auto rejected = [&](const std::wstring& path) {
+            ArchiveSummaryInfo info;
+            return !ArchiveExplorer::InspectArchiveFile(path, info) || !info.valid;
+        };
+
+        tc.Record(ArchiveExplorer::IsArchiveExtension(L".lzma") && ArchiveExplorer::IsArchiveExtension(L".lz") &&
+                  ArchiveExplorer::IsArchiveExtension(L".tlz"), L"Stage15.Archives.LzmaLzip_ExtensionsRegistered");
+        tc.Record(singleOk(put(L"note.txt.lzma", lzmaEos), L"note.txt", want, L"LZMA Stream (.lzma)"),
+                  L"Stage15.Archives.LzmaAlone_EndMarkerStream");
+        tc.Record(tarOk(put(L"bundle.tlz", tlz), L"TAR.LZMA"), L"Stage15.Archives.LzmaAlone_KnownSizeTarball");
+        tc.Record(tarOk(put(L"bundle.tar.lzma", tlz), L"TAR.LZMA"), L"Stage15.Archives.LzmaAlone_TarDotLzmaName");
+        tc.Record(singleOk(put(L"note.txt.lz", lzMember), L"note.txt", want, L"Lzip Stream (.lz)"),
+                  L"Stage15.Archives.Lzip_SingleMemberCrcChecked");
+        tc.Record(singleOk(put(L"twice.txt.lz", lzTwoMembers), L"twice.txt", want + want, L"Lzip Stream (.lz)"),
+                  L"Stage15.Archives.Lzip_TwoMembersJoined");
+
+        std::vector<uint8_t> badCrc = lzMember;
+        badCrc[badCrc.size() - 20] ^= 0x01u;
+        tc.Record(rejected(put(L"badcrc.txt.lz", badCrc)), L"Stage15.Archives.Lzip_RejectWrongCrc");
+        std::vector<uint8_t> badSize = lzMember;
+        badSize[badSize.size() - 8] ^= 0x04u; // the member size no longer leads to an "LZIP" header
+        tc.Record(rejected(put(L"badsize.txt.lz", badSize)), L"Stage15.Archives.Lzip_RejectWrongMemberSize");
+        std::vector<uint8_t> cut(lzmaEos.begin(), lzmaEos.end() - 20);
+        tc.Record(rejected(put(L"cut.txt.lzma", cut)), L"Stage15.Archives.LzmaAlone_RejectTruncatedStream");
+        tc.Record(rejected(put(L"noise.lzma", std::vector<uint8_t>(64, 0xE1u))), L"Stage15.Archives.LzmaAlone_RejectImpossibleProperties");
+
+        // The samples of testdata (tools/generate_samples_captions_audio.py), written by liblzma
+        const std::wstring samples = TestDataDir() + L"\\archives\\";
+        if (GetFileAttributesW((samples + L"source_tree.tar.lz").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            auto sampleOk = [&](const wchar_t* file, size_t wantEntries, const wchar_t* inner, const char* startsWith) {
+                ArchiveSummaryInfo info;
+                std::vector<uint8_t> got;
+                const size_t n = std::strlen(startsWith);
+                return ArchiveExplorer::InspectArchiveFile(samples + file, info) && info.valid && info.entries.size() == wantEntries &&
+                       ArchiveExplorer::ExtractSingleEntryToMemory(samples + file, inner, got) && got.size() >= n &&
+                       std::memcmp(got.data(), startsWith, n) == 0;
+            };
+            tc.Record(sampleOk(L"release_notes.txt.lzma", 1, L"release_notes.txt", "Release notes\n"), L"Stage15.Archives.LzmaAlone_Sample");
+            tc.Record(sampleOk(L"release_notes.txt.lz", 1, L"release_notes.txt", "Release notes\n"), L"Stage15.Archives.Lzip_SampleTwoMembers");
+            tc.Record(sampleOk(L"source_tree.tar.lz", 3, L"project/src/main.c", "#include <stdio.h>"), L"Stage15.Archives.Lzip_SampleTarball");
+            tc.Record(sampleOk(L"source_tree.tlz", 3, L"project/src/main.c", "#include <stdio.h>"), L"Stage15.Archives.LzmaAlone_SampleTarball");
+        }
+    }
+
+    // ------------------------------------------------------------------------
     // Test 15.8: Virtual Disk Images (.vhd Fixed & Dynamic cxsparse + .qcow2) with
     //            MBR Partition + FAT16 (8.3 + VFAT LFN + Subfolder + Multi-Cluster Extract)
     //            + Windows Imaging (.wim XML + LookupTable + DIRENTRY Extract)

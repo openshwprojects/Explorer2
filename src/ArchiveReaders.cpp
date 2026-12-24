@@ -69,6 +69,8 @@
 #include "formats/archives/Rar5Archive.h"
 #include "formats/archives/SevenZipArchive.h"
 #include "formats/archives/GzipSingleArchive.h"
+#include "formats/archives/LzmaAloneStream.h"
+#include "formats/archives/LzipStream.h"
 #include "formats/archives/BioWareErfArchive.h"
 #include "formats/archives/BioWareRimArchive.h"
 #include "formats/archives/BioWareBifArchive.h"
@@ -107,11 +109,12 @@ inline uint32_t HighestBit32(uint32_t v) {
 namespace {
 
 // Native Stream + Inner TAR (.xz/.txz/.tar.xz, .bz2/.tbz2/.tbz/.tar.bz2,
-// .lz4/.tlz4/.tar.lz4, .zst/.tzst/.tar.zst) Inspector & Extractor
+// .lz4/.tlz4/.tar.lz4, .zst/.tzst/.tar.zst, .lz/.tar.lz, .lzma/.tlz/.tar.lzma) Inspector & Extractor
 // ============================================================================
-enum class StreamKind { None, Xz, Bzip2, Lz4, Zstd };
+enum class StreamKind { None, Xz, Bzip2, Lz4, Zstd, Lzip, LzmaAlone };
 
-StreamKind DetectStreamKind(const uint8_t* data, size_t size) {
+// extLower: the file's extension, for the one stream that has no magic number (.lzma)
+StreamKind DetectStreamKind(const uint8_t* data, size_t size, const std::wstring& extLower = std::wstring()) {
     if (size >= 12 && std::memcmp(data, "\xFD" "7zXZ\x00", 6) == 0) return StreamKind::Xz;
     if (size >= 10 && data[0] == 'B' && data[1] == 'Z' && data[2] == 'h' && data[3] >= '1' && data[3] <= '9') {
         return StreamKind::Bzip2;
@@ -121,6 +124,8 @@ StreamKind DetectStreamKind(const uint8_t* data, size_t size) {
         if (m == 0x184D2204u || m == 0x184C2102u) return StreamKind::Lz4;
         if (size >= 8 && m == 0xFD2FB528u) return StreamKind::Zstd;
     }
+    if (Formats::IsLzipStream(data, size)) return StreamKind::Lzip;
+    if ((extLower == L".lzma" || extLower == L".tlz") && Formats::IsLzmaAloneStream(data, size)) return StreamKind::LzmaAlone;
     return StreamKind::None;
 }
 
@@ -160,6 +165,8 @@ bool DecompressStreamWithCache(
     case StreamKind::Bzip2: ok = StreamCodecs::DecompressBzip2Stream(data, size, outBuf); break;
     case StreamKind::Lz4:   ok = StreamCodecs::DecompressLz4Frame(data, size, outBuf); break;
     case StreamKind::Zstd:  ok = StreamCodecs::DecompressZstdFrame(data, size, outBuf); break;
+    case StreamKind::Lzip:  ok = Formats::DecompressLzipStream(data, size, outBuf); break;
+    case StreamKind::LzmaAlone: ok = Formats::DecompressLzmaAloneStream(data, size, outBuf); break;
     default: break;
     }
     if (!ok) return false;
@@ -187,10 +194,13 @@ std::wstring DeriveSingleStreamInnerName(const std::wstring& archivePath) {
     if (size_t n = endsWith(L".tbz"))  return fn.substr(0, fn.size() - n) + L".tar";
     if (size_t n = endsWith(L".tlz4")) return fn.substr(0, fn.size() - n) + L".tar";
     if (size_t n = endsWith(L".tzst")) return fn.substr(0, fn.size() - n) + L".tar";
+    if (size_t n = endsWith(L".tlz"))  return fn.substr(0, fn.size() - n) + L".tar";
     if (size_t n = endsWith(L".xz"))   return fn.substr(0, fn.size() - n);
     if (size_t n = endsWith(L".bz2"))  return fn.substr(0, fn.size() - n);
     if (size_t n = endsWith(L".lz4"))  return fn.substr(0, fn.size() - n);
     if (size_t n = endsWith(L".zst"))  return fn.substr(0, fn.size() - n);
+    if (size_t n = endsWith(L".lzma")) return fn.substr(0, fn.size() - n);
+    if (size_t n = endsWith(L".lz"))   return fn.substr(0, fn.size() - n);
     return fn + L".extracted";
 }
 
@@ -214,6 +224,8 @@ bool InspectCompressedStreamOrTar(
         case StreamKind::Bzip2: outInfo.formatName = L"TAR.BZ2"; break;
         case StreamKind::Lz4:   outInfo.formatName = L"TAR.LZ4"; break;
         case StreamKind::Zstd:  outInfo.formatName = L"TAR.ZST"; break;
+        case StreamKind::Lzip:  outInfo.formatName = L"TAR.LZ"; break;
+        case StreamKind::LzmaAlone: outInfo.formatName = L"TAR.LZMA"; break;
         default:                outInfo.formatName = L"TAR"; break;
         }
         Formats::DetailDiskAndGameArc::ProrateOuterStreamSizes(outInfo.entries, size);
@@ -227,6 +239,8 @@ bool InspectCompressedStreamOrTar(
     case StreamKind::Bzip2: outInfo.formatName = L"BZip2 Stream"; break;
     case StreamKind::Lz4:   outInfo.formatName = L"LZ4 Frame"; break;
     case StreamKind::Zstd:  outInfo.formatName = L"Zstandard (ZSTD)"; break;
+    case StreamKind::Lzip:  outInfo.formatName = L"Lzip Stream (.lz)"; break;
+    case StreamKind::LzmaAlone: outInfo.formatName = L"LZMA Stream (.lzma)"; break;
     default: return false;
     }
 
@@ -281,6 +295,7 @@ bool ArchiveReaders::IsArchiveExtension(const std::wstring& extLower) {
            extLower == L".tzst"  || extLower == L".xz"  || extLower == L".txz" ||
            extLower == L".bz2"   || extLower == L".tbz2"|| extLower == L".tbz" ||
            extLower == L".lz4"   || extLower == L".tlz4"|| extLower == L".br"  ||
+           extLower == L".lz"    || extLower == L".lzma"|| extLower == L".tlz" ||
            extLower == L".tbr"   || extLower == L".udf" || extLower == L".nrg" ||
            extLower == L".warc"  || extLower == L".simg"||
            extLower == L".cab"   || extLower == L".msi" || extLower == L".msp" ||
@@ -946,7 +961,7 @@ bool ArchiveReaders::InspectArchiveFile(const std::wstring& archivePath, Archive
                        (extLower == L".tgz");
 
     if (IsAmbiguousExtension(extLower) && !StartsLikeArchive(data, size)) return false;
-    StreamKind streamKind = DetectStreamKind(data, size);
+    StreamKind streamKind = DetectStreamKind(data, size, extLower);
 
     bool parsed = false;
     bool complete = true;       // false: a part of the archive is missing, which may come later
@@ -1146,7 +1161,7 @@ try {
     }
 
     // 4. Native Compressed Streams & TAR.* (.xz/.txz, .bz2/.tbz2, .lz4/.tlz4, .zst/.tzst)
-    StreamKind streamKind = DetectStreamKind(data, size);
+    StreamKind streamKind = DetectStreamKind(data, size, extLower);
     if (streamKind != StreamKind::None) {
         return ExtractCompressedStreamOrTar(archivePath, data, size, mapped.ftWrite, streamKind, normTarget, outBytes);
     }
