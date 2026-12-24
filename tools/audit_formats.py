@@ -37,6 +37,8 @@ DOMAINS = (("Archive", "Archives"), ("Doc", "Documents"), ("Spreadsheet", "Docum
            ("Media", "Media"), ("Types", "Media"))
 # Format headers whose own list of extensions a reader file takes over by calling them (path under src/, domain)
 EXTENSION_LISTS_IN_HEADERS = (("formats/archives/ComicBook.h", "Archives"),)
+# Files that hold nothing but lists of extensions, as arrays of string literals (path under src/, domain)
+EXTENSION_ARRAYS = (("MediaExtensions.h", "Media"),)
 # Shared headers that may pass the size limit because they are one subject (none at present; the largest,
 # FontOutlineCommon.h, is the SFNT font engine at 83 KB)
 LARGE_COMMON_ALLOWED = set()
@@ -119,6 +121,9 @@ def find_extensions():
         in_tables |= found
     for rel, domain in EXTENSION_LISTS_IN_HEADERS:
         by_domain[domain].update(m.group(1).lower() for m in compare.finditer(read(SRC / rel)))
+    literal = re.compile(r'L"(\.[a-z0-9_\-+]+)"')
+    for rel, domain in EXTENSION_ARRAYS:
+        by_domain[domain].update(m.group(1) for m in literal.finditer(read(SRC / rel)))
     return by_domain, in_tables
 
 
