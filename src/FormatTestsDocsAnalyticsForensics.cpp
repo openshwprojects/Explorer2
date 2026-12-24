@@ -455,6 +455,48 @@ void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc) {
                   HashDocContent(mat5Doc) != HashDocContent(mat73Doc),
                   L"Stage15.Docs.Hdf5Matlab.MatlabLevel5StructCellSparseAndHdf5Matrix");
 
+        // Files of the HDF5 library itself (1.14.4)
+        const auto open = [&](const wchar_t* name) {
+            ParsedOfficeDocument d;
+            if (!SpreadsheetDocViewer::InspectOfficeFile(dataDir + L"\\" + name, d)) d.sheets.clear();
+            return d;
+        };
+        const auto cell = [](const ParsedOfficeDocument& d, const wchar_t* sheet, size_t r, size_t c) -> std::wstring {
+            for (const auto& sh : d.sheets) if (sh.name == sheet) return r < sh.rows.size() && c < sh.rows[r].size() ? sh.rows[r][c] : L"(none)";
+            return L"(no sheet)";
+        };
+        const auto listed = [](const ParsedOfficeDocument& d, const wchar_t* path) -> std::wstring {
+            if (!d.sheets.empty()) for (const auto& r : d.sheets[0].rows) if (r.size() > 3 && r[0] == path) return r[3];
+            return L"(none)";
+        };
+        const auto grid = [](int x, int y) { return ((x * x - 7 * y * x + 13 * y) % 1009 + 1009) % 1009 - 500; };
+        std::wstring wrong;
+        const ParsedOfficeDocument packed = open(L"hdf5_indexes_and_packings.h5");
+        for (const wchar_t* name : { L"index/single", L"index/implicit", L"index/fixed", L"index/fixed_packed", L"index/growing", L"index/growing_packed", L"index/growing_both", L"index/growing_both_packed", L"index/edges",
+                                     L"packing/nbit", L"packing/scaleoffset", L"packing/szip", L"packing/szip_ec", L"packing/bzip2", L"packing/lz4", L"packing/zstd", L"packing/bitshuffle_lz4", L"packing/blosc" }) {
+            bool same = true;
+            for (int y = 0; y < 11 && same; ++y)
+                for (int x = 0; x < 9 && same; ++x) same = cell(packed, name, static_cast<size_t>(y) + 1, static_cast<size_t>(x) + 1) == std::to_wstring(grid(x, y));
+            if (!same) wrong += std::wstring(L" ") + name;
+        }
+        tc.Record(wrong.empty(), L"Stage15.Docs.Hdf5Matlab.EveryChunkIndexAndPacking", L"wrong:" + wrong);
+
+        const ParsedOfficeDocument old = open(L"hdf5_oldest_layout.h5"), shared = open(L"hdf5_shared_messages.h5"), kinds = open(L"hdf5_types_and_attributes.h5");
+        tc.Record(cell(old, L"group/holes", 1, 5) == L"-484" && cell(old, L"group/holes", 1, 6) == L"-1" && cell(old, L"group/holes", 5, 6) == L"446" && cell(old, L"group/holes", 11, 9) == L"-1" &&
+                  listed(old, L"/soft") == L"-> /group/holes" && listed(old, L"/ext") == L"-> other.h5 : /a/b" &&
+                  cell(shared, L"set3", 1, 1) == L"300" && cell(shared, L"set4", 12, 5) == L"459" && listed(shared, L"/set2@note") == L"0, 1, 2, 3, 4, 5",
+                  L"Stage15.Docs.Hdf5Matlab.OldestLayoutMissingChunksLinksAndSharedMessages");
+        tc.Record(cell(kinds, L"records", 0, 1) == L"id" && cell(kinds, L"records", 2, 2) == L"n1" && cell(kinds, L"records", 3, 3) == L"[2, 3, 4]" && cell(kinds, L"records", 4, 4) == L"{x: 1.5, y: -3}" &&
+                  cell(kinds, L"i64", 1, 1) == L"-9000000000000000001" && cell(kinds, L"u64be", 1, 1) == L"18000000000000000001" && cell(kinds, L"f64be", 2, 1) == L"0.3333333333333333" &&
+                  cell(kinds, L"vaxd", 2, 1) == L"-0.1" && cell(kinds, L"half", 3, 1) == L"65504" && cell(kinds, L"bfloat", 2, 1) == L"-192" && cell(kinds, L"x87", 1, 1) == L"0.1" &&
+                  cell(kinds, L"any_text", 2, 1) == L"Za\u017C\u00F3\u0142\u0107 g\u0119\u015Bl\u0105 ja\u017A\u0144" && cell(kinds, L"padded_text", 1, 1) == L"ab" && cell(kinds, L"colour", 1, 1) == L"BLUE" &&
+                  cell(kinds, L"flag", 1, 1) == L"TRUE" && cell(kinds, L"complex", 2, 1) == L"-0.5-1.5i" && cell(kinds, L"lists", 1, 1) == L"[1, 2, 3]" && cell(kinds, L"opaque", 1, 1) == L"01 02 AB FF" &&
+                  cell(kinds, L"refs", 1, 1) == L"/records" && cell(kinds, L"new_refs", 2, 1) == L"/f32" && cell(kinds, L"unwritten", 3, 1) == L"-99" && cell(kinds, L"named", 1, 1) == L"GREEN",
+                  L"Stage15.Docs.Hdf5Matlab.EveryType");
+        tc.Record(listed(kinds, L"/f32@units") == L"kelvin" && listed(kinds, L"/f32@range") == L"0.5, 99.25" && listed(kinds, L"/f32@title") == L"Gr\u00F6\u00DFe" &&
+                  listed(kinds, L"/f32@pair") == L"{id: 10, name: n1, rgb: [1, 2, 3], pos: {x: 0.5, y: -1}}" && listed(kinds, L"/many@a59") == L"3481",
+                  L"Stage15.Docs.Hdf5Matlab.AttributesInTheirOwnHeap");
+
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectGCodeNcInOfficeViewer",
                           writeDocText(L"mill_pocket.nc", "G21 G90\nG0 X0 Y0 Z5\nG1 X10 Y10 Z-1 F300\nM30\n"));
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectTruncatedHdf5Superblock",

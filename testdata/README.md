@@ -87,6 +87,9 @@ sources of `acefile`, as WinACE is no longer sold; no file packed by WinACE itse
 `archives/lha_rare_methods.lzh` comes from [`tools/generate_samples_lha.py`](../tools/generate_samples_lha.py);
 WinRAR unpacks its `-lh2-` file to the same bytes, but knows none of the other three methods.
 
+`data/hdf5_indexes_and_packings.h5`, `data/hdf5_oldest_layout.h5`, `data/hdf5_shared_messages.h5` and
+`data/hdf5_types_and_attributes.h5` were written by the HDF5 library 1.14.4 from generated numbers and texts.
+
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.
 

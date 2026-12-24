@@ -6,6 +6,7 @@
 #include "PathUtils.h"
 #include "ZipDeflate.h"
 #include "Ole2Compound.h"
+#include "Blosc.h"
 #include "formats/common/AiModelDispatch.h"
 #ifdef _WIN32
 #include <wincrypt.h>
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -49,6 +51,7 @@ namespace Explorer2 {
 #include "formats/data/ApacheArrowIpc.h"
 #include "formats/data/FeatherTable.h"
 #include "formats/data/ApacheOrc.h"
+#include "formats/data/Hdf5Filters.h"
 #include "formats/data/Hdf5Data.h"
 #include "formats/data/MatlabMat.h"
 #include "formats/data/SpssSav.h"
