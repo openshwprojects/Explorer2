@@ -5,12 +5,7 @@
 namespace Formats {
 
 inline void DrawFieldbusSchRect(ParsedEdaBoard& out, float cx, float cy, float w, float h, float strokeW, EdaLayerId lid, int netId = 0) {
-    float x0 = cx - w * 0.5f, x1 = cx + w * 0.5f;
-    float y0 = cy - h * 0.5f, y1 = cy + h * 0.5f;
-    out.traces.push_back({ x0, y0, x1, y0, strokeW, lid, netId });
-    out.traces.push_back({ x1, y0, x1, y1, strokeW, lid, netId });
-    out.traces.push_back({ x1, y1, x0, y1, strokeW, lid, netId });
-    out.traces.push_back({ x0, y1, x0, y0, strokeW, lid, netId });
+    DrawEdaBoxRect(out, cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f, strokeW, lid, netId);
 }
 
 namespace DetailBoardPlacementEda {

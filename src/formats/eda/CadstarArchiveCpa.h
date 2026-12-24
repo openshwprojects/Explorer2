@@ -164,15 +164,7 @@ struct SymDef {
     std::vector<SymShape> shapes;
 };
 
-inline EdaLayerId OtherSide(EdaLayerId l) {
-    switch (l) {
-    case EdaLayerId::TopCopper:    return EdaLayerId::BottomCopper;
-    case EdaLayerId::BottomCopper: return EdaLayerId::TopCopper;
-    case EdaLayerId::TopSilk:      return EdaLayerId::BottomSilk;
-    case EdaLayerId::BottomSilk:   return EdaLayerId::TopSilk;
-    default:                       return l;
-    }
-}
+inline EdaLayerId OtherSide(EdaLayerId l) { return EagleOtherSide(l); }
 
 } // namespace DetailCadstarCpa
 

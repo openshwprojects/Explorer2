@@ -33,18 +33,7 @@ using ::Explorer2::ReaderText::ParseDoubleSv;
 using ::Explorer2::ReaderText::ParseIntSv;
 using ::Explorer2::ReaderText::IsSafeRelativeSubFile;
 
-inline void ParseFloatsFromRowString(std::string_view s, std::vector<double>& outNums) {
-    outNums.clear();
-    for (size_t i = 0; i < s.size(); ) {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '[' || s[i] == ']' || s[i] == '(' || s[i] == ')')) ++i;
-        if (i >= s.size()) break;
-        size_t j = i;
-        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '[' && s[j] != ']' && s[j] != '(' && s[j] != ')') ++j;
-        double v = 0.0;
-        if (ParseDoubleSv(s.substr(i, j - i), v)) outNums.push_back(v);
-        i = j;
-    }
-}
+using ::Explorer2::ReaderText::ParseFloatsFromRowString;
 
 enum class NrrdScalarType {
     Invalid, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64

@@ -63,18 +63,7 @@ struct VmfTokStream {
     }
 };
 
-inline void ParseFloatsFromRowString(std::string_view s, std::vector<double>& outNums) {
-    outNums.clear();
-    for (size_t i = 0; i < s.size(); ) {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '[' || s[i] == ']' || s[i] == '(' || s[i] == ')')) ++i;
-        if (i >= s.size()) break;
-        size_t j = i;
-        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '[' && s[j] != ']' && s[j] != '(' && s[j] != ')') ++j;
-        double v = 0.0;
-        if (ParseDoubleSv(s.substr(i, j - i), v)) outNums.push_back(v);
-        i = j;
-    }
-}
+using ::Explorer2::ReaderText::ParseFloatsFromRowString;
 
 inline void SkipVmfBlock(VmfTokStream& ts, int depth = 0) {
     if (depth > 64) return;

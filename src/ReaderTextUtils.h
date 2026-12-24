@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace Explorer2::ReaderText {
 
@@ -261,6 +262,21 @@ inline void CalendarToDosDateTime(
     if (second == 60) second = 59;
     outDate = static_cast<uint16_t>(((year - 1980) << 9) | (month << 5) | day);
     outTime = static_cast<uint16_t>((hour << 11) | (minute << 5) | (second / 2));
+}
+
+// The numbers of a row such as "(1 0 0) [0.5 2]": blanks, tabs and brackets separate them, anything that is
+// not a number is left out
+inline void ParseFloatsFromRowString(std::string_view s, std::vector<double>& outNums) {
+    outNums.clear();
+    for (size_t i = 0; i < s.size(); ) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '[' || s[i] == ']' || s[i] == '(' || s[i] == ')')) ++i;
+        if (i >= s.size()) break;
+        size_t j = i;
+        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '[' && s[j] != ']' && s[j] != '(' && s[j] != ')') ++j;
+        double v = 0.0;
+        if (ParseDoubleSv(s.substr(i, j - i), v)) outNums.push_back(v);
+        i = j;
+    }
 }
 
 } // namespace Explorer2::ReaderText

@@ -13,6 +13,15 @@ namespace LoaderDispatch {
 
 using SniffBytesFn = bool (*)(const uint8_t* data, size_t size);
 
+// true: the table (of any of the kinds below) has an entry for the extension
+template <typename Entry, size_t N>
+inline bool HasExt(const Entry (&table)[N], std::wstring_view extLower) noexcept {
+    for (size_t i = 0; i < N; ++i) {
+        if (extLower == table[i].ext) return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // 3D Mesh Loader Table
 // ---------------------------------------------------------------------------
@@ -29,12 +38,7 @@ struct MeshEntry {
 };
 
 template <size_t N>
-inline bool HasMeshExt(const MeshEntry (&table)[N], std::wstring_view extLower) noexcept {
-    for (size_t i = 0; i < N; ++i) {
-        if (extLower == table[i].ext) return true;
-    }
-    return false;
-}
+inline bool HasMeshExt(const MeshEntry (&table)[N], std::wstring_view extLower) noexcept { return HasExt(table, extLower); }
 
 template <size_t N>
 inline bool DispatchMesh(
@@ -73,12 +77,7 @@ struct EdaEntry {
 };
 
 template <size_t N>
-inline bool HasEdaExt(const EdaEntry (&table)[N], std::wstring_view extLower) noexcept {
-    for (size_t i = 0; i < N; ++i) {
-        if (extLower == table[i].ext) return true;
-    }
-    return false;
-}
+inline bool HasEdaExt(const EdaEntry (&table)[N], std::wstring_view extLower) noexcept { return HasExt(table, extLower); }
 
 template <size_t N>
 inline bool DispatchEda(
@@ -120,12 +119,7 @@ struct ImageEntry {
 };
 
 template <size_t N>
-inline bool HasImageExt(const ImageEntry (&table)[N], std::wstring_view extLower) noexcept {
-    for (size_t i = 0; i < N; ++i) {
-        if (extLower == table[i].ext) return true;
-    }
-    return false;
-}
+inline bool HasImageExt(const ImageEntry (&table)[N], std::wstring_view extLower) noexcept { return HasExt(table, extLower); }
 
 template <size_t N>
 inline bool DispatchImage(
@@ -181,12 +175,7 @@ struct ArchiveEntry {
 };
 
 template <size_t N>
-inline bool HasArchiveExt(const ArchiveEntry (&table)[N], std::wstring_view extLower) noexcept {
-    for (size_t i = 0; i < N; ++i) {
-        if (extLower == table[i].ext) return true;
-    }
-    return false;
-}
+inline bool HasArchiveExt(const ArchiveEntry (&table)[N], std::wstring_view extLower) noexcept { return HasExt(table, extLower); }
 
 template <size_t N>
 inline bool DispatchArchiveInspect(
@@ -247,12 +236,7 @@ struct DocEntry {
 };
 
 template <size_t N>
-inline bool HasDocExt(const DocEntry (&table)[N], std::wstring_view extLower) noexcept {
-    for (size_t i = 0; i < N; ++i) {
-        if (extLower == table[i].ext) return true;
-    }
-    return false;
-}
+inline bool HasDocExt(const DocEntry (&table)[N], std::wstring_view extLower) noexcept { return HasExt(table, extLower); }
 
 template <size_t N>
 inline bool DispatchDoc(

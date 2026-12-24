@@ -48,12 +48,7 @@ inline int64_t ReadSLeb128(const uint8_t* data, size_t size, size_t& pos) {
 }
 
 inline void AddRectOutline(ParsedEdaBoard& out, float cx, float cy, float w, float h, EdaLayerId layer, float stroke = 0.28f) {
-    float x0 = cx - w * 0.5f, x1 = cx + w * 0.5f;
-    float y0 = cy - h * 0.5f, y1 = cy + h * 0.5f;
-    out.traces.push_back({ x0, y0, x1, y0, stroke, layer, 0 });
-    out.traces.push_back({ x1, y0, x1, y1, stroke, layer, 0 });
-    out.traces.push_back({ x1, y1, x0, y1, stroke, layer, 0 });
-    out.traces.push_back({ x0, y1, x0, y0, stroke, layer, 0 });
+    DrawEdaBoxRect(out, cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f, stroke, layer);
 }
 
 inline void AddTessellatedArc(
