@@ -5289,7 +5289,7 @@ void RunFormatTestsImages(TestCounter& tc) {
         PushU32BE(rafXTrans, 2u);
         PushU16BE(rafXTrans, 0x0100u); PushU16BE(rafXTrans, 4u); PushU16BE(rafXTrans, 18u); PushU16BE(rafXTrans, 18u);
         PushU16BE(rafXTrans, 0x0131u); PushU16BE(rafXTrans, 36u);
-        rafXTrans.insert(rafXTrans.end(), kXTrans6x6, kXTrans6x6 + 36);
+        rafXTrans.insert(rafXTrans.end(), std::rbegin(kXTrans6x6), std::rend(kXTrans6x6)); // from the last place to the first
         for (uint32_t y = 0; y < 18; ++y) {
             for (uint32_t x = 0; x < 18; ++x) {
                 uint8_t c = kXTrans6x6[(y % 6u) * 6u + (x % 6u)];

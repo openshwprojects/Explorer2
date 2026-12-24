@@ -1401,7 +1401,8 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             { 10, 218, 218, 218 }, { 12, 118, 118, 118 }, { 13, 243, 243, 243 }, { 17, 39, 39, 39 }, { 22, 89, 89, 89 } };
         for (const wchar_t* file : { L"sony_arw2_tone_curve.arw", L"sony_arw1_huffman.arw", L"sony_packed_12bit.arw", L"sony_lossless_tiles.arw",
                                      L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2",
-                                     L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef", L"nikon_packed_14bit.nef" }) {
+                                     L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef", L"nikon_packed_14bit.nef",
+                                     L"pentax_huffman.pef", L"olympus_adaptive_14bit.orf", L"fuji_bayer_14bit.raf", L"fuji_xtrans.raf" }) {
             ExtendedImageInfo info;
             int worst = 999;
             if (ImageFormatLoader::DecodeImageFile(rawDir + L"\\" + file, 0, info) && info.valid && info.width == 96 && info.height == 64) {
@@ -1422,14 +1423,23 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         }
 
         {
-            // Nor must a cut Panasonic or Nikon file: each packing ends with missing samples
+            // Nor must a cut file of the others: each packing ends with missing samples
             for (const wchar_t* file : { L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2",
-                                         L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef" }) {
+                                         L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef",
+                                         L"olympus_adaptive_14bit.orf", L"fuji_bayer_14bit.raf", L"fuji_xtrans.raf" }) {
                 std::vector<uint8_t> cut;
                 PathUtils::ReadFileBytes(rawDir + L"\\" + file, 1024 * 1024, cut);
                 cut.resize(cut.size() * 7u / 10u);
                 AssertImgRejected(tc, (std::wstring(L"Stage15.Images.CameraRaw_RejectCut.") + file).c_str(), cut, std::wstring(file).substr(std::wstring(file).rfind(L'.')).c_str());
             }
+            // Windows can have a camera decoder that knows this Pentax and makes a picture of its full size from any file of it.
+            // The reader here must not take the cut file: that would be the 96x64 picture
+            std::vector<uint8_t> cutPef;
+            PathUtils::ReadFileBytes(rawDir + L"\\pentax_huffman.pef", 1024 * 1024, cutPef);
+            cutPef.resize(cutPef.size() * 7u / 10u);
+            ExtendedImageInfo fromCut;
+            const bool taken = ImageFormatLoader::DecodeImageMemory(cutPef.data(), cutPef.size(), L".pef", 0, fromCut) && fromCut.width == 96;
+            tc.Record(!cutPef.empty() && !taken, L"Stage15.Images.CameraRaw_RejectCut.pentax_huffman.pef", taken ? L"unexpectedly decoded corrupt input" : L"not taken");
         }
 
         std::vector<uint8_t> badCr3 = { 0,0,0,24, 'f','t','y','p','c','r','x',' ', 0,0,0,1, 'c','r','x',' ','i','s','o','m' };

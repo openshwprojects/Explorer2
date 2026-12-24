@@ -1751,11 +1751,120 @@ def gen_domain_nikon_nef(out_dir: _DomainSampleRouter) -> None:
     write("nikon_lossy_curve.nef", b"NIKON D90", pack([[near[a] for a in row] for row in twelve], 0, 512, 40), 34713, 12, 600, 4, table)
 
 
+def gen_domain_pentax_olympus_fuji(out_dir: _DomainSampleRouter) -> None:
+    """The camera scene of a Pentax (differences, code table in the maker note), an Olympus (adaptive code whose constants stand
+    in the maker note, 14 bits) and two Fujifilm cameras (Bayer in 14 packed bits, X-Trans in words; both upright)."""
+    gains = (500 / 256, 1.0, 420 / 256)
+
+    def head(magic, order, make, model, raw, note, size):
+        out = bytearray(size)
+        first = [(271, 2, make + b"\0"), (272, 2, model + b"\0"), (274, 3, (1,)), (34665, 4, (512,))] + raw
+        note_at = 512 + 2 + 12 + 4
+        for at, part in ((0, magic + struct.pack(order + "I", 8) + _camera_ifd(first, 8, order)), (512, _camera_ifd([(37500, 7, note(note_at))], 512, order))):
+            out[at:at + len(part)] = part
+        assert len(out) == size
+        return bytes(out)
+
+    def raw_tags(w, h, bits, compression, start, count):
+        return [(256, 4, (w,)), (257, 4, (h,)), (258, 3, (bits,)), (259, 3, (compression,)), (262, 3, (32803,)), (273, 4, (start,)), (277, 3, (1,)),
+                (278, 4, (h,)), (279, 4, (count,)), (0x828D, 3, (2, 2)), (0x828E, 1, (0, 1, 1, 2))]
+
+    # Pentax: the picture begins at an odd place of the sensor, so its corner is not red
+    rows = _camera_scene(106, 70, gains, 64, 4095, 5, 3, (2, 1, 1, 0))
+    lens = [5, 5, 3, 2, 2, 3, 5, 6, 7, 8, 9, 10, 11]
+    table, code, last = [None] * 13, 0, 0
+    for i in sorted(range(13), key=lambda i: (lens[i], i)):
+        code <<= lens[i] - last
+        last = lens[i]
+        table[i] = (code, last)
+        code += 1
+    out, first = [], [[0, 0], [0, 0]]
+    for y, row in enumerate(rows):
+        pred = list(first[y & 1])
+        for x, a in enumerate(row):
+            v, n = _camera_diff(a - pred[x & 1])
+            out += [table[n], (v, n)]
+            pred[x & 1] = a
+            if x < 2:
+                first[y & 1][x] = a
+    data = _camera_bits(out, "0") + bytes(4)
+    codes = struct.pack(">H", 1) + bytes(12) + b"".join(struct.pack(">H", c << (12 - l)) for c, l in table) + bytes(l for c, l in table)
+
+    def pentax_note(at):
+        tags = [(0x38, 3, (5, 3)), (0x39, 3, (96, 64)), (0x200, 3, (64,) * 4), (0x201, 3, (16000, 8192, 8192, 13440)), (0x220, 7, codes)]
+        return b"AOC\0MM" + _camera_ifd(tags, at + 6, ">")
+
+    (out_dir / "pentax_huffman.pef").write_bytes(head(b"MM\0*", ">", b"PENTAX Corporation", b"PENTAX K10D", raw_tags(106, 70, 12, 65535, 1024, len(data)), pentax_note, 1024) + data)
+
+    # Olympus, 14 bits
+    rows = _camera_scene(104, 72, gains, 1024, 16383, 4, 2)
+    constants = {0x640: 0, 0x641: 5, 0x642: 0, 0x643: 2, 0x644: 5, 0x645: 4, 0x646: 3, 0x647: 2, 0x648: 3, 0x649: 4, 0x650: 7, 0x651: 15, 0x652: 12, 0x653: 5}
+    out = []
+    for y, row in enumerate(rows):
+        state = [[0, 0, 0], [0, 0, 0]]
+        for x, a in enumerate(row):
+            s = state[x & 1]
+            start, least = (3, 2) if s[2] >= 3 else (7, 4)
+            bits = min(15, least + 1 + max(s[0].bit_length() - start, -1))
+            left, above = row[x - 2] if x > 1 else 0, rows[y - 2][x] if y > 1 else 0
+            if x > 1 and y > 1:
+                corner = rows[y - 2][x - 2]
+                if left < corner < above or above < corner < left:
+                    guess = left + above - corner if max(abs(left - corner), abs(above - corner)) > 32 else (left + above) >> 1
+                else:
+                    guess = left if abs(left - corner) > abs(above - corner) else above
+            else:
+                guess = left if y < 2 else above
+            low, diff = (a - guess) & 3, (a - guess) >> 2
+            v = diff - s[1]
+            out.append((4 * (v < 0) + low, 3))
+            v = ~v if v < 0 else v
+            high = v >> bits
+            out += [(1, high + 1)] if high < 12 else [(0, 12), (high << 1, 16 - bits)]
+            out.append((v & (1 << bits) - 1, bits))
+            s[0], s[1], s[2] = v, (diff * 3 + s[1]) >> 5, 0 if v > 16 else s[2] + 1
+    data = b"\0\0\0\0\1\0\0" + _camera_bits(out, "0") + bytes(8)
+
+    def olympus_note(at):
+        inner = [(0x100, 3, (500, 420)), (0x600, 3, (256,) * 4), (0x611, 3, (14, 0)), (0x612, 3, (4,)), (0x613, 3, (2,)), (0x614, 4, (96,)), (0x615, 4, (64,))]
+        return b"OLYMPUS\0II\3\0" + _camera_ifd([(0x2040, 4, (64,))], 12).ljust(52, b"\0") + _camera_ifd(inner + [(k, 3, (v,)) for k, v in constants.items()], 64)
+
+    (out_dir / "olympus_adaptive_14bit.orf").write_bytes(head(b"IIRO", "<", b"OM Digital Solutions", b"OM-1MarkII", raw_tags(104, 72, 16, 1, 1024, len(data)), olympus_note, 1024) + data)
+
+    # Fujifilm: big-endian head, list of facts, and the samples behind a small TIFF directory
+    def fuji(name, model, rows, bits, crop, layout, pattern=None):
+        w, h = len(rows[0]), len(rows)
+        if bits == 14:                                 # words of 32 bits, filled from the top
+            d = _camera_bits([(a, 14) for row in rows for a in row], "0")
+            d += bytes(-len(d) % 4)
+            d = b"".join(d[i:i + 4][::-1] for i in range(0, len(d), 4))
+        else:
+            d = b"".join(struct.pack("<%dH" % w, *row) for row in rows)
+        inner = [(0xF001, 4, (w,)), (0xF002, 4, (h,)), (0xF003, 4, (14,)), (0xF007, 4, (512,)), (0xF008, 4, (len(d),)),
+                 (0xF00A, 4, (1024,) * (36 if pattern else 4)), (0xF00E, 4, (256, 500, 420))]
+        body = b"II*\0" + struct.pack("<I", 8) + _camera_ifd([(0xF000, 4, (32,))], 8)
+        body = (body.ljust(32, b"\0") + _camera_ifd(inner, 32)).ljust(512, b"\0") + d
+        facts = [(0x100, struct.pack(">2H", h, w)), (0x110, struct.pack(">2H", *crop)), (0x111, struct.pack(">2H", 64, 96)), (0x130, bytes(layout))]
+        if pattern:
+            facts.append((0x131, bytes(reversed(sum(pattern, [])))))
+        facts.append((0x2FF0, struct.pack(">4H", 256, 500, 256, 420)))
+        facts = struct.pack(">I", len(facts)) + b"".join(struct.pack(">HH", k, len(v)) + v for k, v in facts)
+        out = b"FUJIFILMCCD-RAW 0201FF383501" + model.ljust(32, b"\0") + b"0100"
+        out = out.ljust(84, b"\0") + struct.pack(">6I", 0, 0, 160, len(facts), 512, len(body))
+        (out_dir / name).write_bytes((out.ljust(160, b"\0") + facts).ljust(512, b"\0") + body)
+
+    fuji("fuji_bayer_14bit.raf", b"X-A1", _camera_scene(104, 70, gains, 1024, 16383, 4, 2), 14, (2, 4), (12, 10))
+    trans = [[1, 1, 0, 1, 1, 2], [1, 1, 2, 1, 1, 0], [2, 0, 1, 0, 2, 1], [1, 1, 2, 1, 1, 0], [1, 1, 0, 1, 1, 2], [0, 2, 1, 2, 0, 1]]
+    plain = [_camera_scene(108, 72, gains, 1024, 16383, 7, 4, (c,) * 4) for c in range(3)]
+    rows = [[plain[trans[y % 6][x % 6]][y][x] for x in range(108)] for y in range(72)]
+    fuji("fuji_xtrans.raf", b"X-T1", rows, 16, (4, 7), (12, 142), trans)
+
+
 def _run_consolidated_domain_samples(td_root: Path) -> None:
 
-    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw', 'panasonic_12bit_blocks.rw2': 'raw', 'panasonic_14bit_steps.rw2': 'raw', 'panasonic_huffman_strips.rw2': 'raw', 'nikon_lossless_huffman.nef': 'raw', 'nikon_packed_14bit.nef': 'raw', 'nikon_lossy_curve.nef': 'raw'})
+    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw', 'panasonic_12bit_blocks.rw2': 'raw', 'panasonic_14bit_steps.rw2': 'raw', 'panasonic_huffman_strips.rw2': 'raw', 'nikon_lossless_huffman.nef': 'raw', 'nikon_packed_14bit.nef': 'raw', 'nikon_lossy_curve.nef': 'raw', 'pentax_huffman.pef': 'raw', 'olympus_adaptive_14bit.orf': 'raw', 'fuji_bayer_14bit.raf': 'raw', 'fuji_xtrans.raf': 'raw'})
 
-    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw, gen_domain_panasonic_rw2, gen_domain_nikon_nef]:
+    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw, gen_domain_panasonic_rw2, gen_domain_nikon_nef, gen_domain_pentax_olympus_fuji]:
 
         fn(router)
 

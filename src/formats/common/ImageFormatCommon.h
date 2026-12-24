@@ -3550,10 +3550,19 @@ struct NikonMetaParams {
 };
 
 struct PentaxMetaParams {
-    bool hasCustomTree = false;
-    uint8_t counts[16] = { 0, 2, 3, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0 };
-    uint8_t syms[16]   = { 3, 4, 2, 5, 1, 6, 0, 7, 8, 9, 10, 11, 12, 0, 0, 0 };
-    uint32_t symCount  = 13;
+    std::vector<uint16_t> codes; // 4096: for the next 12 bits the length of the code, then its meaning
+    float black[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+    float wb[3] = {}; // gains of red, green, blue
+    uint32_t crop[4] = {}; // left, top, width, height
+};
+
+struct OlympusMetaParams {
+    // The constants of the packing, tags 0x0640 to 0x0653. These are what files of 12 bits say
+    int32_t code[20] = { 0, 5, 0, 2, 5, 4, 3, 2, 3, 4, 0, 0, 0, 0, 0, 0, 7, 15, 12, 5 };
+    uint16_t bits = 12;
+    float black[4] = { -1.0f, -1.0f, -1.0f, -1.0f }; // counts in 12 bits
+    float wb[3] = {}; // gains of red, green, blue
+    uint32_t crop[4] = {}; // left, top, width, height
 };
 
 // What a Sony file says about its samples, in its raw IFD or in the encrypted SR2 data
@@ -3622,10 +3631,12 @@ inline bool UnpackPentaxPefHuffmanSensor(
     const PentaxMetaParams& pm,
     std::vector<uint16_t>& outSamples);
 
+inline void ParseOlympusMakerNote(const uint8_t* data, size_t size, const uint8_t* mn, size_t mnLen, bool fileBe, OlympusMetaParams& out);
+inline bool UnpackOlympusPlain(const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height, std::vector<uint16_t>& out);
+
 inline bool UnpackOlympusOrfSensor(
-    const uint8_t* src, size_t srcLen,
-    uint32_t width, uint32_t height, uint16_t bps,
-    std::vector<uint16_t>& outSamples);
+    const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
+    const OlympusMetaParams& m, std::vector<uint16_t>& outSamples);
 
 inline void UnsliceCanonCr2Sensor(
     uint32_t width, uint32_t height, uint16_t effSpp,
@@ -3722,8 +3733,11 @@ inline bool ParseTiffRawIfds(
     PentaxMetaParams pentaxMeta;
     SonyMetaParams sonyMeta;
     PanasonicMetaParams panaMeta;
+    OlympusMetaParams olympusMeta;
     const bool isSony = fmtLabel.find(L"Sony") != std::wstring::npos;
     const bool isNikon = fmtLabel.find(L"Nikon") != std::wstring::npos;
+    const bool isPentax = fmtLabel.find(L"Pentax") != std::wstring::npos;
+    const bool isOlympus = magic == 0x4F52 || magic == 0x5352 || fmtLabel.find(L"Olympus") != std::wstring::npos;
     std::vector<uint8_t> exifCfaPattern;
     uint16_t exifCfaRows = 2, exifCfaCols = 2;
 
@@ -3855,6 +3869,7 @@ inline bool ParseTiffRawIfds(
                     const uint8_t* pp = GetTiffTagPayload(data, size, ent, be, pt, pc);
                     if (pp && pc >= 10) {
                         if (isNikon) ParseNikonMakerNote(pp, pc, nikonMeta);
+                        if (isOlympus) ParseOlympusMakerNote(data, size, pp, pc, be, olympusMeta);
                         ParsePentaxMakerNote(data, size, pp, pc, be, pentaxMeta);
                     }
                     break;
@@ -4028,17 +4043,19 @@ inline bool ParseTiffRawIfds(
             uint8_t p3 = c.cfaPattern.size() >= 4 ? c.cfaPattern[3] : 2;
             c.blackLevels = { level[p0 % 3] + more, level[p1 % 3] + more, level[p2 % 3] + more, level[p3 % 3] + more };
         }
-        const float* const gains = isNikon ? nikonMeta.wb : sonyMeta.wb;
+        const float* const gains = isNikon ? nikonMeta.wb : isPentax ? pentaxMeta.wb : isOlympus ? olympusMeta.wb : sonyMeta.wb;
         if (!c.hasNeutral && gains[0] > 0.0f && gains[1] > 0.0f && gains[2] > 0.0f) {
             c.hasNeutral = true;
             for (int k = 0; k < 3; ++k) c.neutral[k] = gains[1] / gains[k];
         }
-        if (isNikon && c.photometric == 32803 && c.blackLevels.empty() && nikonMeta.black[0] >= 0.0f) {
+        const float* const blacks = isNikon ? nikonMeta.black : isPentax ? pentaxMeta.black : isOlympus ? olympusMeta.black : nullptr;
+        if (blacks && c.photometric == 32803 && c.blackLevels.empty() && blacks[0] >= 0.0f) {
+            const float unit = isNikon && c.bps == 12 ? 0.25f : isOlympus && olympusMeta.bits > 12 ? static_cast<float>(1 << (olympusMeta.bits - 12)) : 1.0f;
             c.blRows = c.blCols = 2;
-            for (const float b : nikonMeta.black) c.blackLevels.push_back(c.bps == 12 ? b * 0.25f : b);
+            for (int k = 0; k < 4; ++k) c.blackLevels.push_back(blacks[k] * unit);
         }
         const uint32_t sonyCrop[4] = { 0, 0, sonyMeta.cropW, sonyMeta.cropH };
-        const uint32_t* const crop = isNikon ? nikonMeta.crop : sonyCrop;
+        const uint32_t* const crop = isNikon ? nikonMeta.crop : isPentax ? pentaxMeta.crop : isOlympus ? olympusMeta.crop : sonyCrop;
         if (!c.hasActiveArea && c.photometric == 32803 && crop[2] >= 16 && crop[3] >= 16 &&
             static_cast<uint64_t>(crop[0]) + crop[2] <= c.width && static_cast<uint64_t>(crop[1]) + crop[3] <= c.height) {
             c.hasActiveArea = true;
@@ -4046,6 +4063,11 @@ inline bool ParseTiffRawIfds(
             c.activeArea[1] = crop[0];
             c.activeArea[2] = crop[1] + crop[3];
             c.activeArea[3] = crop[0] + crop[2];
+            if (c.cfaPattern.empty()) c.cfaPattern = { 0, 1, 1, 2 };
+            if (c.cfaPattern.size() == 4 && c.cfaRows == 2) { // the pattern counts from the corner of the sensor
+                const std::vector<uint8_t> whole = c.cfaPattern;
+                for (uint32_t k = 0; k < 4; ++k) c.cfaPattern[k] = whole[(k / 2 + crop[1]) % 2 * 2 + (k + crop[0]) % 2];
+            }
             if (bestRawW == c.width && bestRawH == c.height) {
                 bestRawW = crop[2];
                 bestRawH = crop[3];
@@ -4199,7 +4221,6 @@ inline bool ParseTiffRawIfds(
         // The smaller lossless sizes (M, S) of newer Sony cameras hold brightness and colour, not RGB: their JPEG is shown instead
         if (isSony && ifd.compression == 7 && ifd.spp == 3) return false;
 
-        const bool isOlympusOrf = (magic == 0x4F52 || magic == 0x5352 || fmtLabel.find(L"Olympus") != std::wstring::npos);
         const uint16_t effSpp = std::clamp<uint16_t>(ifd.spp, 1, 4);
         const bool planar = (ifd.planarConfig == 2 && effSpp > 1);
         const uint16_t blockSpp = planar ? 1 : effSpp;
@@ -4209,16 +4230,18 @@ inline bool ParseTiffRawIfds(
 
         auto decodeBlock = [&](const uint8_t* cPtr, size_t cLen, uint32_t bw, uint32_t bh, std::vector<uint16_t>& blockOut) -> bool {
             if (cLen == 0) return false;
-            if (ifd.compression == 65535 && blockSpp == 1) { // Pentax PEF Lossless Huffman (or custom ORF)
+            if (isOlympus && blockSpp == 1 && ifd.bps >= 12 && cLen < static_cast<size_t>(bw) * bh * 2u &&
+                (ifd.compression == 1 || ifd.compression == 32768 || ifd.compression == 65535)) {
+                // Olympus calls its samples uncompressed, whatever they are: the size tells the plain packings
+                detectedNominalBps = 12;
+                if (UnpackOlympusPlain(cPtr, cLen, bw, bh, blockOut)) return true;
+                detectedNominalBps = olympusMeta.bits;
+                return UnpackOlympusOrfSensor(cPtr, cLen, bw, bh, olympusMeta, blockOut);
+            }
+            if (ifd.compression == 65535 && blockSpp == 1) { // Pentax PEF Lossless Huffman
                 uint16_t effBps = (ifd.bps >= 8 && ifd.bps <= 16) ? ifd.bps : 12u;
                 detectedNominalBps = effBps;
-                if (isOlympusOrf && UnpackOlympusOrfSensor(cPtr, cLen, bw, bh, effBps, blockOut)) return true;
                 return UnpackPentaxPefHuffmanSensor(cPtr, cLen, bw, bh, effBps, pentaxMeta, blockOut);
-            }
-            if (ifd.compression == 32768 && blockSpp == 1 && isOlympusOrf) {
-                uint16_t effBps = (ifd.bps == 14u) ? 14u : 12u;
-                detectedNominalBps = effBps;
-                return UnpackOlympusOrfSensor(cPtr, cLen, bw, bh, effBps, blockOut);
             }
             if (ifd.compression == 32767 && blockSpp == 1) {
                 // Sony: a byte for each sample is ARW 2 (whatever BitsPerSample says), 12 bits are packed, else it is ARW 1
@@ -4246,15 +4269,6 @@ inline bool ParseTiffRawIfds(
                 // Sony's uncompressed 14 bit samples stand in 16 bits each
                 const size_t words = static_cast<size_t>(bw) * bh * blockSpp * 2u;
                 if (isSony && ifd.bps > 8 && cLen > words) cLen = words;
-                // Olympus ORF stores 12/14-bit adaptive Golomb-Rice lossless strips tagged as Compression == 1!
-                if (isOlympusOrf && blockSpp == 1 && ifd.bps >= 12u) {
-                    uint16_t orfBps = (ifd.bps == 14u) ? 14u : 12u;
-                    size_t rawPackedMin = (static_cast<size_t>(bw) * bh * orfBps + 7u) / 8u;
-                    if (cLen < rawPackedMin) {
-                        detectedNominalBps = orfBps;
-                        return UnpackOlympusOrfSensor(cPtr, cLen, bw, bh, orfBps, blockOut);
-                    }
-                }
                 return UnpackRawSamplesFromBytes(cPtr, cLen, bw, bh, blockSpp, ifd.bps, be, ifd.predictor, blockOut);
             }
             if (ifd.compression == 8 || ifd.compression == 32946) {

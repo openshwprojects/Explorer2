@@ -34,7 +34,22 @@ inline void ParsePentaxMakerNote(
     for (uint16_t e = 0; e < nEnt; ++e) {
         const uint8_t* ent = mn + ifdOff + 2u + static_cast<size_t>(e) * 12u;
         uint16_t tag = Rd16(ent, be);
-        if (tag != 0x0220u) continue; // Pentax Huffman Table tag
+        if (tag == 0x0038u || tag == 0x0039u || tag == 0x0200u || tag == 0x0201u) {
+            // Where the picture lies on the sensor, its size, black levels, gains of red, green, green, blue
+            const uint32_t n = tag < 0x0200u ? 2u : 4u;
+            const uint32_t at = Rd32(ent + 8, be);
+            const uint8_t* p = n == 2u ? ent + 8 : nullptr;
+            if (n == 4u && tiffData && at >= 8u && static_cast<uint64_t>(at) + 8u <= tiffSize) p = tiffData + at;
+            if (!p || Rd16(ent + 2, be) != 3 || Rd32(ent + 4, be) != n) continue;
+            uint16_t v[4] = {};
+            for (uint32_t k = 0; k < n; ++k) v[k] = Rd16(p + k * 2u, be);
+            if (tag == 0x0038u) { out.crop[0] = v[0]; out.crop[1] = v[1]; }
+            if (tag == 0x0039u) { out.crop[2] = v[0]; out.crop[3] = v[1]; }
+            if (tag == 0x0200u) for (int k = 0; k < 4; ++k) out.black[k] = v[k];
+            if (tag == 0x0201u) { out.wb[0] = v[0]; out.wb[1] = v[1]; out.wb[2] = v[3]; }
+            continue;
+        }
+        if (tag != 0x0220u || !out.codes.empty()) continue; // Pentax Huffman Table tag
 
         uint16_t ftype = Rd16(ent + 2, be);
         uint32_t fcnt  = Rd32(ent + 4, be);
@@ -52,46 +67,17 @@ inline void ParsePentaxMakerNote(
         }
         if (!hp) continue;
 
-        uint32_t depth = static_cast<uint32_t>(Rd16(hp, be)) + 12u;
-        if (depth == 0 || depth > 15u || 14u + static_cast<size_t>(depth) * 3u > totalBytes) continue;
-
-        const uint8_t* sp = hp + 14u; // Skip depth(2) + 12 header bytes
-        uint32_t v0[16] = {}, v1[16] = {}, v2[16] = {};
-        uint8_t newCounts[17] = {};
-        bool ok = true;
-        for (uint32_t i = 0; i < depth; ++i) {
-            v0[i] = Rd16(sp + i * 2u, be);
+        // Each code stands in the upper of 12 bits, its length in a list behind; its place in the list is its meaning
+        const uint32_t depth = (Rd16(hp, be) + 12u) & 15u;
+        if (14u + depth * 3u > totalBytes) continue;
+        std::vector<uint16_t> codes(4096, 0);
+        bool ok = depth > 0u;
+        for (uint32_t i = 0; i < depth && ok; ++i) {
+            const uint32_t first = Rd16(hp + 14u + i * 2u, be), len = hp[14u + depth * 2u + i];
+            ok = len >= 1u && len <= 12u && first < 4096u;
+            for (uint32_t k = 0; ok && k < (4096u >> len) && first + k < 4096u; ++k) codes[first + k] = static_cast<uint16_t>(len | i << 8);
         }
-        sp += static_cast<size_t>(depth) * 2u;
-        for (uint32_t i = 0; i < depth; ++i) {
-            v1[i] = sp[i];
-            if (v1[i] == 0u || v1[i] > 12u) { ok = false; break; }
-            v2[i] = v0[i] >> (12u - v1[i]);
-            ++newCounts[v1[i]];
-        }
-        if (!ok) continue;
-
-        uint8_t newSyms[16] = {};
-        for (uint32_t i = 0; i < depth; ++i) {
-            uint32_t smVal = 0x0FFFFFFFu;
-            uint32_t smNum = 0xFFu;
-            for (uint32_t j = 0; j < depth; ++j) {
-                if (v2[j] <= smVal) {
-                    smNum = j;
-                    smVal = v2[j];
-                }
-            }
-            if (smNum >= 16u) { ok = false; break; }
-            newSyms[i] = static_cast<uint8_t>(smNum);
-            v2[smNum] = 0xFFFFFFFFu;
-        }
-        if (ok) {
-            std::memcpy(out.counts, &newCounts[1], 16u);
-            std::memcpy(out.syms, newSyms, 16u);
-            out.symCount = depth;
-            out.hasCustomTree = true;
-            return;
-        }
+        if (ok) out.codes = std::move(codes);
     }
 }
 
@@ -103,82 +89,56 @@ inline bool UnpackPentaxPefHuffmanSensor(
 {
     if (!src || srcLen < 4 || width < 2 || (width & 1u) != 0u || height == 0 || bps < 8 || bps > 16) return false;
 
-    int32_t minCode[17] = {}, maxCode[17] = {}, valPtr[17] = {};
-    int32_t code = 0, symCursor = 0;
-    for (int len = 1; len <= 16; ++len) {
-        int cnt = pm.counts[len - 1];
-        if (cnt == 0) {
-            maxCode[len] = -1;
-        } else {
-            valPtr[len] = symCursor;
-            minCode[len] = code;
-            symCursor = std::min(16, symCursor + cnt);
-            code += cnt - 1;
-            maxCode[len] = code;
-            ++code;
-        }
-        code <<= 1;
+    std::vector<uint16_t> codes = pm.codes; // for the next 12 bits: the length of the code, then the bits of the difference
+    if (codes.empty()) {                    // the first cameras do not say their codes
+        static constexpr uint8_t kLengths[13] = { 2, 2, 3, 3, 3, 4, 5, 6, 7, 8, 9, 10, 10 }, kOrder[13] = { 3, 4, 2, 5, 1, 6, 0, 7, 8, 9, 10, 11, 12 };
+        for (int k = 0; k < 13; ++k) codes.insert(codes.end(), 4096u >> kLengths[k], static_cast<uint16_t>(kLengths[k] | kOrder[k] << 8));
+        codes.resize(4096, 0);
     }
 
-    size_t bytePos = 0;
-    uint32_t bitBuf = 0;
-    int bitCnt = 0;
-    bool eof = false;
-
-    auto getBits = [&](int n) -> int32_t {
-        if (n == 0) return 0;
-        while (bitCnt < n) {
-            if (bytePos >= srcLen) {
-                eof = true;
-                return 0;
-            }
-            bitBuf = (bitBuf << 8u) | src[bytePos++];
-            bitCnt += 8;
-        }
-        bitCnt -= n;
-        return static_cast<int32_t>((bitBuf >> bitCnt) & ((1u << n) - 1u));
-    };
-
-    auto decodePentaxDiff = [&]() -> int32_t {
-        int32_t c = 0;
-        int ssss = -1;
-        for (int len = 1; len <= 16; ++len) {
-            int32_t b = getBits(1);
-            if (eof) return 0;
-            c = (c << 1) | b;
-            if (c <= maxCode[len]) {
-                int idx = valPtr[len] + (c - minCode[len]);
-                if (idx >= 0 && idx < static_cast<int>(pm.symCount)) ssss = pm.syms[idx];
-                break;
-            }
-        }
-        if (ssss < 0 || ssss > 16) { eof = true; return 0; }
-        if (ssss == 0) return 0;
-        if (ssss == 16) return -32768;
-        int32_t v = getBits(ssss);
-        if ((v & (1 << (ssss - 1))) == 0) {
-            v -= (1 << ssss) - 1;
-        }
-        return v;
-    };
-
+    const uint8_t* q = src;
+    const uint8_t* const end = src + srcLen;
+    uint64_t acc = 0;
+    int have = 0, borrowed = 0;
     const int32_t maxVal = (1 << bps) - 1;
     outSamples.assign(static_cast<size_t>(width) * height, 0u);
 
     for (uint32_t row = 0; row < height; ++row) {
-        int32_t pred[2] = { 0, 0 };
+        uint16_t* const to = &outSamples[static_cast<size_t>(row) * width];
+        int32_t pred[2] = { 0, 0 }; // the row begins with the values two rows above
         if (row >= 2u) {
-            pred[0] = outSamples[static_cast<size_t>(row - 2u) * width + 0u];
-            pred[1] = outSamples[static_cast<size_t>(row - 2u) * width + 1u];
+            pred[0] = (to - static_cast<size_t>(width) * 2u)[0];
+            pred[1] = (to - static_cast<size_t>(width) * 2u)[1];
         }
         for (uint32_t col = 0; col < width; ++col) {
-            int32_t diff = decodePentaxDiff();
-            if (eof) return false;
-            pred[col & 1u] += diff;
-            if (pred[col & 1u] < 0 || pred[col & 1u] > 65535) return false;
-            outSamples[static_cast<size_t>(row) * width + col] =
-                static_cast<uint16_t>(std::clamp<int32_t>(pred[col & 1u], 0, maxVal));
+            if (have < 32) {
+                if (end - q >= 4) {
+                    acc = acc << 32 | Rd32(q, true);
+                    q += 4;
+                } else {
+                    for (int k = 0; k < 4; ++k) {
+                        acc = acc << 8 | (q < end ? *q : 0u);
+                        if (q < end) ++q; else borrowed += 8;
+                    }
+                }
+                have += 32;
+            }
+            const uint32_t code = codes[acc >> (have - 12) & 0xFFFu];
+            if (code == 0) return false;
+            have -= static_cast<int>(code & 0xFFu);
+            const int n = static_cast<int>(code >> 8);
+            int32_t diff = 0;
+            if (n > 0) {
+                have -= n;
+                diff = static_cast<int32_t>(acc >> have & ((1u << n) - 1u));
+                if (diff >> (n - 1) == 0) diff -= (1 << n) - 1;
+            }
+            int32_t& v = pred[col & 1u];
+            v += diff;
+            if (v < 0 || v > 65535) return false;
+            to[col] = static_cast<uint16_t>(std::min(v, maxVal));
         }
+        if (borrowed > have) return false;
     }
     return true;
 }
