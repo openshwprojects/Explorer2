@@ -135,6 +135,7 @@ namespace {
 #include "formats/raw/PentaxPef.h"
 #include "formats/images/PostScriptEps.h"
 #include "formats/images/AdobeIllustratorAi.h"
+#include "formats/images/CorelDocument.h"
 #include "formats/images/CorelDrawCdr.h"
 #include "formats/images/AffinityImage.h"
 #include "formats/images/CgmVector.h"
@@ -446,7 +447,7 @@ try {
     } else if (extLower == L".ai") {
         ok = Formats::DecodeAdobeIllustratorAi(data, size, outInfo);
     } else if (extLower == L".cdr") {
-        ok = Formats::DecodeCorelDrawCdr(data, size, outInfo);
+        ok = Formats::DecodeCorelDrawCdr(data, size, maxDimension, outInfo);
     } else if (extLower == L".afphoto" || extLower == L".afdesign" || extLower == L".afpub") {
         ok = Formats::DecodeAffinityImage(data, size, extLower, outInfo);
     } else if (extLower == L".emf" || extLower == L".wmf" || extLower == L".emz" || extLower == L".wmz") {
@@ -484,6 +485,9 @@ try {
     if (!data || size < 8) return false;
     if (IsTiffFile(data, size, extLower)) {
         return FinalizeDecodedImage(Formats::DecodeTiffOrBigTiff(data, size, extLower, outInfo, page, &outPages), maxDimension, outInfo);
+    }
+    if (extLower == L".cdr") {
+        return FinalizeDecodedImage(Formats::DecodeCorelDrawCdr(data, size, maxDimension, outInfo, page, &outPages), maxDimension, outInfo);
     }
     return page == 0 && DecodeImageMemory(data, size, extLower, maxDimension, outInfo);
 } E2_READER_CATCH(L"Image reader", extLower, { outInfo = ExtendedImageInfo(); outPages = 1; return false; })

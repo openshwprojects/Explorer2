@@ -314,6 +314,7 @@ public:
     int H() const { return m_h; }
     int Times() const { return m_times; }
     bool Drawn() const { return m_drawn; }
+    bool Measures() const { return m_measuring; }
     const Bounds& Seen() const { return m_seen; }
     bool OutOfTime() const { return std::chrono::steady_clock::now() > m_until; }
 

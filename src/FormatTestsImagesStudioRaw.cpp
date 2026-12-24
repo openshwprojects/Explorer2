@@ -1181,6 +1181,51 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                       (std::wstring(L"Stage15.Images.TiffFax_SameAsLibtiff.") + want.file).c_str(), info.formatName + L" crc=" + std::to_wstring(crc));
         }
 
+        // CorelDRAW drawings of three generations: 16-bit chunks, packed chunks and a ZIP with streams beside the tree
+        for (const wchar_t* name : { L"coreldraw5_shapes.cdr", L"coreldraw9_shapes.cdr", L"coreldraw16_shapes.cdr" }) {
+            std::vector<uint8_t> bytes;
+            PathUtils::ReadFileBytes(imagesDir + L"\\" + name, 1024 * 1024, bytes);
+            ExtendedImageInfo info, second, other;
+            uint32_t pages = 0;
+            bool good = ImageFormatLoader::DecodeImagePage(bytes.data(), bytes.size(), L".cdr", 0, 0, info, pages) && pages == 2u && info.width == 1275u && info.height == 1275u &&
+                        ImageFormatLoader::DecodeImagePage(bytes.data(), bytes.size(), L".cdr", 1, 0, second, pages) && second.valid &&
+                        !ImageFormatLoader::DecodeImagePage(bytes.data(), bytes.size(), L".cdr", 2, 0, other, pages);
+            // column and row of the shape, a place in it (inches), the colour there
+            struct Want { double column, row, x, y; int red, green, blue; };
+            static constexpr Want kWants[] = {
+                { 0, 0, 0.80, 0.70, 227, 6, 19 }, { 1, 0, 0.80, 0.70, 40, 90, 200 }, { 1, 0, 0.02, 1.38, 255, 255, 255 }, { 3, 0, 0.80, 0.70, 255, 215, 0 },
+                { 0, 1, 1.40, 0.70, 255, 255, 255 }, { 2, 1, 0.80, 0.75, 255, 255, 255 }, { 1, 2, 0.80, 1.30, 255, 255, 255 }, { 0, 2, 0.05, 0.70, 36, 36, 34 },
+                { 0, 2, 1.55, 0.70, 248, 248, 248 }, { 3, 3, 0.10, 1.10, 20, 60, 160 }, { 3, 3, 0.30, 1.10, 255, 42, 16 }, { 0, 4, 0.80, 0.70, 255, 215, 0 } };
+            for (const Want& w : kWants) {
+                const size_t x = static_cast<size_t>((-3.9 + w.column * 2.0 + w.x + 4.25) * 150.0), y = static_cast<size_t>((4.25 - (2.5 - w.row * 1.6 + w.y)) * 150.0);
+                const size_t at = (y * info.width + x) * 4u;
+                good = good && at + 4u <= info.bgraPixels.size() && std::abs(info.bgraPixels[at + 2u] - w.red) <= 4 && std::abs(info.bgraPixels[at + 1u] - w.green) <= 4 && std::abs(info.bgraPixels[at] - w.blue) <= 4;
+            }
+            // the words "Hello Corel" have red letters
+            size_t red = 0;
+            for (size_t y = 1100; good && y < 1230; ++y) for (size_t x = 440; x < 720; ++x) {
+                const uint8_t* p = info.bgraPixels.data() + (y * info.width + x) * 4u;
+                red += p[2] > 200 && p[1] < 60 && p[0] < 60;
+            }
+            good = good && red > 1000u && red < 15000u;
+            tc.Record(good, (std::wstring(L"Stage15.Images.CorelDraw_") + name).c_str(), L"shapes, fills, outlines, text and pages");
+        }
+        // A small picture comes from the preview in the file, and so does a large one when the two do not look alike
+        {
+            std::vector<uint8_t> bytes;
+            PathUtils::ReadFileBytes(imagesDir + L"\\coreldraw9_shapes.cdr", 1024 * 1024, bytes);
+            static constexpr uint8_t kTag[] = { 'D', 'I', 'S', 'P' };
+            const auto disp = std::search(bytes.begin(), bytes.end(), std::begin(kTag), std::end(kTag));
+            ExtendedImageInfo small_, large;
+            bool good = disp != bytes.end() && ImageFormatLoader::DecodeImageMemory(bytes.data(), bytes.size(), L".cdr", 64, small_) && small_.width == 64u;
+            if (good) {
+                const size_t from = static_cast<size_t>(disp - bytes.begin()) + 12u + 40u;
+                for (size_t i = from; i < from + 64u * 64u * 3u && i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>((i - from) % 192u < 96u ? 30 : 200);
+                good = ImageFormatLoader::DecodeImageMemory(bytes.data(), bytes.size(), L".cdr", 0, large) && large.width == 64u;
+            }
+            tc.Record(good, L"Stage15.Images.CorelDraw_Preview", L"taken for small pictures and when the drawing differs");
+        }
+
         // A scanned document: every page of the file can be asked for
         {
             std::vector<uint8_t> bytes;
