@@ -49,11 +49,11 @@ namespace Explorer2 {
 #include "formats/data/MessagePackDoc.h"
 #include "formats/ai/PyTorchCheckpoint.h"
 #include "formats/ai/TfLiteModel.h"
-#include "formats/data/ApacheArrowIpc.h"
-#include "formats/data/FeatherTable.h"
 #include "formats/data/ApacheOrc.h"
 #include "formats/data/Hdf5Filters.h"
 #include "formats/data/Hdf5Data.h"
+#include "formats/data/ApacheArrowIpc.h"
+#include "formats/data/FeatherTable.h"
 #include "formats/data/MatlabMat.h"
 #include "formats/data/SpssSav.h"
 #include "formats/data/StataDta.h"
@@ -100,7 +100,7 @@ E2_DOCSCI_NOINLINE bool DispatchAnalyticsAndAi(const std::vector<uint8_t>& raw, 
     if (extLower == L".pt" || extLower == L".pth" || extLower == L".ckpt") return Formats::ParsePyTorchCheckpoint(raw, extLower, out);
     if (extLower == L".tflite") return Formats::ParseTfLiteModel(raw, out);
     if (extLower == L".feather") return Formats::ParseFeatherTable(raw, extLower, out);
-    if (extLower == L".arrow" || extLower == L".ipc") return Formats::ParseApacheArrowIpc(raw, extLower, out);
+    if (extLower == L".arrow" || extLower == L".arrows" || extLower == L".ipc") return Formats::ParseApacheArrowIpc(raw, extLower, out);
     if (extLower == L".orc") return Formats::ParseApacheOrc(raw, out);
     return false;
 }
@@ -141,7 +141,7 @@ bool DispatchDocDirectColumnarFile(const std::wstring& fullPath, const std::wstr
     outMatched = true;
     if (extLower == L".parquet") return Formats::ParseApacheParquetFile(fullPath, outDoc);
     if (extLower == L".feather") return Formats::ParseFeatherTableFile(fullPath, extLower, outDoc);
-    if (extLower == L".arrow" || extLower == L".ipc") return Formats::ParseApacheArrowIpcFile(fullPath, extLower, outDoc);
+    if (extLower == L".arrow" || extLower == L".arrows" || extLower == L".ipc") return Formats::ParseApacheArrowIpcFile(fullPath, extLower, outDoc);
     outMatched = false;
     return false;
 }

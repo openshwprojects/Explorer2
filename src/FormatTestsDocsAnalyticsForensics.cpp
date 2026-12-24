@@ -512,6 +512,27 @@ void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc) {
                   cell(objects, L"cube", 8, 3) == L"11.5" && cell(objects, L"monthly", 10, 0) == L"1961 (1)" && listed(objects, L"settings$cfg") == L"lr: 0.001, layers: [64, 32], deep: {m: [1, 2, 3, 4]}",
                   L"Stage15.Docs.RData.ShortFormsEnvironmentsFunctionsAndS4");
 
+        // Arrow: a file written by polars with every type it has, and two from a script with the types polars does not write
+        const ParsedOfficeDocument every = open(L"arrow_every_type.arrow"), rare = open(L"arrow_rare_types.arrows"), turned = open(L"arrow_big_endian.arrows");
+        const auto row = [&](const ParsedOfficeDocument& d, size_t r, std::initializer_list<const wchar_t*> want) {
+            size_t c = 0;
+            for (const wchar_t* const w : want) if (cell(d, L"Arrow_Data", r, c++) != w) return false;
+            return true;
+        };
+        tc.Record(row(every, 2, { L"-19", L"201", L"-700", L"60001", L"-10000000", L"4000000001", L"-100000000000000000", L"18000000000000000001", L"0.1", L"0.3333333333333333", L"false",
+                                  L"Za\u017C\u00F3\u0142\u0107 g\u0119\u015Bl\u0105 ja\u017A\u0144", L"01 FE 00 C8", L"NULL", L"1962-06-19", L"01:01:07", L"2024-02-29 23:59:01.005", L"1969-12-31 01:02:01.000001",
+                                  L"2024-07-01 12:00:01Z", L"1500 ms", L"-87.654", L"green", L"M", L"[0]", L"[NULL, x1]", L"[1, 2, NULL]", L"{x: 0.5, y: -1, tag: t1}", L"[{a: 0, b: []}]" }) &&
+                  cell(every, L"Arrow_Data", 4, 0) == L"NULL" && cell(every, L"Arrow_Data", 9, 27) == L"[{a: 0, b: []}, {a: 1, b: [p]}]" && cell(every, L"Arrow_Schema", 29, 1) == L"pos.x" &&
+                  cell(every, L"Arrow_Schema", 20, 2) == L"Timestamp[ns, Europe/Warsaw]",
+                  L"Stage15.Docs.ParquetArrow.EveryTypeOfAGenuineFile");
+        for (const ParsedOfficeDocument* d : { &rare, &turned })
+            tc.Record(row(*d, 1, { L"0", L"7", L"1", L"{a: 1, b: NULL}", L"1 months", L"1 days 500 ms", L"1 months 2 days 3 ns", L"00112233-4455-6677-8899-aabbccddee00", L"abc", L"x", L"[2, 3]", L"[]",
+                                   L"-12345678901234567890123456789012345678901234567.0000000001", L"-0.01", L"-1000", L"1970-01-01", L"00:00:00", L"1970-01-01 00:00:00", L"one", L"low", L"[p, q]" }) &&
+                      row(*d, 4, { L"Inf", L"NULL", L"4.5", L"{c: 3}", L"0 months", L"3 days 4 ms", L"4 months 5 days 6 ns", L"00112233-4455-6677-8899-aabbccddee03", L"00 00 00", L"y", L"[1, 2, 3]", L"NULL",
+                                   L"1.0000000000", L"9999999.99", L"123000", L"1970-01-01 00:00:01", L"12:34:56", L"9999-12-31 23:59:59", L"four", L"later", L"[q, p]" }) &&
+                      cell(*d, L"Arrow_Metadata", 1, 1) == L"Explorer2 test script" && (d == &turned || cell(*d, L"Arrow_Data", 4, 21) == L"in the second buffer, later"),
+                      d == &rare ? L"Stage15.Docs.ParquetArrow.UnionsMapsIntervalsRunsAndViews" : L"Stage15.Docs.ParquetArrow.BigEndianStream");
+
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectGCodeNcInOfficeViewer",
                           writeDocText(L"mill_pocket.nc", "G21 G90\nG0 X0 Y0 Z5\nG1 X10 Y10 Z-1 F300\nM30\n"));
         assertDocRejected(L"Stage15.Docs.Hdf5Matlab.RejectTruncatedHdf5Superblock",

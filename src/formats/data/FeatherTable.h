@@ -384,7 +384,7 @@ inline bool ParseFeatherTable(const std::vector<uint8_t>& raw, const std::wstrin
 
     // 2. Feather v2 (Arrow IPC Random-Access File "ARROW1" ... "ARROW1")
     if (raw.size() >= 18 && std::memcmp(raw.data(), "ARROW1", 6) == 0) {
-        return ParseArrowRandomAccessMemory(raw, extLower, L"Apache Arrow Feather v2 Table", out);
+        return ::Explorer2::Formats::ParseApacheArrowIpc(raw, extLower, out, L"Apache Arrow Feather v2 Table");
     }
     return false;
 }
@@ -402,10 +402,7 @@ inline bool ParseFeatherTableFile(const std::wstring& fullPath, const std::wstri
 
     uint8_t head8[8] = {};
     if (!rf.ReadAt(0, head8, 8)) return false;
-    if (std::memcmp(head8, "ARROW1", 6) == 0) {
-        out.sourceReadFully = true;
-        return ParseArrowRandomAccessFile(rf, extLower, L"Apache Arrow Feather v2 Table", out);
-    }
+    if (std::memcmp(head8, "ARROW1", 6) == 0) return ::Explorer2::Formats::ParseApacheArrowIpcFile(fullPath, extLower, out, L"Apache Arrow Feather v2 Table");
     if (std::memcmp(head8, "FEA1", 4) == 0) {
         uint8_t tail8[8] = {};
         if (!rf.ReadAt(rf.fileSize - 8, tail8, 8) || std::memcmp(tail8 + 4, "FEA1", 4) != 0) return false;

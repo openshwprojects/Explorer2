@@ -131,7 +131,7 @@ bool IsSpreadsheetOrDocExtension(const std::wstring& extLower) {
            extLower == L".onnx"    || extLower == L".gguf"    || extLower == L".safetensors" ||
            extLower == L".tflite"  || extLower == L".pt"      || extLower == L".pth"  ||
            extLower == L".ckpt"    || extLower == L".npy"     || extLower == L".npz"  || extLower == L".h5"   ||
-           extLower == L".hdf5"    || extLower == L".mat"     || extLower == L".feather" || extLower == L".arrow" ||
+           extLower == L".hdf5"    || extLower == L".mat"     || extLower == L".feather" || extLower == L".arrow" || extLower == L".arrows" ||
            extLower == L".ipc"     || extLower == L".orc"     || extLower == L".duckdb"  || extLower == L".msgpack" ||
            extLower == L".mpk"     || extLower == L".cbor"    || extLower == L".ipynb"   || extLower == L".sav"  || extLower == L".zsav" ||
            extLower == L".dta"     || extLower == L".sas7bdat"|| extLower == L".rds"  || extLower == L".rda" || extLower == L".rdata" ||

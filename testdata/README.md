@@ -90,6 +90,9 @@ WinRAR unpacks its `-lh2-` file to the same bytes, but knows none of the other t
 `data/hdf5_indexes_and_packings.h5`, `data/hdf5_oldest_layout.h5`, `data/hdf5_shared_messages.h5` and
 `data/hdf5_types_and_attributes.h5` were written by the HDF5 library 1.14.4 from generated numbers and texts.
 
+`data/arrow_every_type.arrow` was written by polars 1.43.2 from generated values, `data/arrow_rare_types.arrows` and
+`data/arrow_big_endian.arrows` by a script after Arrow's format description, with the types polars does not write.
+
 `data/r_table.rds`, `data/r_workspace_text.RData` and `data/r_objects.rda` were written by a script after the sources of
 R (`serialize.c`), not by R.
 
