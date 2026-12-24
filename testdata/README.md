@@ -92,6 +92,8 @@ test; the checksums in the tests come from libwebp's own decoder.
 Group 4 with the bits of each byte reversed, Group 3 with two-dimensional rows at 204 x 98 dots an inch, plain runs, and
 a drawing wider than 16,384 dots, and three pages packed in three ways. The checksums in the tests come from libtiff's own
 decoder. `images/cals_drawing_turned.cal` holds a fax Group 4 picture packed by libtiff under a CALS header written by a script.
+`eda/autocad_drawing_sheet.dxf` was written by a script: lines, line types, text, hatches, dimensions and blocks.
+`cad/autocad_solids_walls_blocks.dxf` too: walls, meshes, nested blocks and the two ACIS samples as solids.
 `images/coreldraw*_shapes.cdr` were written by a script from the description of the format in libcdr, not by CorelDRAW.
 
 `docs/djvu_*_made_by_djvulibre.djvu` were put together with the tools of DjVuLibre 3.5.27 from

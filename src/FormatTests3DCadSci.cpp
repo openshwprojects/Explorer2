@@ -970,6 +970,18 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
                   L"Stage15.3D.DwgDxf3D.SampleBinary3DDXF",
                   L"verts=" + std::to_wstring(mDxfBin.rawVertexCount) + L" maxY=" + std::to_wstring(mDxfBin.bboxMax.y));
 
+        // Walls with width and height, columns, smoothed and closed meshes, a table made of nested blocks (one hangs on a
+        // wall), a solid as ciphered SAT text and one as binary data in the ACDSDATA section, a frozen layer far above
+        LoadedMesh3D mRoom;
+        const bool okRoom = Model3DViewer::InspectMeshFile(tdCadDir + L"\\autocad_solids_walls_blocks.dxf", mRoom);
+        tc.Record(okRoom && mRoom.loadedOk && mRoom.rawTriangleCount == 3848 && std::fabs(mRoom.bboxMax.y - 9.0f) < 0.02f && std::fabs(mRoom.bboxMin.y + 4.5f) < 0.02f &&
+                  std::fabs(mRoom.bboxMax.x - 19.5f) < 0.02f && std::fabs(mRoom.bboxMin.x + 9.0f) < 0.02f && std::fabs(mRoom.bboxMin.z + 9.933f) < 0.02f && std::fabs(mRoom.bboxMax.z - 24.0f) < 0.02f &&
+                  Model3DViewer::IsLikely3DDxfFile(tdCadDir + L"\\autocad_solids_walls_blocks.dxf"),
+                  L"Stage15.3D.DwgDxf3D.SampleSolidsWallsAndNestedBlocksDXF",
+                  L"tris=" + std::to_wstring(mRoom.rawTriangleCount) + L" y=" + std::to_wstring(mRoom.bboxMin.y) + L".." + std::to_wstring(mRoom.bboxMax.y));
+        tc.Record(!Model3DViewer::IsLikely3DDxfFile(TestDataDir() + L"\\eda\\autocad_drawing_sheet.dxf") && !Model3DViewer::IsLikely3DDxfFile(TestDataDir() + L"\\bracket_cad.dxf"),
+                  L"Stage15.3D.DwgDxf3D.FlatSheetsStay2D");
+
         assertMeshRejected(L"Stage15.3D.DwgDxf3D.RejectCorruptAC1015DWG",
             writeBytes(L"bad15.dwg", std::vector<uint8_t>(128, 'A')));
         std::vector<uint8_t> bad32(300, 0);

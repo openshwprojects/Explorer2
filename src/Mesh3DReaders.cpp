@@ -29,6 +29,7 @@
 #include <numeric>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 namespace Explorer2 {
@@ -157,9 +158,24 @@ bool IsLikelyQuakeMapFile(const std::wstring& fullPath) {
 }
 
 bool IsLikely3DDxfFile(const std::wstring& fullPath) {
-    std::vector<uint8_t> hdr;
-    if (!PathUtils::ReadFileBytes(fullPath, 131072, hdr) || hdr.empty()) return false;
-    return CheckLikely3DDxfHeader(hdr.data(), hdr.size());
+    // Tables and blocks come before the entities, so a good part of the file is read. The last answer is kept: the
+    // content pane asks again and again.
+    static std::mutex guard;
+    static std::wstring lastPath;
+    static uint64_t lastSize = 0, lastTime = 0;
+    static bool lastAnswer = false;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(fullPath.c_str(), GetFileExInfoStandard, &fad)) return false;
+    const uint64_t size = static_cast<uint64_t>(fad.nFileSizeHigh) << 32 | fad.nFileSizeLow;
+    const uint64_t time = static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32 | fad.ftLastWriteTime.dwLowDateTime;
+    std::lock_guard<std::mutex> lock(guard);
+    if (lastPath == fullPath && lastSize == size && lastTime == time) return lastAnswer;
+    std::vector<uint8_t> head;
+    lastAnswer = PathUtils::ReadFileBytes(fullPath, 8u * 1024 * 1024, head) && !head.empty() && CheckLikely3DDxfHeader(head.data(), head.size());
+    lastPath = fullPath;
+    lastSize = size;
+    lastTime = time;
+    return lastAnswer;
 }
 
 bool IsLikely3DGeoOrDemFile(const std::wstring& fullPath, const std::wstring& extLower) {
