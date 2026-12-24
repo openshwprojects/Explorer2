@@ -3403,8 +3403,9 @@ uint32_t GetTreemapCategoryColor(const std::wstring& extLower, bool isDirectory,
         if (depth == 1) return 0x37474F;
         return 0x455A64;
     }
-    if (extLower == L".mp4" || extLower == L".mkv" || extLower == L".mov" || extLower == L".avi" ||
-        extLower == L".webm" || extLower == L".wmv" || extLower == L".m4v" || extLower == L".ts") {
+    // (films the player does not take are films all the same, on a map of what fills the disk)
+    if (IsVideoExtension(extLower) || extLower == L".rmvb" || extLower == L".rm" ||
+        extLower == L".mpg" || extLower == L".mpeg" || extLower == L".vob" || extLower == L".ogv" || extLower == L".mts") {
         return 0x7E57C2; // Video - vivid purple
     }
     if (extLower == L".jpg" || extLower == L".jpeg" || extLower == L".png" || extLower == L".webp" ||
@@ -3427,8 +3428,7 @@ uint32_t GetTreemapCategoryColor(const std::wstring& extLower, bool isDirectory,
         extLower == L".html" || extLower == L".css" || extLower == L".md" || extLower == L".txt" || extLower == L".log") {
         return 0x1E88E5; // Code / Text - ocean blue
     }
-    if (extLower == L".mp3" || extLower == L".wav" || extLower == L".flac" || extLower == L".ogg" ||
-        extLower == L".m4a" || extLower == L".aac") {
+    if (IsAudioExtension(extLower)) {
         return 0x43A047; // Audio - vibrant green
     }
     if (extLower == L".pdf" || extLower == L".doc" || extLower == L".docx" || extLower == L".xls" ||
@@ -4156,7 +4156,40 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
     uint32_t imgOrigW = 0, imgOrigH = 0;
     float effectiveZoomPct = 100.0f;
 
-    if (isMediaItem && m_mediaPlayer.HasMedia()) {
+    if (isMediaItem && m_mediaPlayer.HasMedia() && m_mediaPlayer.Failed()) {
+        // The film or the song cannot be played here: the card says why and offers the program the system opens
+        // it with, instead of a player that shows nothing
+        const bool polish = (m_lang == Lang::PL);
+        const float cardW = std::min(560.0f, (canvasR.right - canvasR.left) - 32.0f);
+        const float cardH = 176.0f;
+        const float cx = (canvasR.left + canvasR.right) * 0.5f;
+        const float cy = (canvasR.top + canvasR.bottom) * 0.5f;
+        const D2D1_RECT_F cardR = D2D1::RectF(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f);
+        m_solidBrush->SetColor(HexColor(0x232731));
+        m_rt->FillRoundedRectangle(D2D1::RoundedRect(cardR, 8.0f, 8.0f), m_solidBrush);
+        m_solidBrush->SetColor(HexColor(0xE5A50A, 0.8f));
+        m_rt->DrawRoundedRectangle(D2D1::RoundedRect(cardR, 8.0f, 8.0f), m_solidBrush, 1.2f);
+
+        m_fmtCenterSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const std::wstring title = L"\x26A0   " + m_items[activeIdx].name;
+        m_solidBrush->SetColor(HexColor(0xECEFF4));
+        DrawTextCached(title.c_str(), static_cast<UINT32>(title.size()), m_fmtCenterSmall,
+                       D2D1::RectF(cardR.left + 16.0f, cardR.top + 14.0f, cardR.right - 16.0f, cardR.top + 48.0f), m_solidBrush);
+        const std::wstring reason = (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + m_mediaPlayer.FailureText(polish);
+        m_solidBrush->SetColor(HexColor(0xE5C07B));
+        DrawTextCached(reason.c_str(), static_cast<UINT32>(reason.size()), m_fmtCenterSmall,
+                       D2D1::RectF(cardR.left + 16.0f, cardR.top + 50.0f, cardR.right - 16.0f, cardR.bottom - 54.0f), m_solidBrush);
+
+        const float btnW = std::min(250.0f, cardW - 32.0f);
+        const D2D1_RECT_F openBtnR = D2D1::RectF(cx - btnW * 0.5f, cardR.bottom - 44.0f, cx + btnW * 0.5f, cardR.bottom - 14.0f);
+        m_ribbonHits.push_back({ CMD_MEDIA_OPEN_EXTERNAL, openBtnR });
+        m_solidBrush->SetColor(m_hoverRibbonBtn == CMD_MEDIA_OPEN_EXTERNAL ? HexColor(0x0078D7) : HexColor(0x2B303C));
+        m_rt->FillRoundedRectangle(D2D1::RoundedRect(openBtnR, 4.0f, 4.0f), m_solidBrush);
+        m_solidBrush->SetColor(HexColor(0xFEFEFE));
+        const std::wstring openLabel = polish ? L"Otwórz w programie domyślnym" : L"Open in the default program";
+        DrawTextCached(openLabel.c_str(), static_cast<UINT32>(openLabel.size()), m_fmtCenterSmall, openBtnR, m_solidBrush);
+        m_mediaSeekBarRect = {};
+    } else if (isMediaItem && m_mediaPlayer.HasMedia()) {
         float transportH = 52.0f;
         D2D1_RECT_F stageR = D2D1::RectF(canvasR.left, canvasR.top, canvasR.right, std::max(canvasR.top + 40.0f, canvasR.bottom - transportH));
 

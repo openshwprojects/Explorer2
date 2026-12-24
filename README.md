@@ -31,6 +31,10 @@ Pre-built Windows x64 binaries (Setup installer, standalone `.exe`, portable `.z
   previous or next file (an arrow shows where; dragging still pans). For video and audio the mouse wheel moves through the file
   and the transport bar has a volume slider. Pictures, and video and audio, can each be set to open in the
   system's default program instead (Settings tab); Space still shows the built-in viewer
+- The player uses the decoders Windows brings: MP4, MOV/QuickTime, M4V, 3GP, MKV, WebM, AVI, DivX, WMV, M2TS, and
+  Flash Video (`.flv`) with H.264 video. A file it cannot play (HEVC, AV1, MPEG-2 or 10-bit H.264 inside,
+  Flash Video with Sorenson or VP6 video) is not shown as an empty player: a card says why and offers to open it
+  in the default program
 - The viewer turns a picture by 90° and crops it, and saves the result into the file (or, for a crop, into a copy
   next to it). Photos are shown upright, the way their EXIF orientation says (see [Things to know](#things-to-know))
 - A Settings tab with the language, the text size, the theme, how pictures and films open, and which ribbon tabs

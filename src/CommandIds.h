@@ -403,6 +403,7 @@ enum CommandId : int {
     // Player volume, and the settings group of the File tab
     CMD_MEDIA_MUTE               = 1042,     // speaker button of a media transport bar
     CMD_TOGGLE_MEDIA_EXTERNAL    = 1043,     // video / audio open in the system's default player
+    CMD_MEDIA_OPEN_EXTERNAL      = 1079,     // a film the built-in player cannot play: open it in the system's player
     CMD_UI_SCALE_MENU            = 1044,     // "UI scale" drop-down
     CMD_TOGGLE_WIN_E             = 1045,     // Win+E starts Explorer2 (per-user registry override, WinEOverride.h)
     CMD_TOGGLE_UPDATE_CHECK      = 1046,     // look for a newer release once a day (UpdateCheck.h)

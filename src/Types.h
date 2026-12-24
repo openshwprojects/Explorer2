@@ -296,23 +296,12 @@ struct UndoDeleteBatch {
 
 #include "VirtualFolders.h"   // IsVirtualFolder
 #include "ImageExtensions.h"  // ImageExt::IsAnyImageExt
+#include "MediaExtensions.h"  // IsVideoExtension, IsAudioExtension
 
 namespace Explorer2 {
 
 static inline bool IsImageExtension(const std::wstring& extLower) {
     return ImageExt::IsAnyImageExt(extLower);
-}
-
-inline bool IsVideoExtension(const std::wstring& extLower) {
-    return extLower == L".mp4"  || extLower == L".mkv"  || extLower == L".webm" ||
-           extLower == L".mov"  || extLower == L".avi"  || extLower == L".wmv"  ||
-           extLower == L".m4v";
-}
-
-inline bool IsAudioExtension(const std::wstring& extLower) {
-    return extLower == L".mp3"  || extLower == L".wav"  || extLower == L".flac" ||
-           extLower == L".ogg"  || extLower == L".m4a"  || extLower == L".aac"  ||
-           extLower == L".wma"  || extLower == L".opus";
 }
 
 } // namespace Explorer2

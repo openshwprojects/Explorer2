@@ -2122,7 +2122,26 @@ void FileContentPane::Draw(
 
     case ResolvedContentKind::MediaPreview: {
         D2D1_RECT_F imgArea = D2D1::RectF(m_bodyRect.left + 12.0f, m_bodyRect.top + 12.0f, m_bodyRect.right - 12.0f, std::max(m_bodyRect.top + 40.0f, m_bodyRect.bottom - 56.0f));
-        if (mediaPlayer.HasMedia()) {
+        if (mediaPlayer.HasMedia() && mediaPlayer.Failed()) {
+            // Not playable here: the plate says why, and a button opens the file in the system's own player
+            const bool polish = (lang == Lang::PL);
+            brush->SetColor(PathUtils::ColorFromRgb(0x1E293B));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(imgArea, 6.0f, 6.0f), brush);
+            brush->SetColor(PathUtils::ColorFromRgb(0xF8FAFC));
+            const std::wstring why = L"\x26A0  " + m_currentEntry.name + L"\n\n" +
+                                     (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + mediaPlayer.FailureText(polish);
+            rt->DrawTextW(why.c_str(), static_cast<UINT32>(why.size()), fmtCenterSmall,
+                          D2D1::RectF(imgArea.left + 10.0f, imgArea.top, imgArea.right - 10.0f, imgArea.bottom), brush);
+
+            const D2D1_RECT_F openBtn = D2D1::RectF(m_bodyRect.left + 14.0f, m_bodyRect.bottom - 42.0f,
+                                                    std::min(m_bodyRect.right - 14.0f, m_bodyRect.left + 264.0f), m_bodyRect.bottom - 16.0f);
+            m_headerHits.push_back({ HBTN_MEDIA_OPEN_EXTERNAL, openBtn });
+            brush->SetColor(FcpColor(0x0078D7));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(openBtn, 3.0f, 3.0f), brush);
+            brush->SetColor(FcpColor(0xFFFFFF));
+            const std::wstring openLabel = polish ? L"Otwórz w programie domyślnym" : L"Open in the default program";
+            rt->DrawTextW(openLabel.c_str(), static_cast<UINT32>(openLabel.size()), fmtCenterSmall, openBtn, brush);
+        } else if (mediaPlayer.HasMedia()) {
             if (m_currentEntry.isVideo && mediaPlayer.HasVideo()) {
                 uint32_t vw = 0, vh = 0;
                 ID2D1Bitmap* vbmp = mediaPlayer.GetCurrentVideoFrame(rt, vw, vh);
@@ -2292,6 +2311,9 @@ bool FileContentPane::OnMouseDown(
                     return true;
                 case HBTN_MEDIA_PLAY_PAUSE:
                     if (outTriggerCmdId) *outTriggerCmdId = CMD_MEDIA_PLAY_PAUSE;
+                    return true;
+                case HBTN_MEDIA_OPEN_EXTERNAL:
+                    if (outTriggerCmdId) *outTriggerCmdId = CMD_MEDIA_OPEN_EXTERNAL;
                     return true;
                 case HBTN_DIR_ENTER:
                     if (!m_currentEntry.fullPath.empty()) {

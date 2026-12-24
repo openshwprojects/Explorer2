@@ -89,6 +89,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
         return code;
     }
 
+    // Player diagnostics: `Explorer2.exe --probe-media <listFile> <resultFile>` opens every file of the list with
+    // the built-in player and records whether it plays, fails (and why) or gets no answer
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--probe-media")) {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(lpCmdLine, &argc);
+        int code = 2;
+        if (argv) {
+            for (int i = 0; i + 2 < argc; ++i) {
+                if (wcscmp(argv[i], L"--probe-media") == 0) {
+                    code = Explorer2::MediaPlayer::ProbeFiles(argv[i + 1], argv[i + 2]);
+                    break;
+                }
+            }
+            LocalFree(argv);
+        }
+        CoUninitialize();
+        return code;
+    }
+
     // Hidden background recorder (one per user session, shared by every Explorer2 window)
     if (lpCmdLine && wcsstr(lpCmdLine, L"--monitor-daemon")) {
         int code = Explorer2::MonitorDaemon::Run();

@@ -760,7 +760,7 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_TIMER:
-        if (wParam == ID_TIMER_MEDIA && m_mediaPlayer.HasMedia() && m_mediaPlayer.IsPlaying()) {
+        if (wParam == ID_TIMER_MEDIA && m_mediaPlayer.HasMedia() && (m_mediaPlayer.ContinueOpening() || m_mediaPlayer.IsPlaying())) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else if (wParam == ID_TIMER_WORK_ANIM) {
             if (m_viewMode == ViewMode::Hardware && !IsProgramsView() && !IsMonitoringView() && !IsLanView() && !IsLogView() && !IsBackupsView() && !IsTransfersView() &&
@@ -4983,7 +4983,8 @@ void ExplorerApp::OnMouseDoubleClick(float x, float y, WPARAM keyFlags) {
         if (m_mediaPlayer.HasMedia()) {
             bool onControl = PathUtils::PtInRectF(x, y, m_mediaVolumeBarRect) || PathUtils::PtInRectF(x, y, m_mediaSeekBarRect);
             for (const auto& btn : m_ribbonHits) {
-                if ((btn.id == CMD_MEDIA_MUTE || btn.id == CMD_MEDIA_PLAY_PAUSE) && PathUtils::PtInRectF(x, y, btn.rect)) onControl = true;
+                if ((btn.id == CMD_MEDIA_MUTE || btn.id == CMD_MEDIA_PLAY_PAUSE || btn.id == CMD_MEDIA_OPEN_EXTERNAL) &&
+                    PathUtils::PtInRectF(x, y, btn.rect)) onControl = true;
             }
             if (onControl) {
                 OnMouseDown(x, y, false, keyFlags);
@@ -5942,6 +5943,10 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
         break;
     case CMD_MEDIA_PLAY_PAUSE:
         m_mediaPlayer.TogglePlayPause();
+        break;
+    case CMD_MEDIA_OPEN_EXTERNAL:
+        // (the card of a film the built-in player cannot play offers this)
+        if (m_mediaPlayer.HasMedia()) FileEngine::OpenFileOrProperties(m_hwnd, m_mediaPlayer.GetCurrentPath(), false);
         break;
     case CMD_MEDIA_MUTE:
         m_mediaPlayer.SetMuted(!m_mediaPlayer.IsMuted());
