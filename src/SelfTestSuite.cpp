@@ -6717,12 +6717,14 @@ static void RunStage14Tests(TestCounter& tc) {
             uint16_t basicSz = static_cast<uint16_t>(30 + fnLen + 1);
             p16le(h, basicSz);
             std::vector<uint8_t> body(basicSz, 0);
-            body[0] = 30; body[1] = 6; body[2] = 1; body[3] = 0; body[4] = fType;
+            body[0] = 30; body[1] = 6; body[2] = 1; body[6] = fType; // 3 is the system, 4 the flags, 5 the method (0 = stored)
             std::memcpy(body.data() + 12, &sz, 4);
             std::memcpy(body.data() + 16, &sz, 4);
+            const uint32_t dataCrc = sz == 4 ? Checksum::Crc32(reinterpret_cast<const uint8_t*>("ARJ!"), 4) : 0u;
+            std::memcpy(body.data() + 20, &dataCrc, 4);
             std::memcpy(body.data() + 30, fn, fnLen);
             h.insert(h.end(), body.begin(), body.end());
-            p32le(h, 0); // header CRC
+            p32le(h, Checksum::Crc32(body.data(), body.size())); // a header with a wrong CRC is not read
             p16le(h, 0); // no ext header
             return h;
         };
