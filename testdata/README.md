@@ -96,6 +96,9 @@ WinRAR unpacks its `-lh2-` file to the same bytes, but knows none of the other t
 `data/r_table.rds`, `data/r_workspace_text.RData` and `data/r_objects.rda` were written by a script after the sources of
 R (`serialize.c`), not by R.
 
+`3d/vtk_*` were written by a script after the format's description, not by the Visualization Toolkit itself: solids and a
+ball whose volumes are known.
+
 `images/webp_*_made_by_libwebp.webp` were encoded with libwebp 1.2.1 from a picture drawn for the
 test; the checksums in the tests come from libwebp's own decoder.
 

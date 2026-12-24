@@ -143,6 +143,10 @@ bool Is3DModelExtension(const std::wstring& extLower) {
            extLower == L".ztl"   || extLower == L".dxf"     || extLower == L".sldprt"  ||
            extLower == L".sldasm"|| extLower == L".vtu"     || extLower == L".vtp"     ||
            extLower == L".vti"   || extLower == L".vtr"     || extLower == L".vts"     ||
+           extLower == L".pvtu"  || extLower == L".pvtp"    || extLower == L".pvti"    ||
+           extLower == L".pvtr"  || extLower == L".pvts"    || extLower == L".vtm"     ||
+           extLower == L".vtmb"  || extLower == L".vtpd"    || extLower == L".vtpc"    ||
+           extLower == L".vth"   || extLower == L".vthb"    ||
            extLower == L".pvd"   || extLower == L".splat"   || extLower == L".ksplat"  ||
            extLower == L".spz"   || extLower == L".vdb"     || extLower == L".bsp"     ||
            extLower == L".shp"   || extLower == L".geojson" || extLower == L".geotiff" ||

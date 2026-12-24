@@ -68,12 +68,7 @@ namespace Explorer2 {
 #include "formats/3d/CryEngineGeometry.h"
 #include "formats/3d/PixarUsd.h"
 #include "formats/3d/AlembicOgawa.h"
-#include "formats/3d/VtkXmlUnstructured.h"
-#include "formats/3d/VtkXmlPolyData.h"
-#include "formats/3d/VtkXmlImageData.h"
-#include "formats/3d/VtkXmlRectilinear.h"
-#include "formats/3d/VtkXmlStructured.h"
-#include "formats/3d/ParaViewPvd.h"
+#include "formats/3d/VtkXml.h"
 #include "formats/3d/QuakeSourceBsp.h"
 #include "formats/3d/OgreMesh.h"
 #include "formats/3d/InriaMeditMesh.h"
@@ -179,12 +174,10 @@ E2_DRACO_NOINLINE bool DispatchUsdAlembicAndVtkVolumes(
     if (ext == L".usd" || ext == L".usda" || ext == L".usdc" || ext == L".usdz")
         return Formats::ParsePixarUsdStage(data, size, ext, fullPath, mesh);
     if (ext == L".abc") return Formats::ParseAlembicOgawaMesh(data, size, mesh);
-    if (ext == L".vtu") return Formats::ParseVtkXmlUnstructured(data, size, mesh);
-    if (ext == L".vtp") return Formats::ParseVtkXmlPolyData(data, size, mesh);
-    if (ext == L".vti") return Formats::ParseVtkXmlImageData(data, size, mesh);
-    if (ext == L".vtr") return Formats::ParseVtkXmlRectilinear(data, size, mesh);
-    if (ext == L".vts") return Formats::ParseVtkXmlStructured(data, size, mesh);
-    if (ext == L".pvd") return Formats::ParseParaViewPvd(data, size, fullPath, mesh);
+    if (ext == L".vtu" || ext == L".vtp" || ext == L".vti" || ext == L".vtr" || ext == L".vts" || ext == L".pvd" ||
+        ext == L".pvtu" || ext == L".pvtp" || ext == L".pvti" || ext == L".pvtr" || ext == L".pvts" ||
+        ext == L".vtm" || ext == L".vtmb" || ext == L".vtpd" || ext == L".vtpc" || ext == L".vth" || ext == L".vthb")
+        return Formats::ParseVtkXml(data, size, ext, fullPath, mesh);
     if (ext == L".c3d") return Formats::ParseC3dMocapMesh(data, size, mesh);
     if (ext == L".nrrd" || ext == L".nhdr") {
         bool ok = Formats::ParseNrrdVolumeMesh(data, size, fullPath, mesh);

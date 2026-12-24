@@ -1,6 +1,7 @@
 #pragma once
 // InriaMeditMesh.h — INRIA Medit / Gmsh-Medit Scientific FEM Mesh (.mesh) reader.
 #include "../common/MeshFormatCommon.h"
+#include "VtkGeometry.h"
 
 namespace Formats {
 namespace BspGeoDetail {

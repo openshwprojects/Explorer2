@@ -1247,6 +1247,42 @@ void RunFormatTests3DCadSci(TestCounter& tc) {
             writeText(L"bad.vtu", "<VTKFile type=\"UnstructuredGrid\" compressor=\"vtkZLibDataCompressor\"><UnstructuredGrid><Piece><Points><DataArray type=\"Float32\" format=\"binary\">!!!!not_valid_zlib!!!!</DataArray></Points></Piece></UnstructuredGrid></VTKFile>"));
         assertMeshRejected(L"Stage15.3D.VtkXml.RejectEmptyPVD",
             writeText(L"empty.pvd", "<VTKFile type=\"Collection\"><Collection></Collection></VTKFile>"));
+
+        // Known solids: what they hold, and that nothing is missing in their surface
+        const auto solid = [&](const std::wstring& path, double volume, double tolerance, size_t tris, const wchar_t* name, const wchar_t* format) {
+            LoadedMesh3D m;
+            const bool ok = Model3DViewer::InspectMeshFile(path, m);
+            const double scale = std::max({ m.bboxSize.x, m.bboxSize.y, m.bboxSize.z }) / 2.0;
+            double v = 0.0;
+            for (const MeshTriangle& t : m.tris) {
+                const Vec3f &a = m.vertices[t.i0], &b = m.vertices[t.i1], &c = m.vertices[t.i2];
+                v += (double(a.x) * (double(b.y) * c.z - double(b.z) * c.y) - double(a.y) * (double(b.x) * c.z - double(b.z) * c.x) + double(a.z) * (double(b.x) * c.y - double(b.y) * c.x)) / 6.0;
+            }
+            v *= scale * scale * scale;
+            tc.Record(ok && m.loadedOk && std::fabs(v - volume) <= tolerance * volume && (tris == 0 || m.rawTriangleCount == tris) && m.formatName == format, name,
+                      L"volume=" + std::to_wstring(v) + L" tris=" + std::to_wstring(m.rawTriangleCount) + L" " + m.formatName);
+        };
+        solid(td3dDir + L"\\vtk_every_cell.vtu", 21.1181, 0.001, 436, L"Stage15.3D.VtkXml.EveryKindOfSolidCell", L"VTK XML Unstructured Grid FEM (.vtu)");
+        solid(td3dDir + L"\\vtk_every_cell_v51.vtk", 21.1181, 0.001, 436, L"Stage15.3D.VtkLegacy.EveryKindOfSolidCell", L"Visualization Toolkit 3D (.vtk Binary)");
+        solid(td3dDir + L"\\vtk_polyhedra.vtu", 2.16667, 0.001, 24, L"Stage15.3D.VtkXml.SolidsOfAnyShape", L"VTK XML Unstructured Grid FEM (.vtu)");
+        solid(td3dDir + L"\\vtk_ball.pvti", 14.1372, 0.02, 0, L"Stage15.3D.VtkXml.VolumeInSeveralFiles", L"VTK XML ImageData Volume, parallel (.pvti, sdf at 0)");
+        solid(td3dDir + L"\\vtk_blocks.vtm", 23.2848, 0.001, 460, L"Stage15.3D.VtkXml.BlocksOfFiles", L"VTK XML Multi-Block Dataset (.vtm)");
+
+        // Half a box of ones in a grid of cells, behind vectors which have to be skipped
+        std::string box = "# vtk DataFile Version 3.0\nbox\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 7 5 5\nORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 96\nVECTORS flow float\n";
+        for (int i = 0; i < 96; ++i) box += "0 0 9\n";
+        box += "FIELD more 1\nmaterial%20number 1 96 int\n";
+        for (int i = 0; i < 96; ++i) box += i % 6 < 3 ? "1 " : "0 ";
+        solid(writeText(L"half_box.vtk", box.c_str()), 48.0, 0.001, 160, L"Stage15.3D.VtkLegacy.ValuesOfTheCells", L"Visualization Toolkit 3D (.vtk, material number at 0.5)");
+
+        // Heights: a sheet in the xz plane is raised along y, and values far off its size are fitted to it
+        LoadedMesh3D mSheet;
+        const bool okSheet = Model3DViewer::InspectMeshFile(writeText(L"sheet.vti",
+            "<VTKFile type=\"ImageData\"><ImageData WholeExtent=\"0 2 0 0 0 2\" Origin=\"0 0 0\" Spacing=\"4 1 4\"><Piece Extent=\"0 2 0 0 0 2\"><PointData Scalars=\"t\">"
+            "<DataArray type=\"Float32\" Name=\"v\" NumberOfComponents=\"3\" format=\"ascii\">1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1</DataArray>"
+            "<DataArray type=\"Float32\" Name=\"t\" format=\"ascii\">300 300 300 300 900 300 300 300 300 <InformationKey name=\"x\"/></DataArray></PointData></Piece></ImageData></VTKFile>"), mSheet);
+        tc.Record(okSheet && mSheet.rawVertexCount == 9 && mSheet.rawTriangleCount == 8 && std::fabs(mSheet.bboxSize.y - 2.0f) < 0.01f && std::fabs(mSheet.bboxSize.z - 8.0f) < 0.01f,
+                  L"Stage15.3D.VtkXml.HeightsOfASheet", L"y=" + std::to_wstring(mSheet.bboxSize.y));
     }
 
     // ========================================================================

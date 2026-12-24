@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<VTKFile type="PImageData" version="0.1" byte_order="BigEndian" header_type="UInt64">
+  <PImageData WholeExtent="0 20 0 20 0 20" GhostLevel="0" Origin="-2 -2 -2" Spacing="0.2 0.2 0.2">
+    <PPointData Scalars="sdf">
+      <PDataArray type="Int16" Name="sdf"/>
+    </PPointData>
+    <Piece Extent="0 20 0 20 0 8" Source="vtk_ball_0.vti"/>
+    <Piece Extent="0 20 0 20 8 20" Source="vtk_ball_1.vti"/>
+  </PImageData>
+</VTKFile>
