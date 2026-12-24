@@ -3338,9 +3338,9 @@ inline void DemosaicAndToneMapSensor(
     auto toOutByte = [&](float v) -> uint8_t {
         v = std::clamp(v, 0.0f, 1.0f);
         if (!applySrgbCurve) {
-            return static_cast<uint8_t>(std::round(v * 255.0f));
+            return static_cast<uint8_t>(static_cast<int>(v * 255.0f + 0.5f));
         }
-        return srgbLut[static_cast<size_t>(std::round(v * 16384.0f))];
+        return srgbLut[static_cast<int>(v * 16384.0f + 0.5f)];
     };
 
     std::vector<uint8_t> bgra(static_cast<size_t>(W) * H * 4);
@@ -3367,14 +3367,30 @@ inline void DemosaicAndToneMapSensor(
             return blackLevels[idx % blackLevels.size()];
         };
 
+        // The levels and gains repeat every few rows: worked out once for each kind of row, not for each of the many millions of pixels
+        struct RowLevels { std::vector<float> black, range, gain; };
+        const uint32_t kinds = static_cast<uint32_t>(br) * pr;
+        std::vector<RowLevels> rowKinds(kinds <= 64u ? kinds : 1u);
         std::vector<float> plane(static_cast<size_t>(W) * H);
         for (uint32_t y = 0; y < H; ++y) {
+            RowLevels& levels = rowKinds[kinds <= 64u ? y % kinds : 0u];
+            if (levels.black.empty() || kinds > 64u) {
+                levels.black.resize(W);
+                levels.range.resize(W);
+                levels.gain.resize(W);
+                for (uint32_t x = 0; x < W; ++x) {
+                    levels.black[x] = blackAt(x, y);
+                    levels.range[x] = std::max(1.0f, whiteLevel - levels.black[x]);
+                    levels.gain[x] = wb[colorAt(x, y)];
+                }
+            }
+            const uint16_t* raw = &fullSamples[static_cast<size_t>(aTop + y) * fullW + aLeft];
+            const float* black = levels.black.data();
+            const float* range = levels.range.data();
+            const float* gain = levels.gain.data();
+            float* to = &plane[static_cast<size_t>(y) * W];
             for (uint32_t x = 0; x < W; ++x) {
-                float raw = static_cast<float>(fullSamples[static_cast<size_t>(aTop + y) * fullW + (aLeft + x)]);
-                float bl = blackAt(x, y);
-                float denom = std::max(1.0f, whiteLevel - bl);
-                int col = colorAt(x, y);
-                plane[static_cast<size_t>(y) * W + x] = std::clamp(((raw - bl) / denom) * wb[col], 0.0f, 1.0f);
+                to[x] = std::clamp(((static_cast<float>(raw[x]) - black[x]) / range[x]) * gain[x], 0.0f, 1.0f);
             }
         }
 
@@ -3385,69 +3401,85 @@ inline void DemosaicAndToneMapSensor(
             if (cnt[0] != 1 || cnt[1] != 2 || cnt[2] != 1) isBayer2x2 = false;
         }
 
-        for (uint32_t y = 0; y < H; ++y) {
-            uint32_t y0 = (y > 0) ? (y - 1u) : (y + 1u < H ? 1u : 0u);
-            uint32_t y1 = (y + 1u < H) ? (y + 1u) : (y > 0 ? y - 1u : 0u);
-            for (uint32_t x = 0; x < W; ++x) {
-                uint32_t x0 = (x > 0) ? (x - 1u) : (x + 1u < W ? 1u : 0u);
-                uint32_t x1 = (x + 1u < W) ? (x + 1u) : (x > 0 ? x - 1u : 0u);
-                auto at = [&](uint32_t px, uint32_t py) -> float {
-                    return plane[static_cast<size_t>(py) * W + px];
-                };
-
-                float r = 0.0f, g = 0.0f, b = 0.0f;
-                if (isBayer2x2) {
-                    int c = colorAt(x, y);
-                    if (c == 1) {
-                        g = at(x, y);
-                        float hAvg = 0.5f * (at(x0, y) + at(x1, y));
-                        float vAvg = 0.5f * (at(x, y0) + at(x, y1));
-                        int cHoriz = colorAt(x ^ 1u, y);
-                        if (cHoriz == 0) { r = hAvg; b = vAvg; }
-                        else             { b = hAvg; r = vAvg; }
-                    } else {
-                        float center = at(x, y);
-                        float gL = at(x0, y), gR = at(x1, y), gU = at(x, y0), gD = at(x, y1);
-                        float gradH = std::abs(gL - gR), gradV = std::abs(gU - gD);
-                        if (gradH * 1.5f < gradV)      g = 0.5f * (gL + gR);
-                        else if (gradV * 1.5f < gradH) g = 0.5f * (gU + gD);
-                        else                           g = 0.25f * (gL + gR + gU + gD);
-
-                        float diag = 0.25f * (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1));
-                        if (c == 0) { r = center; b = diag; }
-                        else        { b = center; r = diag; }
-                    }
-                } else {
-                    float sum[3] = {}, wt[3] = {};
-                    int rad = 2;
-                    for (int dy = -rad; dy <= rad; ++dy) {
-                        uint32_t ny = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(y) + dy, 0, static_cast<int>(H) - 1));
-                        for (int dx = -rad; dx <= rad; ++dx) {
-                            uint32_t nx = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(x) + dx, 0, static_cast<int>(W) - 1));
-                            int nc = colorAt(nx, ny);
-                            float wgt = (dx == 0 && dy == 0) ? 4.0f : (1.0f / static_cast<float>(std::abs(dx) + std::abs(dy)));
-                            sum[nc] += at(nx, ny) * wgt;
-                            wt[nc] += wgt;
-                        }
-                    }
-                    r = (wt[0] > 0.0f) ? (sum[0] / wt[0]) : 0.0f;
-                    g = (wt[1] > 0.0f) ? (sum[1] / wt[1]) : r;
-                    b = (wt[2] > 0.0f) ? (sum[2] / wt[2]) : r;
-                }
-
+        auto developRow = [&](uint32_t y) {
+            const uint32_t y0 = (y > 0) ? (y - 1u) : (y + 1u < H ? 1u : 0u);
+            const uint32_t y1 = (y + 1u < H) ? (y + 1u) : (y > 0 ? y - 1u : 0u);
+            const float* up = &plane[static_cast<size_t>(y0) * W];
+            const float* mid = &plane[static_cast<size_t>(y) * W];
+            const float* down = &plane[static_cast<size_t>(y1) * W];
+            uint8_t* out = &bgra[static_cast<size_t>(y) * W * 4];
+            auto put = [&](uint32_t x, float r, float g, float b) {
                 if (optCamToSrgb) {
-                    float sr = optCamToSrgb[0] * r + optCamToSrgb[1] * g + optCamToSrgb[2] * b;
-                    float sg = optCamToSrgb[3] * r + optCamToSrgb[4] * g + optCamToSrgb[5] * b;
-                    float sb = optCamToSrgb[6] * r + optCamToSrgb[7] * g + optCamToSrgb[8] * b;
+                    const float sr = optCamToSrgb[0] * r + optCamToSrgb[1] * g + optCamToSrgb[2] * b;
+                    const float sg = optCamToSrgb[3] * r + optCamToSrgb[4] * g + optCamToSrgb[5] * b;
+                    const float sb = optCamToSrgb[6] * r + optCamToSrgb[7] * g + optCamToSrgb[8] * b;
                     r = sr; g = sg; b = sb;
                 }
-                size_t di = (static_cast<size_t>(y) * W + x) * 4;
-                bgra[di + 0] = toOutByte(b);
-                bgra[di + 1] = toOutByte(g);
-                bgra[di + 2] = toOutByte(r);
-                bgra[di + 3] = 255;
+                uint8_t* px = out + static_cast<size_t>(x) * 4;
+                px[0] = toOutByte(b);
+                px[1] = toOutByte(g);
+                px[2] = toOutByte(r);
+                px[3] = 255;
+            };
+            if (isBayer2x2) {
+                for (uint32_t first = 0; first < 2u; ++first) { // the two colours of the row, one after the other
+                    const int c = colorAt(first, y);
+                    if (c == 1) {
+                        const bool redBeside = colorAt(first ^ 1u, y) == 0;
+                        for (uint32_t x = first; x < W; x += 2u) {
+                            const uint32_t x0 = x > 0 ? x - 1u : 1u, x1 = x + 1u < W ? x + 1u : x - 1u;
+                            const float h = 0.5f * (mid[x0] + mid[x1]);
+                            const float v = 0.5f * (up[x] + down[x]);
+                            put(x, redBeside ? h : v, mid[x], redBeside ? v : h);
+                        }
+                    } else {
+                        for (uint32_t x = first; x < W; x += 2u) {
+                            const uint32_t x0 = x > 0 ? x - 1u : 1u, x1 = x + 1u < W ? x + 1u : x - 1u;
+                            const float gL = mid[x0], gR = mid[x1], gU = up[x], gD = down[x];
+                            const float gradH = std::abs(gL - gR), gradV = std::abs(gU - gD);
+                            float g = 0.25f * (gL + gR + gU + gD);
+                            if (gradH * 1.5f < gradV)      g = 0.5f * (gL + gR);
+                            else if (gradV * 1.5f < gradH) g = 0.5f * (gU + gD);
+                            const float diag = 0.25f * (up[x0] + up[x1] + down[x0] + down[x1]);
+                            put(x, c == 0 ? mid[x] : diag, g, c == 0 ? diag : mid[x]);
+                        }
+                    }
+                }
+                return;
             }
-        }
+            // Every other pattern (the 6x6 of Fujifilm): the 25 pixels around, near ones for more
+            const float* rows[5];
+            uint32_t rowOf[5];
+            for (int dy = -2; dy <= 2; ++dy) {
+                rowOf[dy + 2] = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(y) + dy, 0, static_cast<int>(H) - 1));
+                rows[dy + 2] = &plane[static_cast<size_t>(rowOf[dy + 2]) * W];
+            }
+            struct Near { uint8_t colour[25]; };
+            std::vector<Near> kindsOfColumn(pc);
+            for (uint32_t k = 0; k < pc; ++k)
+                for (int i = 0; i < 25; ++i)
+                    kindsOfColumn[k].colour[i] = static_cast<uint8_t>(colorAt(k + pc * 2u + static_cast<uint32_t>(i % 5) - 2u, rowOf[i / 5]));
+            for (uint32_t x = 0; x < W; ++x) {
+                const bool edge = x < 2u || x + 2u >= W;
+                const Near& near5 = kindsOfColumn[x % pc];
+                float sum[3] = {}, wt[3] = {};
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const uint32_t nx = edge ? static_cast<uint32_t>(std::clamp<int>(static_cast<int>(x) + dx, 0, static_cast<int>(W) - 1)) : x + static_cast<uint32_t>(dx);
+                        const int nc = edge ? colorAt(nx, rowOf[dy + 2]) : near5.colour[(dy + 2) * 5 + dx + 2];
+                        static constexpr float kWeight[5] = { 4.0f, 1.0f, 1.0f / 2.0f, 1.0f / 3.0f, 1.0f / 4.0f };
+                        const float wgt = kWeight[std::abs(dx) + std::abs(dy)];
+                        sum[nc] += rows[dy + 2][nx] * wgt;
+                        wt[nc] += wgt;
+                    }
+                }
+                const float r = (wt[0] > 0.0f) ? (sum[0] / wt[0]) : 0.0f;
+                const float g = (wt[1] > 0.0f) ? (sum[1] / wt[1]) : r;
+                const float b = (wt[2] > 0.0f) ? (sum[2] / wt[2]) : r;
+                put(x, r, g, b);
+            }
+        };
+        for (uint32_t y = 0; y < H; ++y) developRow(y);
     } else if (spp >= 3) {
         for (uint32_t y = 0; y < H; ++y) {
             for (uint32_t x = 0; x < W; ++x) {
@@ -3521,9 +3553,31 @@ struct PentaxMetaParams {
     uint32_t symCount  = 13;
 };
 
+// What a Sony file says about its samples, in its raw IFD or in the encrypted SR2 data
+struct SonyMetaParams {
+    std::vector<uint16_t> curveLut; // 4096 values, from the four points of the tone curve
+    float black[4] = { -1.0f, -1.0f, -1.0f, -1.0f }; // both levels count in 14 bits
+    float white = 0.0f;
+    float wb[3] = {}; // gains of red, green, blue
+    bool hasMatrix = false;
+    float camToSrgb[9] = {};
+    uint32_t cropW = 0, cropH = 0;
+};
+
+inline void ReadSonyTag(uint16_t tag, uint16_t type, uint32_t count, const uint8_t* p, size_t avail, bool be, SonyMetaParams& out);
+inline void ReadSonySr2Private(const uint8_t* data, size_t size, uint32_t ifdOff, bool be, SonyMetaParams& out);
+
 inline bool UnpackSonyArw2Sensor(
     const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
     const uint16_t* optCurveLut4096,
+    std::vector<uint16_t>& outSamples);
+
+inline bool UnpackSonyArw1Sensor(
+    const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
+    std::vector<uint16_t>& outSamples);
+
+inline bool UnpackSony12BitSensor(
+    const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
     std::vector<uint16_t>& outSamples);
 
 inline void ParseNikonMakerNote(const uint8_t* mn, size_t mnLen, uint16_t bps, NikonMetaParams& out);
@@ -3649,6 +3703,8 @@ inline bool ParseTiffRawIfds(
     float globalCc1[9] = {};
     NikonMetaParams nikonMeta;
     PentaxMetaParams pentaxMeta;
+    SonyMetaParams sonyMeta;
+    const bool isSony = fmtLabel.find(L"Sony") != std::wstring::npos;
     std::vector<uint8_t> exifCfaPattern;
     uint16_t exifCfaRows = 2, exifCfaCols = 2;
 
@@ -3793,6 +3849,16 @@ inline bool ParseTiffRawIfds(
                     }
                     break;
                 }
+                case 0x7010: case 0x7038: case 0x7303: case 0x7310: case 0x7313: case 0x7800: case 0x787F:
+                    if (isSony) {
+                        uint16_t pt = 0; uint32_t pc = 0;
+                        const uint8_t* pp = GetTiffTagPayload(data, size, ent, be, pt, pc);
+                        if (pp) ReadSonyTag(tag, pt, pc, pp, static_cast<size_t>(data + size - pp), be, sonyMeta);
+                    }
+                    break;
+                case 0xC634: // DNGPrivateData: in an ARW the offset of the SR2 data
+                    if (isSony) ReadSonySr2Private(data, size, rawValOff, be, sonyMeta);
+                    break;
                 case 0xC621: // ColorMatrix1 (3x3 XYZ D50 -> Camera)
                     if (ReadTiffFloatValues(data, size, ent, be, tmpF32, 9) && tmpF32.size() == 9) {
                         d.hasColorMatrix1 = true;
@@ -3927,6 +3993,19 @@ inline bool ParseTiffRawIfds(
             uint8_t p3 = c.cfaPattern.size() >= 4 ? c.cfaPattern[3] : 2;
             c.blackLevels = { c.rw2Black[p0 % 3], c.rw2Black[p1 % 3], c.rw2Black[p2 % 3], c.rw2Black[p3 % 3] };
         }
+        if (!c.hasNeutral && sonyMeta.wb[0] > 0.0f && sonyMeta.wb[1] > 0.0f && sonyMeta.wb[2] > 0.0f) {
+            c.hasNeutral = true;
+            for (int k = 0; k < 3; ++k) c.neutral[k] = sonyMeta.wb[1] / sonyMeta.wb[k];
+        }
+        if (!c.hasActiveArea && c.photometric == 32803 && sonyMeta.cropW >= 16 && sonyMeta.cropH >= 16 && sonyMeta.cropW <= c.width && sonyMeta.cropH <= c.height) {
+            c.hasActiveArea = true;
+            c.activeArea[2] = sonyMeta.cropH;
+            c.activeArea[3] = sonyMeta.cropW;
+            if (bestRawW == c.width && bestRawH == c.height) {
+                bestRawW = sonyMeta.cropW;
+                bestRawH = sonyMeta.cropH;
+            }
+        }
         if (!c.hasNeutral && globalHasNeutral) {
             c.hasNeutral = true;
             c.neutral[0] = globalNeutral[0];
@@ -3981,6 +4060,7 @@ inline bool ParseTiffRawIfds(
                 camToSrgbPtr = camToSrgb;
             }
         }
+        if (!camToSrgbPtr && sonyMeta.hasMatrix && ifd.photometric == 32803) camToSrgbPtr = sonyMeta.camToSrgb;
 
         // 0. Panasonic RW2 12-bit 14-pixel-per-16-byte Sensor RawDataOffset (tag 0x0118)
         if (magic == 0x0055 && ifd.rw2RawOff > 0 && ifd.rw2RawOff < size &&
@@ -4071,6 +4151,9 @@ inline bool ParseTiffRawIfds(
             return false;
         }
 
+        // The smaller lossless sizes (M, S) of newer Sony cameras hold brightness and colour, not RGB: their JPEG is shown instead
+        if (isSony && ifd.compression == 7 && ifd.spp == 3) return false;
+
         const bool isOlympusOrf = (magic == 0x4F52 || magic == 0x5352 || fmtLabel.find(L"Olympus") != std::wstring::npos);
         const uint16_t effSpp = std::clamp<uint16_t>(ifd.spp, 1, 4);
         const bool planar = (ifd.planarConfig == 2 && effSpp > 1);
@@ -4092,9 +4175,17 @@ inline bool ParseTiffRawIfds(
                 detectedNominalBps = effBps;
                 return UnpackOlympusOrfSensor(cPtr, cLen, bw, bh, effBps, blockOut);
             }
-            if (ifd.compression == 32767 && blockSpp == 1) { // Sony ARW2 Delta-Compressed Raw
+            if (ifd.compression == 32767 && blockSpp == 1) {
+                // Sony: a byte for each sample is ARW 2 (whatever BitsPerSample says), 12 bits are packed, else it is ARW 1
+                const size_t count = static_cast<size_t>(bw) * bh;
                 detectedNominalBps = 12;
-                return UnpackSonyArw2Sensor(cPtr, cLen, bw, bh, nullptr, blockOut);
+                if (cLen == count || ifd.bps == 8 || (cLen > count && cLen < count + count / 64)) {
+                    const bool curve = sonyMeta.curveLut.size() == 4096;
+                    if (curve) detectedNominalBps = 14;
+                    return UnpackSonyArw2Sensor(cPtr, cLen, bw, bh, curve ? sonyMeta.curveLut.data() : nullptr, blockOut);
+                }
+                if (cLen >= count + count / 2) return UnpackSony12BitSensor(cPtr, cLen, bw, bh, blockOut);
+                return UnpackSonyArw1Sensor(cPtr, cLen, bw, bh, blockOut);
             }
             if (ifd.compression == 34713 && blockSpp == 1) { // Nikon NEF Compressed / Lossless Huffman
                 return UnpackNikonNefHuffmanSensor(cPtr, cLen, bw, bh, ifd.bps, nikonMeta, blockOut);
@@ -4104,6 +4195,9 @@ inline bool ParseTiffRawIfds(
                 return UnpackPanasonicRw2Sensor(cPtr, cLen, bw, bh, blockOut);
             }
             if (ifd.compression == 1) {
+                // Sony's uncompressed 14 bit samples stand in 16 bits each
+                const size_t words = static_cast<size_t>(bw) * bh * blockSpp * 2u;
+                if (isSony && ifd.bps > 8 && cLen > words) cLen = words;
                 // Olympus ORF stores 12/14-bit adaptive Golomb-Rice lossless strips tagged as Compression == 1!
                 if (isOlympusOrf && blockSpp == 1 && ifd.bps >= 12u) {
                     uint16_t orfBps = (ifd.bps == 14u) ? 14u : 12u;
@@ -4135,18 +4229,17 @@ inline bool ParseTiffRawIfds(
                 if (DecodeLosslessJpegSOF3(cPtr, cLen, lj)) {
                     detectedNominalBps = lj.precision;
                     const size_t targetCount = static_cast<size_t>(bw) * bh * blockSpp;
-                    // Check DNG 2x2 Bayer quad packing (Nf==4, X==bw/2, Y==bh/2, blockSpp==1)
-                    if (lj.components == 4 && blockSpp == 1 && lj.width * 2u == bw && lj.height * 2u == bh) {
+                    // The components of a JPEG pixel can be a block of the sensor, 2x2 as a rule (DNG, lossless ARW)
+                    const uint32_t mx = lj.width ? bw / lj.width : 0u, my = lj.height ? bh / lj.height : 0u;
+                    if (blockSpp == 1 && my > 1u && mx * my == lj.components && mx * lj.width == bw && my * lj.height == bh &&
+                        lj.samples.size() == targetCount)
+                    {
                         blockOut.assign(targetCount, 0);
-                        for (uint32_t qy = 0; qy < lj.height; ++qy) {
-                            for (uint32_t qx = 0; qx < lj.width; ++qx) {
-                                const uint16_t* q = &lj.samples[(static_cast<size_t>(qy) * lj.width + qx) * 4u];
-                                blockOut[static_cast<size_t>(qy * 2u + 0u) * bw + (qx * 2u + 0u)] = q[0];
-                                blockOut[static_cast<size_t>(qy * 2u + 0u) * bw + (qx * 2u + 1u)] = q[1];
-                                blockOut[static_cast<size_t>(qy * 2u + 1u) * bw + (qx * 2u + 0u)] = q[2];
-                                blockOut[static_cast<size_t>(qy * 2u + 1u) * bw + (qx * 2u + 1u)] = q[3];
-                            }
-                        }
+                        const uint16_t* q = lj.samples.data();
+                        for (uint32_t qy = 0; qy < lj.height; ++qy)
+                            for (uint32_t qx = 0; qx < lj.width; ++qx)
+                                for (uint32_t k = 0; k < lj.components; ++k)
+                                    blockOut[static_cast<size_t>(qy * my + k / mx) * bw + qx * mx + k % mx] = *q++;
                         return true;
                     }
                     if (lj.samples.size() == targetCount) {
@@ -4281,10 +4374,22 @@ inline bool ParseTiffRawIfds(
             UnsliceCanonCr2Sensor(ifd.width, ifd.height, effSpp, ifd.cr2Slices, fullSamples);
         }
 
+        uint16_t blRows = ifd.blRows, blCols = ifd.blCols;
+        std::vector<float> blackLevels = ifd.blackLevels;
+        float whiteLevel = ifd.whiteLevel;
+        if (isSony && ifd.photometric == 32803 && (detectedNominalBps == 12 || detectedNominalBps == 14)) {
+            // The levels count in 14 bits also for 12 bit samples, where they would be too high to be levels of 12 bits
+            const bool twelve = detectedNominalBps == 12;
+            if (blackLevels.empty() && sonyMeta.black[0] >= 0.0f) {
+                blRows = blCols = 2;
+                for (const float b : sonyMeta.black) blackLevels.push_back(twelve && sonyMeta.black[0] >= 256.0f ? b * 0.25f : b);
+            }
+            if (whiteLevel <= 0.0f && sonyMeta.white > 0.0f) whiteLevel = twelve && sonyMeta.white > 4095.0f ? sonyMeta.white * 0.25f : sonyMeta.white;
+        }
         DemosaicAndToneMapSensor(
             fullSamples, ifd.width, ifd.height, effSpp, ifd.photometric, detectedNominalBps,
-            ifd.cfaRows, ifd.cfaCols, ifd.cfaPattern, ifd.blRows, ifd.blCols, ifd.blackLevels,
-            ifd.whiteLevel, ifd.hasNeutral, ifd.neutral, ifd.hasActiveArea, ifd.activeArea,
+            ifd.cfaRows, ifd.cfaCols, ifd.cfaPattern, blRows, blCols, blackLevels,
+            whiteLevel, ifd.hasNeutral, ifd.neutral, ifd.hasActiveArea, ifd.activeArea,
             ifd.orientation, bestRawW, bestRawH, fmtLabel, outInfo, camToSrgbPtr);
         return true;
     };

@@ -1410,6 +1410,31 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         tc.Record(rw2Ok && dngOk && HashBgraBytes(rw2Info.bgraPixels) != HashBgraBytes(dngInfo.bgraPixels),
                   L"Stage15.Images.CameraRaw_SamplePanasonicRw2AndDngColorMatrix");
 
+        // The same scene of 6x4 patches in every packing of the Sony cameras: the sensor's numbers become its colours only with
+        // the black level, the gains and the matrix of the (encrypted) SR2 data, those of ARW 2 with the tone curve as well
+        const struct { uint8_t patch, r, g, b; } kPatches[] = { // sRGB of 0.6 0.1 0.1, 0.1 0.5 0.15, ...
+            { 0, 203, 89, 89 }, { 1, 89, 188, 108 }, { 2, 89, 108, 203 }, { 3, 203, 196, 89 }, { 6, 149, 149, 149 },
+            { 10, 218, 218, 218 }, { 12, 118, 118, 118 }, { 13, 243, 243, 243 }, { 17, 39, 39, 39 }, { 22, 89, 89, 89 } };
+        for (const wchar_t* file : { L"sony_arw2_tone_curve.arw", L"sony_arw1_huffman.arw", L"sony_packed_12bit.arw", L"sony_lossless_tiles.arw" }) {
+            ExtendedImageInfo info;
+            int worst = 999;
+            if (ImageFormatLoader::DecodeImageFile(rawDir + L"\\" + file, 0, info) && info.valid && info.width == 96 && info.height == 64) {
+                worst = 0;
+                for (const auto& want : kPatches) {
+                    const uint8_t* px = &info.bgraPixels[((want.patch / 6 * 16 + 8) * 96 + want.patch % 6 * 16 + 8) * 4];
+                    worst = std::max({ worst, std::abs(px[2] - want.r), std::abs(px[1] - want.g), std::abs(px[0] - want.b) });
+                }
+            }
+            tc.Record(worst <= 4, (std::wstring(L"Stage15.Images.CameraRaw_SonyColours.") + file).c_str(), L"worst difference " + std::to_wstring(worst));
+        }
+        {
+            // A cut ARW 1 must not become a picture with a black part
+            std::vector<uint8_t> cut;
+            PathUtils::ReadFileBytes(rawDir + L"\\sony_arw1_huffman.arw", 1024 * 1024, cut);
+            cut.resize(std::min<size_t>(cut.size(), 2000u));
+            AssertImgRejected(tc, L"Stage15.Images.CameraRaw_RejectCutArw1", cut, L".arw");
+        }
+
         std::vector<uint8_t> badCr3 = { 0,0,0,24, 'f','t','y','p','c','r','x',' ', 0,0,0,1, 'c','r','x',' ','i','s','o','m' };
         std::vector<uint8_t> badRw2 = { 'I','I', 0x55,0x00, 8,0,0,0, 1,0, 0x18,0x01, 4,0, 1,0,0,0, 0xFF,0,0,0, 0,0,0,0 };
         AssertImgRejected(tc, L"Stage15.Images.CameraRaw_RejectEmptyCr3", badCr3, L".cr3");
