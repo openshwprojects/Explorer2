@@ -3,7 +3,7 @@
 //
 // A page is put together from layers: a mask of the text, packed with JB2 (Sjbz, with letter shapes shared by
 // several pages in Djbz) or, rarely, like a Group 4 fax (Smmr), pictures packed with IW44 wavelets for the paper (BG44)
-// and the ink (FG44), a list of ink colours (FGbz) and, rarely, JPEG pictures (BGjp, FGjp). Page text (TXTz), the
+// and the ink (FG44), a list of ink colours (FGbz) and, rarely, JPEG or JPEG 2000 pictures (BGjp, FGjp, BG2k, FG2k). Page text (TXTz), the
 // directory of a book (DIRM), notes (ANTz) and the outline (NAVM) are packed with BZZ. JB2, IW44 and BZZ rest on one
 // arithmetic coder, "ZP".
 // Rows of pictures and masks run from the bottom up, as in the format.
@@ -1504,8 +1504,8 @@ public:
             else if (id == "FGbz" && layers.inks.bgr.empty()) layers.inks.Read(data.data(), data.size());
             else if (id == "BG44" || id == "PM44" || id == "BM44") paper.AddPart(data.data(), data.size());
             else if (id == "FG44" && ink.Empty()) ink.AddPart(data.data(), data.size());
-            else if (id == "BGjp" && readJpeg && layers.paper.Empty()) readJpeg(data.data(), data.size(), layers.paper);
-            else if (id == "FGjp" && readJpeg && layers.ink.Empty()) readJpeg(data.data(), data.size(), layers.ink);
+            else if ((id == "BGjp" || id == "BG2k") && readJpeg && layers.paper.Empty()) readJpeg(data.data(), data.size(), layers.paper);
+            else if ((id == "FGjp" || id == "FG2k") && readJpeg && layers.ink.Empty()) readJpeg(data.data(), data.size(), layers.ink);
         }
         if (mask) {
             // A list of shapes can build on the next one (a page's own list on the one it shares)

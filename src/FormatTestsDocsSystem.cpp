@@ -2,6 +2,7 @@
 #include "Crc32.h"
 #include "SelfTestCommon.h"
 #include "TestBytes.h"
+#include "ImageFormatLoader.h"
 #include "SpreadsheetDocViewer.h"
 #include "PathUtils.h"
 #include "PdfViewer.h"
@@ -2332,6 +2333,36 @@ void RunFormatTestsDocsSystem(TestCounter& tc) {
             };
             tc.Record(ok && isAbout(90, 14, 16, 48, 192) && isAbout(90, 60, 181, 160, 89) && isAbout(30, 40, 222, 145, 69) && isAbout(150, 80, 141, 174, 109),
                       L"DocsSystem.DjVu.JpegPaper", std::to_wstring(w) + L"x" + std::to_wstring(h));
+        }
+
+        // Paper stored as a JPEG 2000 picture, in boxes and bare: the page looks like the picture alone
+        for (const wchar_t* name : { L"jp2_lossless_rct_alpha.jp2", L"j2k_lossy_97_ict.j2k" }) {
+            std::vector<uint8_t> picture, bgra;
+            ExtendedImageInfo alone;
+            uint32_t w = 0, h = 0;
+            bool ok = PathUtils::ReadFileBytes(TestDataDir() + L"\\images\\" + name, 1024 * 1024, picture) &&
+                      ImageFormatLoader::DecodeImageMemory(picture.data(), picture.size(), name[2] == L'2' ? L".jp2" : L".j2k", 0, alone) && alone.valid;
+            const auto put32 = [](std::vector<uint8_t>& to, size_t v) { for (int s = 24; s >= 0; s -= 8) to.push_back(static_cast<uint8_t>(v >> s)); };
+            std::vector<uint8_t> body = { 'D','J','V','U', 'I','N','F','O', 0, 0, 0, 10,
+                static_cast<uint8_t>(alone.width >> 8), static_cast<uint8_t>(alone.width), static_cast<uint8_t>(alone.height >> 8), static_cast<uint8_t>(alone.height),
+                24, 0, 0x2C, 0x01, 22, 1, 'B','G','2','k' };
+            put32(body, picture.size());
+            body.insert(body.end(), picture.begin(), picture.end());
+            if (picture.size() & 1u) body.push_back(0);
+            std::vector<uint8_t> file = { 'A','T','&','T','F','O','R','M' };
+            put32(file, body.size());
+            file.insert(file.end(), body.begin(), body.end());
+            const std::wstring path = dir + L"\\paper_jpeg2000.djvu";
+            PathUtils::WriteFileBytes(path, file.data(), file.size());
+            ok = ok && PdfViewer::RenderPdfPageToBgra(path, 0, alone.width, bgra, w, h) && w == alone.width && h == alone.height &&
+                 bgra.size() == alone.bgraPixels.size();
+            DeleteFileW(path.c_str());
+            int worst = 0;
+            for (size_t i = 0; ok && i < bgra.size(); ++i) {
+                if (i % 4 != 3) worst = std::max(worst, std::abs(bgra[i] - alone.bgraPixels[i]));
+            }
+            tc.Record(ok && worst <= 1, (std::wstring(L"DocsSystem.DjVu.Jpeg2000Paper.") + name).c_str(),
+                      std::to_wstring(w) + L"x" + std::to_wstring(h) + L" worst " + std::to_wstring(worst));
         }
 
         // Letters stored like a fax picture, in strips; the second time with the flag that swaps ink and paper

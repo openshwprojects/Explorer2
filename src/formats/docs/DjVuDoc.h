@@ -8,7 +8,7 @@ namespace DetailMediaAndScoreDoc {
 inline std::wstring DjVuLayers(const std::vector<DjVu::ChunkFacts>& chunks) {
     static constexpr struct { const char* id; const wchar_t* name; } kLayers[] = {
         { "Sjbz", L"text mask (JB2)" }, { "Smmr", L"text mask (fax)" }, { "FGbz", L"ink colours" }, { "FG44", L"ink (IW44)" },
-        { "FGjp", L"ink (JPEG)" }, { "BG44", L"paper (IW44)" }, { "BGjp", L"paper (JPEG)" }, { "BG2k", L"paper (JPEG 2000)" },
+        { "FGjp", L"ink (JPEG)" }, { "FG2k", L"ink (JPEG 2000)" }, { "BG44", L"paper (IW44)" }, { "BGjp", L"paper (JPEG)" }, { "BG2k", L"paper (JPEG 2000)" },
         { "PM44", L"picture (IW44)" }, { "BM44", L"grey picture (IW44)" }, { "TXTz", L"text" }, { "TXTa", L"text" },
         { "ANTz", L"notes" }, { "ANTa", L"notes" }, { "INCL", L"shared parts" } };
     std::wstring line;

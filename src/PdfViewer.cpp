@@ -2,6 +2,7 @@
 #include "ReaderGuard.h"
 #include "ZipDeflate.h"
 #include "FaxDecoder.h"
+#include "ImageFormatLoader.h"
 #include "PathUtils.h"
 #include "ThemeColors.h"
 #include "FileEngine.h"
@@ -527,8 +528,29 @@ bool OpenDjVu(const std::wstring& fullPath, Formats::DjVu::Document& out) {
            out.Open(std::move(file), Formats::DjVu::PartsBeside(fullPath));
 }
 
-// The rare pages whose paper or ink is a JPEG picture
+// Takes a picture over, with its rows from the bottom up
+void PutDjVuPicture(const uint8_t* bgra, uint32_t w, uint32_t h, Formats::DjVu::Picture& out) {
+    out.width = static_cast<int>(w);
+    out.height = static_cast<int>(h);
+    out.fullWidth = out.width;
+    out.fullHeight = out.height;
+    out.bgr.resize(static_cast<size_t>(w) * h * 3);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* from = bgra + static_cast<size_t>(y) * w * 4;
+        uint8_t* to = out.bgr.data() + static_cast<size_t>(h - 1 - y) * w * 3;
+        for (uint32_t x = 0; x < w; ++x, from += 4, to += 3) std::copy(from, from + 3, to);
+    }
+}
+
+// The rare pages whose paper or ink is a JPEG or a JPEG 2000 picture
 bool ReadDjVuJpeg(const uint8_t* data, size_t size, Formats::DjVu::Picture& out) {
+    if (size > 12 && (data[0] == 0 || data[1] == 0x4F)) {       // JPEG 2000: in boxes (jP) or bare; Windows has no codec for it
+        ExtendedImageInfo info;
+        if (!ImageFormatLoader::DecodeImageMemory(data, size, data[0] == 0 ? L".jp2" : L".j2k", 0, info) || !info.valid ||
+            info.width == 0 || info.height == 0 || info.bgraPixels.size() < static_cast<size_t>(info.width) * info.height * 4) return false;
+        PutDjVuPicture(info.bgraPixels.data(), info.width, info.height, out);
+        return true;
+    }
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool ok = [&]() {
         Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
@@ -548,16 +570,7 @@ bool ReadDjVuJpeg(const uint8_t* data, size_t size, Formats::DjVu::Picture& out)
         }
         std::vector<uint8_t> bgra(static_cast<size_t>(w) * h * 4);
         if (FAILED(converter->CopyPixels(nullptr, w * 4, static_cast<UINT>(bgra.size()), bgra.data()))) return false;
-        out.width = static_cast<int>(w);
-        out.height = static_cast<int>(h);
-        out.fullWidth = out.width;
-        out.fullHeight = out.height;
-        out.bgr.resize(static_cast<size_t>(w) * h * 3);
-        for (UINT y = 0; y < h; ++y) {
-            const uint8_t* from = bgra.data() + static_cast<size_t>(y) * w * 4;
-            uint8_t* to = out.bgr.data() + static_cast<size_t>(h - 1 - y) * w * 3;     // rows from the bottom up
-            for (UINT x = 0; x < w; ++x, from += 4, to += 3) std::copy(from, from + 3, to);
-        }
+        PutDjVuPicture(bgra.data(), w, h, out);
         return true;
     }();
     if (SUCCEEDED(com)) CoUninitialize();
