@@ -1,0 +1,235 @@
+#pragma once
+// ActorXCommon.h — Unreal ActorX (PSK / PSA): chunks, the skeleton and the geometry
+// Part of MeshFormatCommon.h, which includes it in order; not included on its own.
+
+namespace Formats {
+
+namespace ActorXDetail {
+
+struct ChunkHdr {
+    char id[21] = {};
+    int32_t typeFlag = 0;
+    int32_t dataSize = 0;
+    int32_t dataCount = 0;
+    size_t payloadOffset = 0;
+    size_t payloadBytes = 0;
+};
+
+inline bool ReadChunkHeader(const uint8_t* data, size_t size, size_t& cursor, ChunkHdr& out) {
+    if (cursor + 32 > size) return false;
+    std::memcpy(out.id, data + cursor, 20);
+    out.id[20] = '\0';
+    std::memcpy(&out.typeFlag, data + cursor + 20, 4);
+    std::memcpy(&out.dataSize, data + cursor + 24, 4);
+    std::memcpy(&out.dataCount, data + cursor + 28, 4);
+    if (out.dataSize < 0 || out.dataCount < 0) return false;
+    uint64_t bytes64 = static_cast<uint64_t>(out.dataSize) * static_cast<uint64_t>(out.dataCount);
+    if (bytes64 > size - (cursor + 32)) return false;
+    out.payloadOffset = cursor + 32;
+    out.payloadBytes = static_cast<size_t>(bytes64);
+    cursor = out.payloadOffset + out.payloadBytes;
+    return true;
+}
+
+inline bool ChunkPrefixIs(const ChunkHdr& h, const char* prefix) {
+    size_t n = std::strlen(prefix);
+    return std::strncmp(h.id, prefix, n) == 0;
+}
+
+struct Quat4 {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+};
+
+inline Quat4 QuatNorm(const Quat4& q) {
+    float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (l > 1e-7f) {
+        float inv = 1.0f / l;
+        return { q.x * inv, q.y * inv, q.z * inv, q.w * inv };
+    }
+    return { 0.0f, 0.0f, 0.0f, 1.0f };
+}
+
+inline Quat4 QuatConj(const Quat4& q) {
+    return { -q.x, -q.y, -q.z, q.w };
+}
+
+using MeshBuild3D::QuatMul;
+
+inline Vec3f QuatRot(const Quat4& q, const Vec3f& v) { return MeshBuild3D::QuatRotate(q, v); }
+
+// Unreal Z-up coords -> Explorer2 Y-up viewport
+inline Vec3f UnrealToViewport(const Vec3f& p) {
+    return { p.x, p.z, -p.y };
+}
+
+struct ActorXBone {
+    std::string name;
+    int32_t parent = -1;
+    Vec3f localPos = {};
+    Quat4 localQuat = {};
+    Vec3f worldPos = {};
+    Quat4 worldQuat = {};
+};
+
+inline void ComputeWorldSkeleton(std::vector<ActorXBone>& bones) {
+    for (size_t i = 0; i < bones.size(); ++i) {
+        auto& b = bones[i];
+        // In ActorX, non-root bone quaternions store conjugated orientation relative to standard Hamilton
+        Quat4 q = (i == 0) ? QuatNorm({ b.localQuat.x, b.localQuat.y, b.localQuat.z, -b.localQuat.w })
+                           : QuatNorm(QuatConj(b.localQuat));
+        int32_t p = (i == 0) ? -1 : b.parent;
+        if (p < 0 || static_cast<size_t>(p) >= i) {
+            b.worldPos = b.localPos;
+            b.worldQuat = q;
+        } else {
+            const auto& par = bones[static_cast<size_t>(p)];
+            Vec3f rp = QuatRot(par.worldQuat, b.localPos);
+            b.worldPos = { par.worldPos.x + rp.x, par.worldPos.y + rp.y, par.worldPos.z + rp.z };
+            b.worldQuat = QuatNorm(QuatMul(par.worldQuat, q));
+        }
+    }
+}
+
+struct PskRawData {
+    std::vector<Vec3f> points;
+    std::vector<uint32_t> wedgePointIndices;
+    struct Tri { uint32_t w0, w1, w2; };
+    std::vector<Tri> faces;
+    std::vector<ActorXBone> refBones;
+    struct Weight { float weight; uint32_t pointIdx; uint32_t boneIdx; };
+    std::vector<Weight> weights;
+};
+
+inline bool ParsePskRaw(const uint8_t* data, size_t size, PskRawData& out) {
+    if (!data || size < 32) return false;
+    size_t cursor = 0;
+    ChunkHdr first;
+    if (!ReadChunkHeader(data, size, cursor, first) || !ChunkPrefixIs(first, "ACTRHEAD")) {
+        return false;
+    }
+
+    while (cursor + 32 <= size) {
+        ChunkHdr ch;
+        if (!ReadChunkHeader(data, size, cursor, ch)) break;
+        const uint8_t* pay = data + ch.payloadOffset;
+
+        if (ChunkPrefixIs(ch, "PNTS0000") && ch.dataSize >= 12 && ch.dataCount > 0 && ch.dataCount <= 8000000) {
+            out.points.resize(static_cast<size_t>(ch.dataCount));
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                Vec3f v = {};
+                std::memcpy(&v.x, p + 0, 4);
+                std::memcpy(&v.y, p + 4, 4);
+                std::memcpy(&v.z, p + 8, 4);
+                if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return false;
+                out.points[static_cast<size_t>(i)] = v;
+            }
+        } else if (ChunkPrefixIs(ch, "VTXW0000") && ch.dataSize >= 12 && ch.dataCount > 0 && ch.dataCount <= 16000000) {
+            out.wedgePointIndices.resize(static_cast<size_t>(ch.dataCount));
+            const size_t nPts = out.points.size();
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                uint32_t idx32 = 0;
+                uint16_t idx16 = 0;
+                std::memcpy(&idx32, p, 4);
+                std::memcpy(&idx16, p, 2);
+                uint32_t chosen = idx32;
+                if (nPts > 0 && nPts <= 65536 && idx32 >= nPts && idx16 < nPts) {
+                    chosen = idx16;
+                }
+                out.wedgePointIndices[static_cast<size_t>(i)] = chosen;
+            }
+        } else if (ChunkPrefixIs(ch, "FACE0000") && ch.dataSize >= 6 && ch.dataCount > 0 && ch.dataCount <= 16000000) {
+            out.faces.reserve(out.faces.size() + static_cast<size_t>(ch.dataCount));
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                uint16_t w0 = 0, w1 = 0, w2 = 0;
+                std::memcpy(&w0, p + 0, 2);
+                std::memcpy(&w1, p + 2, 2);
+                std::memcpy(&w2, p + 4, 2);
+                out.faces.push_back({ w0, w1, w2 });
+            }
+        } else if ((ChunkPrefixIs(ch, "FACE3200") || ChunkPrefixIs(ch, "FACE0032")) &&
+                   ch.dataSize >= 12 && ch.dataCount > 0 && ch.dataCount <= 16000000) {
+            out.faces.reserve(out.faces.size() + static_cast<size_t>(ch.dataCount));
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                uint32_t w0 = 0, w1 = 0, w2 = 0;
+                std::memcpy(&w0, p + 0, 4);
+                std::memcpy(&w1, p + 4, 4);
+                std::memcpy(&w2, p + 8, 4);
+                out.faces.push_back({ w0, w1, w2 });
+            }
+        } else if (ChunkPrefixIs(ch, "REFSKEL") && ch.dataSize >= 104 && ch.dataCount > 0 && ch.dataCount <= 65536) {
+            out.refBones.resize(static_cast<size_t>(ch.dataCount));
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                char nameBuf[65] = {};
+                std::memcpy(nameBuf, p, 64);
+                // Trim trailing spaces used by classic ActorX exporters
+                size_t nLen = std::strlen(nameBuf);
+                while (nLen > 0 && nameBuf[nLen - 1] == ' ') nameBuf[--nLen] = '\0';
+
+                int32_t parentIdx = 0;
+                std::memcpy(&parentIdx, p + 72, 4);
+                Quat4 q = {};
+                Vec3f pos = {};
+                std::memcpy(&q.x, p + 76, 4);
+                std::memcpy(&q.y, p + 80, 4);
+                std::memcpy(&q.z, p + 84, 4);
+                std::memcpy(&q.w, p + 88, 4);
+                std::memcpy(&pos.x, p + 92, 4);
+                std::memcpy(&pos.y, p + 96, 4);
+                std::memcpy(&pos.z, p + 100, 4);
+
+                auto& dst = out.refBones[static_cast<size_t>(i)];
+                dst.name = nameBuf;
+                dst.parent = (i == 0) ? -1 : parentIdx;
+                dst.localQuat = q;
+                dst.localPos = pos;
+            }
+            ComputeWorldSkeleton(out.refBones);
+        } else if ((ChunkPrefixIs(ch, "RAWWEIGHTS") || ChunkPrefixIs(ch, "RAWW0000")) &&
+                   ch.dataSize >= 12 && ch.dataCount > 0 && ch.dataCount <= 32000000) {
+            out.weights.reserve(static_cast<size_t>(ch.dataCount));
+            for (int32_t i = 0; i < ch.dataCount; ++i) {
+                const uint8_t* p = pay + static_cast<size_t>(i) * static_cast<size_t>(ch.dataSize);
+                float w = 0.0f;
+                int32_t ptIdx = 0, boneIdx = 0;
+                std::memcpy(&w, p + 0, 4);
+                std::memcpy(&ptIdx, p + 4, 4);
+                std::memcpy(&boneIdx, p + 8, 4);
+                if (std::isfinite(w) && w > 0.0f && ptIdx >= 0 && boneIdx >= 0) {
+                    out.weights.push_back({ w, static_cast<uint32_t>(ptIdx), static_cast<uint32_t>(boneIdx) });
+                }
+            }
+        }
+    }
+
+    return !out.points.empty() && !out.wedgePointIndices.empty() && !out.faces.empty();
+}
+
+inline bool EmitPskGeometry(const PskRawData& psk, const std::vector<Vec3f>& worldPts, LoadedMesh3D& mesh) {
+    if (worldPts.size() != psk.points.size() || psk.faces.empty()) return false;
+    mesh.vertices.resize(worldPts.size());
+    for (size_t i = 0; i < worldPts.size(); ++i) {
+        mesh.vertices[i] = UnrealToViewport(worldPts[i]);
+    }
+    const size_t nWedges = psk.wedgePointIndices.size();
+    const size_t nPts = worldPts.size();
+    mesh.tris.reserve(psk.faces.size());
+    for (const auto& f : psk.faces) {
+        if (f.w0 >= nWedges || f.w1 >= nWedges || f.w2 >= nWedges) return false;
+        uint32_t p0 = psk.wedgePointIndices[f.w0];
+        uint32_t p1 = psk.wedgePointIndices[f.w1];
+        uint32_t p2 = psk.wedgePointIndices[f.w2];
+        if (p0 >= nPts || p1 >= nPts || p2 >= nPts) return false;
+        if (p0 == p1 || p1 == p2 || p2 == p0) continue;
+        mesh.tris.push_back({ p0, p2, p1, {} });
+    }
+    return !mesh.tris.empty();
+}
+
+} // namespace ActorXDetail
+
+} // namespace Formats
