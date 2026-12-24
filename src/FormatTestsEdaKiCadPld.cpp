@@ -236,6 +236,54 @@ void RunFormatTestsEdaKiCadPld(TestCounter& tc) {
         ParsedEdaBoard badDxf;
         tc.Record(!EdaViewer::InspectEdaFile(writeText(L"notes.dxf", "This is not a drawing\nat all\n"), badDxf),
                   L"Stage15.EDA.AutoCadDxf2D_RejectPlainText");
+
+        // A sheet with a bit of everything: colours, line types, text, hatches, blocks
+        ParsedEdaBoard sheet;
+        const bool read = EdaViewer::InspectEdaFile(TestDataDir() + L"\\eda\\autocad_drawing_sheet.dxf", sheet) && sheet.valid;
+        const auto color = [](uint32_t c) { return c & 0xFFFFFFu; };
+        // the blue axis, a centre line from 0 to 20: parts of dashes at both ends, gaps between
+        double drawnLength = 0.0, first = 1e9, last2 = -1e9;
+        size_t axisParts = 0, hatchLines = 0, hatchInHole = 0, hatchOutside = 0, dimmed = 0;
+        double left = 1e9, right = -1e9, foot = 1e9, top = -1e9;
+        for (const auto& t : sheet.traces) {
+            const uint32_t c = color(t.color);
+            if (c == 0x0000FFu && t.y1 == 0.0f && t.y2 == 0.0f) {
+                ++axisParts; drawnLength += t.x2 - t.x1; first = std::min<double>(first, t.x1); last2 = std::max<double>(last2, t.x2);
+            }
+            if (c == 0x00FF00u && t.x1 >= 17.99f && t.x1 <= 32.01f && t.y1 >= -60.01f && t.y1 <= -45.99f) {
+                ++hatchLines;
+                const double mx = (t.x1 + t.x2) / 2.0 - 25.0, my = (t.y1 + t.y2) / 2.0 + 53.0;
+                hatchInHole += std::hypot(mx, my) < 2.9;
+                hatchOutside += std::fabs((t.y2 - t.y1) - (t.x2 - t.x1)) > 0.01f || t.x2 > 32.01f || t.y2 > -45.99f;
+            }
+            if (c == 0x00FFFFu && t.y1 > -18.01f && t.y1 < -15.0f && t.x1 > 60.0f && t.x1 < 86.0f) {      // the word "centre"
+                left = std::min<double>(left, std::min(t.x1, t.x2)); right = std::max<double>(right, std::max(t.x1, t.x2));
+                foot = std::min<double>(foot, std::min(t.y1, t.y2)); top = std::max<double>(top, std::max(t.y1, t.y2));
+            }
+            dimmed += t.color == 0u;
+        }
+        const bool dashes = axisParts >= 10u && drawnLength > 10.0 && drawnLength < 18.5 && std::fabs(first) < 0.001 && std::fabs(last2 - 20.0) < 0.001;
+        const bool hatch = hatchLines >= 20u && hatchInHole == 0u && hatchOutside == 0u;
+        const bool centred = std::fabs((left + right) / 2.0 - 75.0) < 0.6 && std::fabs(foot + 18.0) < 0.06 && top < -15.9 && top > -16.9;
+        bool redWithHole = false, blockCircles = false;
+        for (const auto& f : sheet.fills) redWithHole = redWithHole || (color(f.color) == 0xFF0000u && f.ends.size() == 2u && f.points.size() == f.ends.back());
+        size_t valves = 0, notDrawn = 0;
+        for (const auto& c : sheet.circles) valves += color(c.color) == 0xFF0000u && c.cy < -80.0f;
+        blockCircles = valves == 8u;                        // one, one turned and six in rows; the squeezed one is an ellipse
+        for (const auto& l : sheet.labels) notDrawn += !l.drawn;
+        tc.Record(read && dashes && hatch && centred && redWithHole && blockCircles && notDrawn == 1u && dimmed == 0u && std::wstring_view(sheet.unit) == L"mm",
+                  L"Stage15.EDA.AutoCadDxf2D_ColoursLineTypesTextAndHatches",
+                  L"read=" + std::to_wstring(read) + L" axis=" + std::to_wstring(axisParts) + L"/" + std::to_wstring(drawnLength) + L" hatch=" + std::to_wstring(hatchLines) +
+                  L"," + std::to_wstring(hatchInHole) + L"," + std::to_wstring(hatchOutside) + L" centred=" + std::to_wstring(centred) + L" fill=" + std::to_wstring(redWithHole) +
+                  L" blocks=" + std::to_wstring(valves) + L" labels=" + std::to_wstring(notDrawn));
+
+        // Coordinates of a national grid: moved next to zero, or the board's floats would melt the shapes
+        const std::string grid = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n5712345.25\n20\n6543210.5\n11\n5712345.75\n21\n6543211.0\n"
+                                 "0\nTEXT\n8\n0\n10\n5712346.0\n20\n6543210.0\n40\n0.5\n1\n142.37\n0\nENDSEC\n0\nEOF\n";
+        ParsedEdaBoard far_;
+        const bool gridOk = EdaViewer::InspectEdaFile(writeText(L"grid.dxf", grid), far_) && far_.traces.size() > 5u &&
+                            std::fabs(far_.traces[0].x2 - far_.traces[0].x1 - 0.5f) < 1e-5f && std::fabs(far_.traces[0].y2 - far_.traces[0].y1 - 0.5f) < 1e-5f && far_.maxX < 10.0f;
+        tc.Record(gridOk, L"Stage15.EDA.AutoCadDxf2D_GridCoordinates");
     }
 
     // 6. KiCad zones: a filled pour on B.Cu (hatched on the bottom copper), an unfilled one (outline only); roundrect

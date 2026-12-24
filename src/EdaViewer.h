@@ -70,6 +70,9 @@ private:
         const ParsedEdaBoard& board,
         Lang lang);
 
+    void DrawDrawing(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmtSmall, const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board);
+    static float DrawingScale(const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board);
+
     void Draw3DPcbViewport(
         ID2D1RenderTarget* rt,
         ID2D1SolidColorBrush* brush,

@@ -8,6 +8,7 @@
 #include "ZipDeflate.h"
 #include "Ole2Compound.h"
 #include "ByteIO.h"
+#include "formats/common/StrokeFont.h"
 
 #ifndef _WIN32
 #include <dirent.h>

@@ -53,6 +53,7 @@ struct EdaTraceSeg {
     float width = 0.25f;
     EdaLayerId layer = EdaLayerId::TopCopper;
     int netId = 0;
+    uint32_t color = 0; // 0xFFRRGGBB in drawings, which have colours of their own; 0: the layer's
 };
 
 struct EdaCirclePrim {
@@ -61,6 +62,17 @@ struct EdaCirclePrim {
     float width = 0.2f;
     bool filled = false;
     EdaLayerId layer = EdaLayerId::TopSilk;
+    uint32_t color = 0;
+};
+
+struct EdaPoint { float x = 0.0f, y = 0.0f; };
+
+// A filled area of a drawing: rings one after another, each closed by itself; a ring inside another is a hole
+struct EdaFillPrim {
+    std::vector<EdaPoint> points;
+    std::vector<uint32_t> ends; // behind the last point of each ring
+    uint32_t color = 0;
+    EdaLayerId layer = EdaLayerId::TopCopper;
 };
 
 struct EdaPadPrim {
@@ -79,6 +91,7 @@ struct EdaViaPrim {
     float diameter = 0.8f;
     float drill = 0.4f;
     int netId = 0;
+    uint32_t color = 0;
 };
 
 struct EdaTextLabel {
@@ -86,6 +99,8 @@ struct EdaTextLabel {
     float size = 1.2f;
     EdaLayerId layer = EdaLayerId::TopSilk;
     std::wstring text;
+    uint32_t color = 0;
+    bool drawn = false; // its letters are among the traces already
 };
 
 struct EdaComponent3D {
@@ -113,11 +128,13 @@ struct ParsedEdaBoard {
     std::vector<EdaPadPrim> pads;
     std::vector<EdaViaPrim> vias;
     std::vector<EdaTextLabel> labels;
+    std::vector<EdaFillPrim> fills;
     std::vector<EdaComponent3D> components;
 
     float minX = -25.0f, minY = -20.0f;
     float maxX = 25.0f,  maxY = 20.0f;
     size_t netCount = 0;
+    const wchar_t* unit = L"mm"; // of the coordinates; empty when a drawing does not say
 };
 
 } // namespace Explorer2

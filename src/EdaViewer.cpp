@@ -133,6 +133,10 @@ void EdaViewer::Draw2DCanvas(
     const ParsedEdaBoard& board,
     Lang lang)
 {
+    if (board.kind == EdaDocKind::AutoCadDxf) {
+        DrawDrawing(rt, brush, fmtSmall, canvasR, board);
+        return;
+    }
     const bool isSch = (board.kind == EdaDocKind::KiCadSch || board.kind == EdaDocKind::EagleSch);
     brush->SetColor(isSch ? EdaColor(0xFFFDF7) : EdaColor(0x0B1320));
     rt->FillRectangle(canvasR, brush);
@@ -362,6 +366,103 @@ void EdaViewer::Draw2DCanvas(
     }
     (void)fmtBold;
     (void)lang;
+}
+
+// An AutoCAD drawing: on dark ground, every line in its own colour, as thin at any zoom as the file does not say how wide
+void EdaViewer::DrawDrawing(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmtSmall, const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board) {
+    constexpr uint32_t kGround = 0x212830;
+    brush->SetColor(EdaColor(kGround));
+    rt->FillRectangle(canvasR, brush);
+    const float scale = DrawingScale(canvasR, board) * m_zoom2D;
+    const float cx = (canvasR.left + canvasR.right) * 0.5f + m_pan2DX, cy = (canvasR.top + canvasR.bottom) * 0.5f + m_pan2DY;
+    const float midX = (board.minX + board.maxX) * 0.5f, midY = (board.minY + board.maxY) * 0.5f;
+    const auto toScreen = [&](float x, float y) { return D2D1::Point2F(cx + (x - midX) * scale, cy - (y - midY) * scale); };
+    const auto outside = [&](float x0, float y0, float x1, float y1, float r) {
+        return std::max(x0, x1) + r < canvasR.left || std::min(x0, x1) - r > canvasR.right || std::max(y0, y1) + r < canvasR.top || std::min(y0, y1) - r > canvasR.bottom;
+    };
+    uint32_t last = 1;
+    const auto color = [&](uint32_t c, bool area) {
+        c = c ? c & 0xFFFFFFu : 0xFFFFFFu;
+        if (!area) {                                        // black lines are meant for white paper; dark blue ones get paler
+            const uint32_t r = c >> 16 & 255u, g = c >> 8 & 255u, b = c & 255u, light = (r * 77u + g * 150u + b * 29u) >> 8;
+            if (std::max({ r, g, b }) < 50u) c = 0xB4BEC8;
+            else if (light < 60u) {
+                const uint32_t k = 60u - light;
+                c = (r + (255u - r) * k / 130u) << 16 | (g + (255u - g) * k / 130u) << 8 | (b + (255u - b) * k / 130u);
+            }
+        }
+        if (c != last) brush->SetColor(EdaColor(c));
+        last = c;
+    };
+
+    for (const auto& f : board.fills) {
+        if (f.points.empty() || !m_d2dFactory) continue;
+        float x0 = f.points[0].x, x1 = x0, y0 = f.points[0].y, y1 = y0;
+        for (const auto& p : f.points) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
+        const D2D1_POINT_2F a = toScreen(x0, y0), b = toScreen(x1, y1);
+        if (outside(a.x, a.y, b.x, b.y, 1.0f)) continue;
+        color(f.color, true);
+        if (b.x - a.x < 1.0f && a.y - b.y < 1.0f) {        // less than a pixel
+            rt->FillRectangle(D2D1::RectF(a.x, b.y, a.x + 1.0f, b.y + 1.0f), brush);
+            continue;
+        }
+        ID2D1PathGeometry* path = nullptr;
+        if (FAILED(m_d2dFactory->CreatePathGeometry(&path)) || !path) continue;
+        ID2D1GeometrySink* sink = nullptr;
+        if (SUCCEEDED(path->Open(&sink)) && sink) {
+            size_t at = 0;
+            for (const uint32_t end : f.ends) {
+                if (end > f.points.size() || at >= end) break;
+                sink->BeginFigure(toScreen(f.points[at].x, f.points[at].y), D2D1_FIGURE_BEGIN_FILLED);
+                for (++at; at < end; ++at) sink->AddLine(toScreen(f.points[at].x, f.points[at].y));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            const bool closed = SUCCEEDED(sink->Close());
+            sink->Release();
+            if (closed) rt->FillGeometry(path, brush);
+        }
+        path->Release();
+    }
+    for (const auto& t : board.traces) {
+        const D2D1_POINT_2F a = toScreen(t.x1, t.y1), b = toScreen(t.x2, t.y2);
+        const float w = std::max(1.0f, t.width * scale);
+        if (outside(a.x, a.y, b.x, b.y, w)) continue;
+        color(t.color, false);
+        // the dots of a dotted line, and shapes smaller than a pixel
+        if (w <= 1.0f && std::fabs(a.x - b.x) + std::fabs(a.y - b.y) < 0.8f) rt->FillRectangle(D2D1::RectF(a.x - 0.5f, a.y - 0.5f, a.x + 0.5f, a.y + 0.5f), brush);
+        else DrawTrack(rt, brush, a, b, w);
+    }
+    for (const auto& c : board.circles) {
+        const D2D1_POINT_2F p = toScreen(c.cx, c.cy);
+        const float r = std::max(0.5f, c.radius * scale);
+        if (outside(p.x - r, p.y - r, p.x + r, p.y + r, 1.0f)) continue;
+        color(c.color, false);
+        rt->DrawEllipse(D2D1::Ellipse(p, r, r), brush, std::max(1.0f, c.width * scale));
+    }
+    for (const auto& v : board.vias) {
+        const D2D1_POINT_2F p = toScreen(v.x, v.y);
+        if (outside(p.x, p.y, p.x, p.y, 2.0f)) continue;
+        color(v.color, false);
+        rt->FillEllipse(D2D1::Ellipse(p, 1.4f, 1.4f), brush);
+    }
+    // Text in letters the line font lacks (Chinese, say)
+    if (!fmtSmall) return;
+    fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    size_t drawn = 0;
+    for (const auto& l : board.labels) {
+        if (l.drawn || l.text.empty() || l.size * scale < 5.0f) continue;
+        const D2D1_POINT_2F p = toScreen(l.x, l.y);
+        if (outside(p.x, p.y, p.x + 260.0f, p.y, 11.0f)) continue;
+        color(l.color, false);
+        rt->DrawTextW(l.text.c_str(), static_cast<UINT32>(l.text.size()), fmtSmall, D2D1::RectF(p.x, p.y - 14.0f, p.x + 600.0f, p.y + 6.0f), brush);
+        if (++drawn >= 2048u) break;
+    }
+}
+
+// The scale at which the whole drawing fits
+float EdaViewer::DrawingScale(const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board) {
+    const float w = std::max(40.0f, canvasR.right - canvasR.left - 32.0f), h = std::max(40.0f, canvasR.bottom - canvasR.top - 32.0f);
+    return std::min(w / std::max(1e-6f, board.maxX - board.minX), h / std::max(1e-6f, board.maxY - board.minY));
 }
 
 void EdaViewer::Draw3DPcbViewport(
@@ -630,12 +731,15 @@ void EdaViewer::Draw(
         bx += w + 4.0f;
     };
 
-    addBtn(BTN_TOGGLE_2D_3D, pl ? 88.0f : 82.0f,
+    const bool drawing = m_board.kind == EdaDocKind::AutoCadDxf;       // no board: neither copper nor parts
+    if (!drawing) addBtn(BTN_TOGGLE_2D_3D, pl ? 88.0f : 82.0f,
         m_view3D ? (pl ? L"\xD83E\xDDCA Widok 3D PCB" : L"\xD83E\xDDCA 3D PCB View")
                  : (pl ? L"\xD83D\xDCD0 Widok 2D CAD" : L"\xD83D\xDCD0 2D CAD View"),
         m_view3D);
 
-    if (m_view3D) {
+    if (drawing) {
+        m_view3D = false;
+    } else if (m_view3D) {
         addBtn(BTN_TOGGLE_3D_PARTS, pl ? 78.0f : 72.0f, pl ? L"Elementy 3D" : L"3D Parts", m_show3DParts);
         addBtn(BTN_SOLDER_MASK_COLOR, pl ? 74.0f : 70.0f, pl ? L"Kolor maski" : L"Mask Color", false);
         addBtn(BTN_AUTO_ROTATE_3D, pl ? 70.0f : 64.0f, pl ? L"Auto-obrót" : L"Turntable", m_autoRotate3D);
@@ -645,11 +749,11 @@ void EdaViewer::Draw(
         addBtn(BTN_LAYER_SILK,  46.0f, L"Silk",   m_showSilk);
         addBtn(BTN_LAYER_PADS,  52.0f, L"Pads",   m_showPads);
     }
-    addBtn(BTN_TOGGLE_BOM, 56.0f, L"BOM", m_showBomPanel);
+    if (!drawing) addBtn(BTN_TOGGLE_BOM, 56.0f, L"BOM", m_showBomPanel);
     addBtn(BTN_FIT_RESET,  pl ? 58.0f : 52.0f, pl ? L"Dopasuj" : L"Fit", false);
 
     D2D1_RECT_F mainR = D2D1::RectF(rect.left, tbR.bottom, rect.right, std::max(tbR.bottom, rect.bottom - statusH));
-    if (m_showBomPanel && (mainR.right - mainR.left) > 260.0f) {
+    if (m_showBomPanel && !drawing && (mainR.right - mainR.left) > 260.0f) {
         float bomW = std::min(190.0f, (mainR.right - mainR.left) * 0.42f);
         m_canvasRect = D2D1::RectF(mainR.left, mainR.top, mainR.right - bomW, mainR.bottom);
         m_bomRect = D2D1::RectF(mainR.right - bomW, mainR.top, mainR.right, mainR.bottom);
@@ -705,6 +809,11 @@ void EdaViewer::Draw(
         swprintf_s(stBuf,
             L"\x2713 %s  |  Val: %s  |  Pkg: %s  |  Pos: (%.2f, %.2f mm) %s",
             c.refDes.c_str(), c.value.c_str(), c.footprint.c_str(), c.x, c.y, c.bottomSide ? L"[Bottom]" : L"[Top]");
+    } else if (drawing) {
+        swprintf_s(stBuf, pl ? L"%s   \x2022   Linie: %zu   |   Okręgi: %zu   |   Wypełnienia: %zu   |   Teksty: %zu   |   Wymiary: %.6g \xD7 %.6g %s"
+                             : L"%s   \x2022   Lines: %zu   |   Circles: %zu   |   Fills: %zu   |   Texts: %zu   |   Size: %.6g \xD7 %.6g %s",
+            m_board.formatTitle.c_str(), m_board.traces.size(), m_board.circles.size(), m_board.fills.size(), m_board.labels.size(),
+            std::abs(m_board.maxX - m_board.minX), std::abs(m_board.maxY - m_board.minY), m_board.unit);
     } else {
         swprintf_s(stBuf,
             pl ? L"%s   \x2022   Elementy: %zu   |   Pady/Via: %zu   |   Ścieżki: %zu   |   Wymiary: %.1f \xD7 %.1f mm"
@@ -825,6 +934,12 @@ bool EdaViewer::OnMouseWheel(short delta, float x, float y) {
         float factor = std::pow(1.18f, static_cast<float>(notches));
         if (m_view3D) {
             m_zoom3D = std::clamp(m_zoom3D * factor, 0.25f, 18.0f);
+        } else if (m_board.kind == EdaDocKind::AutoCadDxf) {     // the place under the pointer stays where it is
+            const float before = m_zoom2D;
+            m_zoom2D = std::clamp(m_zoom2D * factor, 0.2f, 5000.0f);
+            const float k = m_zoom2D / before, midX = (m_canvasRect.left + m_canvasRect.right) * 0.5f, midY = (m_canvasRect.top + m_canvasRect.bottom) * 0.5f;
+            m_pan2DX = (x - midX) - (x - midX - m_pan2DX) * k;
+            m_pan2DY = (y - midY) - (y - midY - m_pan2DY) * k;
         } else {
             m_zoom2D = std::clamp(m_zoom2D * factor, 0.2f, 40.0f);
         }
