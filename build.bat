@@ -117,6 +117,7 @@ cl.exe /nologo /MP /std:c++20 /O2 /utf-8 /EHsc /W3 %E2_VER_CL% ^
     src\ImageCache.cpp ^
     src\ShellMenuEmulator.cpp ^
     src\MediaPlayer.cpp ^
+    src\MediaConvert.cpp ^
     src\HardwareInfo.cpp ^
     src\ProgramsInfo.cpp ^
     src\Monitoring.cpp ^

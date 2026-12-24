@@ -307,6 +307,7 @@ ExplorerApp::~ExplorerApp() {
     }
     m_contentPane.Shutdown();
     m_mediaPlayer.Shutdown();
+    MediaConvert::CleanUp();
     m_imageCache.Shutdown();
     m_fileEngine.Shutdown();
     DiscardDeviceResources();
@@ -449,6 +450,7 @@ bool ExplorerApp::Initialize(HINSTANCE hInstance, int nCmdShow, const std::wstri
     m_imageCache.Initialize(m_hwnd);
     m_shellEmulator.InitializeAsync();
     m_mediaPlayer.Initialize(m_hwnd);
+    std::thread([hwnd = m_hwnd] { if (MediaConvert::FindConverter()) PostMessageW(hwnd, WM_APP_CONVERTER_FOUND, 0, 0); }).detach();
     m_contentPane.Initialize(m_hwnd, hInstance, m_d2dFactory, m_dwriteFactory);
     DragAcceptFiles(m_hwnd, TRUE);
     AddClipboardFormatListener(m_hwnd);     // WM_CLIPBOARDUPDATE: the "Schowek" tab's history
@@ -760,8 +762,13 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_TIMER:
-        if (wParam == ID_TIMER_MEDIA && m_mediaPlayer.HasMedia() && (m_mediaPlayer.ContinueOpening() || m_mediaPlayer.IsPlaying())) {
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (wParam == ID_TIMER_MEDIA) {
+            if (!m_mediaPlayer.HasMedia()) return 0;
+            bool changed = m_mediaPlayer.ContinueOpening();
+            // A film opened in the viewer is meant to be watched: what Windows cannot play is converted at once. The
+            // preview pane only offers it, or walking through a folder would convert every film in it.
+            if (m_viewMode == ViewMode::FullViewer && m_mediaPlayer.WantsConversion()) changed = m_mediaPlayer.StartConversion() || changed;
+            if (changed || m_mediaPlayer.IsPlaying()) InvalidateRect(m_hwnd, nullptr, FALSE);
         } else if (wParam == ID_TIMER_WORK_ANIM) {
             if (m_viewMode == ViewMode::Hardware && !IsProgramsView() && !IsMonitoringView() && !IsLanView() && !IsLogView() && !IsBackupsView() && !IsTransfersView() &&
                 !IsClipboardView()) {
@@ -1192,6 +1199,22 @@ LRESULT ExplorerApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             changed = m_fileEngine.RefreshIconIndices(tab.items) || changed;
         }
         if (changed) InvalidateRect(m_hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_APP_CONVERTER_FOUND: {
+        // Folders listed before ffmpeg.exe was found: their .rmvb, .mpg ... count as films from now on
+        const auto update = [](std::vector<FileEntry>& entries) {
+            for (FileEntry& e : entries) if (!e.isDirectory && IsConvertibleVideoExtension(e.ext)) e.isVideo = true;
+        };
+        update(m_allItems);
+        update(m_items);
+        for (auto& tab : m_tabs) {
+            update(tab.allItems);
+            update(tab.items);
+        }
+        SyncMediaPlayerToSelection();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
         return 0;
     }
 
@@ -4983,7 +5006,8 @@ void ExplorerApp::OnMouseDoubleClick(float x, float y, WPARAM keyFlags) {
         if (m_mediaPlayer.HasMedia()) {
             bool onControl = PathUtils::PtInRectF(x, y, m_mediaVolumeBarRect) || PathUtils::PtInRectF(x, y, m_mediaSeekBarRect);
             for (const auto& btn : m_ribbonHits) {
-                if ((btn.id == CMD_MEDIA_MUTE || btn.id == CMD_MEDIA_PLAY_PAUSE || btn.id == CMD_MEDIA_OPEN_EXTERNAL) &&
+                if ((btn.id == CMD_MEDIA_MUTE || btn.id == CMD_MEDIA_PLAY_PAUSE || btn.id == CMD_MEDIA_OPEN_EXTERNAL ||
+                     btn.id == CMD_MEDIA_CONVERT || btn.id == CMD_MEDIA_CONVERT_CANCEL) &&
                     PathUtils::PtInRectF(x, y, btn.rect)) onControl = true;
             }
             if (onControl) {
@@ -5947,6 +5971,12 @@ void ExplorerApp::ExecuteRibbonCommand(int cmdId) {
     case CMD_MEDIA_OPEN_EXTERNAL:
         // (the card of a film the built-in player cannot play offers this)
         if (m_mediaPlayer.HasMedia()) FileEngine::OpenFileOrProperties(m_hwnd, m_mediaPlayer.GetCurrentPath(), false);
+        break;
+    case CMD_MEDIA_CONVERT:
+        m_mediaPlayer.StartConversion();
+        break;
+    case CMD_MEDIA_CONVERT_CANCEL:
+        m_mediaPlayer.CancelConversion();
         break;
     case CMD_MEDIA_MUTE:
         m_mediaPlayer.SetMuted(!m_mediaPlayer.IsMuted());

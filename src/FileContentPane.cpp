@@ -2122,25 +2122,47 @@ void FileContentPane::Draw(
 
     case ResolvedContentKind::MediaPreview: {
         D2D1_RECT_F imgArea = D2D1::RectF(m_bodyRect.left + 12.0f, m_bodyRect.top + 12.0f, m_bodyRect.right - 12.0f, std::max(m_bodyRect.top + 40.0f, m_bodyRect.bottom - 56.0f));
-        if (mediaPlayer.HasMedia() && mediaPlayer.Failed()) {
-            // Not playable here: the plate says why, and a button opens the file in the system's own player
+        if (mediaPlayer.HasMedia() && (mediaPlayer.Failed() || mediaPlayer.Converting())) {
+            // Not playable here: the plate says why, and a button opens the file in the system's own player. Where
+            // ffmpeg is installed a second button, above it, converts the file; the plate then shows the progress.
             const bool polish = (lang == Lang::PL);
+            const bool converting = mediaPlayer.Converting();
+            const bool canConvert = !converting && mediaPlayer.CanConvert();
+            if (canConvert) imgArea.bottom = std::max(imgArea.top + 40.0f, imgArea.bottom - 32.0f);
             brush->SetColor(PathUtils::ColorFromRgb(0x1E293B));
             rt->FillRoundedRectangle(D2D1::RoundedRect(imgArea, 6.0f, 6.0f), brush);
             brush->SetColor(PathUtils::ColorFromRgb(0xF8FAFC));
-            const std::wstring why = L"\x26A0  " + m_currentEntry.name + L"\n\n" +
-                                     (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + mediaPlayer.FailureText(polish);
+            const std::wstring why = converting
+                ? m_currentEntry.name + L"\n\n" + mediaPlayer.ConversionText(polish)
+                : L"\x26A0  " + m_currentEntry.name + L"\n\n" +
+                  (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + mediaPlayer.FailureText(polish);
             rt->DrawTextW(why.c_str(), static_cast<UINT32>(why.size()), fmtCenterSmall,
                           D2D1::RectF(imgArea.left + 10.0f, imgArea.top, imgArea.right - 10.0f, imgArea.bottom), brush);
 
-            const D2D1_RECT_F openBtn = D2D1::RectF(m_bodyRect.left + 14.0f, m_bodyRect.bottom - 42.0f,
-                                                    std::min(m_bodyRect.right - 14.0f, m_bodyRect.left + 264.0f), m_bodyRect.bottom - 16.0f);
-            m_headerHits.push_back({ HBTN_MEDIA_OPEN_EXTERNAL, openBtn });
-            brush->SetColor(FcpColor(0x0078D7));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(openBtn, 3.0f, 3.0f), brush);
-            brush->SetColor(FcpColor(0xFFFFFF));
-            const std::wstring openLabel = polish ? L"Otwórz w programie domyślnym" : L"Open in the default program";
-            rt->DrawTextW(openLabel.c_str(), static_cast<UINT32>(openLabel.size()), fmtCenterSmall, openBtn, brush);
+            if (converting) {
+                const D2D1_RECT_F bar = D2D1::RectF(imgArea.left + 16.0f, imgArea.bottom - 16.0f, imgArea.right - 16.0f, imgArea.bottom - 11.0f);
+                brush->SetColor(PathUtils::ColorFromRgb(0x475569));
+                rt->FillRectangle(bar, brush);
+                const float done = std::clamp(mediaPlayer.ConversionFraction(), 0.0f, 1.0f);
+                brush->SetColor(PathUtils::ColorFromRgb(0x0078D7));
+                rt->FillRectangle(D2D1::RectF(bar.left, bar.top, bar.left + (bar.right - bar.left) * done, bar.bottom), brush);
+            }
+
+            const auto button = [&](int id, const wchar_t* label, float bottom) {
+                const D2D1_RECT_F r = D2D1::RectF(m_bodyRect.left + 14.0f, bottom - 26.0f,
+                                                  std::min(m_bodyRect.right - 14.0f, m_bodyRect.left + 264.0f), bottom);
+                m_headerHits.push_back({ id, r });
+                brush->SetColor(FcpColor(0x0078D7));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(r, 3.0f, 3.0f), brush);
+                brush->SetColor(FcpColor(0xFFFFFF));
+                const DWRITE_PARAGRAPH_ALIGNMENT before = fmtCenterSmall->GetParagraphAlignment();
+                fmtCenterSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                rt->DrawTextW(label, static_cast<UINT32>(wcslen(label)), fmtCenterSmall, r, brush);
+                fmtCenterSmall->SetParagraphAlignment(before);
+            };
+            if (canConvert) button(HBTN_MEDIA_CONVERT, polish ? L"Przekonwertuj i odtwórz" : L"Convert and play", m_bodyRect.bottom - 48.0f);
+            if (converting) button(HBTN_MEDIA_CONVERT_CANCEL, polish ? L"Anuluj" : L"Cancel", m_bodyRect.bottom - 16.0f);
+            else button(HBTN_MEDIA_OPEN_EXTERNAL, polish ? L"Otwórz w programie domyślnym" : L"Open in the default program", m_bodyRect.bottom - 16.0f);
         } else if (mediaPlayer.HasMedia()) {
             if (m_currentEntry.isVideo && mediaPlayer.HasVideo()) {
                 uint32_t vw = 0, vh = 0;
@@ -2314,6 +2336,12 @@ bool FileContentPane::OnMouseDown(
                     return true;
                 case HBTN_MEDIA_OPEN_EXTERNAL:
                     if (outTriggerCmdId) *outTriggerCmdId = CMD_MEDIA_OPEN_EXTERNAL;
+                    return true;
+                case HBTN_MEDIA_CONVERT:
+                    if (outTriggerCmdId) *outTriggerCmdId = CMD_MEDIA_CONVERT;
+                    return true;
+                case HBTN_MEDIA_CONVERT_CANCEL:
+                    if (outTriggerCmdId) *outTriggerCmdId = CMD_MEDIA_CONVERT_CANCEL;
                     return true;
                 case HBTN_DIR_ENTER:
                     if (!m_currentEntry.fullPath.empty()) {

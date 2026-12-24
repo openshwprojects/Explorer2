@@ -1,5 +1,6 @@
 #include "MediaPlayer.h"
 #include "FlvAsMp4.h"
+#include "MediaExtensions.h"
 #include "MediaSniff.h"
 #include "OsCompat.h"
 #include "PathUtils.h"
@@ -232,12 +233,19 @@ void MediaPlayer::DiscardDeviceResources() {
 
 void MediaPlayer::CloseMedia() {
     m_currentPath.clear();
+    m_unknownToWindows = false;
     m_refusedH264Profile = 0;
     m_flvProblem = 0;
     if (m_flvPreparation) {
         m_flvPreparation->cancelled = true;
         m_flvPreparation.reset();
     }
+    if (m_conversion) {
+        m_conversion->stop = true;
+        m_conversion.reset();
+    }
+    m_conversionOver = m_conversionCancelled = m_conversionNoSpace = m_playingCopy = false;
+    m_conversionError.clear();
     if (m_engine) {
         m_engine->Pause();
         m_engine->SetSource(nullptr);
@@ -264,6 +272,10 @@ bool MediaPlayer::OpenAndPlay(const std::wstring& path) {
     m_currentPath = path;
 
 #ifdef _WIN32
+    if (IsUnknownToWindows(PathUtils::GetExtensionLower(path))) {
+        m_unknownToWindows = true;
+        return true;
+    }
     // Flash Video, whatever the file is called: Windows has no reader for it, but its H.264 and AAC frames can be
     // shown to it as an MP4 file (FlvAsMp4.h). The frames are indexed on another thread; ContinueOpening goes on.
     if (m_engineEx && StartsAsFlv(path)) {
@@ -288,12 +300,17 @@ bool MediaPlayer::OpenAndPlay(const std::wstring& path) {
     }
 #endif
 
+    GiveToEngine(path);
+    return true;
+}
+
+void MediaPlayer::GiveToEngine(const std::wstring& path) {
     // H.264 video the Windows decoder does not take (10-bit, 4:2:2, 4:4:4) is not handed over: the decoder does not
     // turn it down, it stops answering, and the window with it (MediaSniff.h)
     const uint8_t h264Profile = H264ProfileOfFile(path);
     if (MediaSniff::IsH264ProfileWindowsCannotDecode(h264Profile)) {
         m_refusedH264Profile = h264Profile;
-        return true;
+        return;
     }
 
     // ZERO-LOCK IN-MEMORY STREAMING FOR FILES <= 128 MB:
@@ -346,11 +363,84 @@ bool MediaPlayer::OpenAndPlay(const std::wstring& path) {
     // (No Load() after SetSourceFromByteStream: it makes the engine resolve the address again and open the file
     // on disk, which it then holds open, so the bytes in memory would go unused)
     m_engine->Play();
+}
+
+bool MediaPlayer::CanConvert() const {
+    return !m_conversion && !m_conversionOver && HasMedia() && MediaConvert::ConverterFound() && Failed();
+}
+
+bool MediaPlayer::StartConversion() {
+    if (!CanConvert()) return false;
+    m_conversionCancelled = false;
+    return BeginConversion(true);
+}
+
+bool MediaPlayer::BeginConversion(bool allowCopy) {
+    m_conversionPercentShown = -1;
+    m_conversion = MediaConvert::Start(m_currentPath, allowCopy);
+    if (!m_conversion) m_conversionOver = true;
+    return m_conversion != nullptr;
+}
+
+void MediaPlayer::CancelConversion() {
+    if (!m_conversion) return;
+    m_conversion->stop = true;
+    m_conversion.reset();
+    m_conversionCancelled = true;
+}
+
+float MediaPlayer::ConversionFraction() const {
+    const int permille = m_conversion ? m_conversion->permille.load() : -1;
+    return permille < 0 ? -1.0f : static_cast<float>(permille) / 1000.0f;
+}
+
+std::wstring MediaPlayer::ConversionText(bool polish) const {
+    std::wstring text = polish ? L"Konwertowanie do odtworzenia (ffmpeg)\x2026" : L"Converting it for playback (ffmpeg)\x2026";
+    const float done = ConversionFraction();
+    if (done >= 0.0f) text += L" " + std::to_wstring(static_cast<int>(done * 100.0f)) + L"%";
+    return text;
+}
+
+bool MediaPlayer::ContinueConversion() {
+    if (!m_conversion->finished) {
+        const int percent = m_conversion->permille / 10;
+        if (percent == m_conversionPercentShown) return false;
+        m_conversionPercentShown = percent;
+        return true;
+    }
+    const std::shared_ptr<MediaConvert::Job> job = std::move(m_conversion);
+    m_conversion.reset();
+    m_conversionOver = true;
+    if (job->output.empty()) {
+        m_conversionError = job->error;
+        m_conversionNoSpace = job->notEnoughSpace;
+        return true;
+    }
+    // A new engine: the old one still holds the error of the original
+    if (m_activeByteStream) {
+        m_activeByteStream->Close();
+        m_activeByteStream.Reset();
+    }
+    DiscardDeviceResources();
+    RecreateEngine();
+    if (!m_engine) return true;
+    m_unknownToWindows = false;
+    m_refusedH264Profile = 0;
+    m_flvProblem = 0;
+    m_playingCopy = job->copiedVideo;
+    GiveToEngine(job->output);
     return true;
 }
 
 bool MediaPlayer::ContinueOpening() {
 #ifdef _WIN32
+    if (m_conversion) return ContinueConversion();
+    if (m_playingCopy && Failed()) {
+        // Repacking the video was not enough: now it is converted
+        m_playingCopy = false;
+        BeginConversion(false);
+        return true;
+    }
     if (!m_flvPreparation || !m_flvPreparation->done) return false;
     const std::shared_ptr<FlvPreparation> job = std::move(m_flvPreparation);
     m_flvPreparation.reset();
@@ -399,7 +489,7 @@ bool MediaPlayer::EngineError(uint32_t& errorKind, uint32_t& errorResult) const 
 }
 
 bool MediaPlayer::Failed() const {
-    if (m_refusedH264Profile != 0 || m_flvProblem != 0) return true;
+    if (m_unknownToWindows || m_refusedH264Profile != 0 || m_flvProblem != 0) return true;
     uint32_t kind = 0, result = 0;
     return EngineError(kind, result);
 }
@@ -430,6 +520,18 @@ std::wstring MediaPlayer::DescribeEngineError(uint32_t errorKind, uint32_t error
 }
 
 std::wstring MediaPlayer::FailureText(bool polish) const {
+    std::wstring text = PlaybackFailureText(polish);
+    if (m_conversionNoSpace) {
+        text += polish ? L" Za mało miejsca na dysku tymczasowym, aby go przekonwertować."
+                       : L" There is not enough space on the temporary drive to convert it.";
+    } else if (!m_conversionError.empty()) {
+        text += (polish ? L" Konwersja też się nie udała: " : L" Converting it failed too: ") + m_conversionError;
+    }
+    return text;
+}
+
+std::wstring MediaPlayer::PlaybackFailureText(bool polish) const {
+    if (m_unknownToWindows) return DescribeEngineError(4, 0xC00D36C4u, polish);     // (says: not this kind of file)
     if (m_refusedH264Profile != 0) {
         const std::wstring profile = MediaSniff::H264ProfileName(m_refusedH264Profile);
         return (polish ? L"Obraz H.264 w profilu " : L"H.264 video of the profile ") + profile +
@@ -506,9 +608,9 @@ uint8_t MediaPlayer::H264ProfileOfFile(const std::wstring& path) {
     return profile;
 }
 
-int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& resultFile) {
+int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& resultFile, bool convert) {
 #ifndef _WIN32
-    (void)listFile; (void)resultFile;
+    (void)listFile; (void)resultFile; (void)convert;
     return 2;       // (no media engine behind this class there)
 #else
     std::vector<uint8_t> listBytes;
@@ -538,12 +640,14 @@ int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& re
     MediaPlayer player;
     player.Initialize(nullptr);
     player.SetMuted(true);
+    if (convert && !MediaConvert::FindConverter()) write(L"(no ffmpeg.exe found)");
     int failed = 0;
     for (const std::wstring& path : paths) {
         write(L"B\t" + path);
         player.OpenAndPlay(path);
         std::wstring verdict = L"NOANSWER";
-        const ULONGLONG start = GetTickCount64();
+        std::wstring how;                       // "" or how the converted copy came about
+        ULONGLONG start = GetTickCount64();
         while (GetTickCount64() - start < 12000) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -551,12 +655,19 @@ int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& re
                 DispatchMessageW(&msg);
             }
             player.ContinueOpening();
+            if (convert && player.CanConvert()) player.StartConversion();
+            if (player.Converting() || (player.m_playingCopy && player.Failed())) {
+                start = GetTickCount64();       // (a conversion takes as long as it takes)
+                how = L"\tconverted";
+                Sleep(20);
+                continue;
+            }
             if (player.Failed()) {
                 uint32_t kind = 0, result = 0;
                 player.EngineError(kind, result);
                 wchar_t code[40];
                 swprintf_s(code, L"%u/0x%08X", kind, result);
-                const bool refused = player.m_refusedH264Profile != 0 || player.m_flvProblem != 0;
+                const bool refused = player.m_unknownToWindows || player.m_refusedH264Profile != 0 || player.m_flvProblem != 0;
                 verdict = std::wstring(L"FAILS\t") + (refused ? L"refused" : code) + L"\t" + player.FailureText(false);
                 break;
             }
@@ -566,7 +677,7 @@ int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& re
             if (player.GetCurrentTimeSec() > 0.25 && (video || !player.HasVideo())) {
                 wchar_t info[96];
                 swprintf_s(info, L"%s\t%ux%u\t%.2f s", video ? L"video" : L"audio", w, h, player.GetDurationSec());
-                verdict = std::wstring(L"PLAYS\t") + info;
+                verdict = std::wstring(L"PLAYS\t") + info + (player.m_playingCopy ? L"\trepacked" : how);
                 break;
             }
             Sleep(40);
@@ -576,6 +687,7 @@ int MediaPlayer::ProbeFiles(const std::wstring& listFile, const std::wstring& re
         player.CloseMedia();
     }
     player.Shutdown();
+    MediaConvert::CleanUp();
     write(L"D\t" + std::to_wstring(paths.size()) + L" files, " + std::to_wstring(failed) + L" not playing");
     CloseHandle(out);
     return 0;

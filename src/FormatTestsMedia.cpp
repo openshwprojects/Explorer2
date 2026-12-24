@@ -3,12 +3,15 @@
 // is reported as such instead of looking like a silent player.
 #include "SelfTestCommon.h"
 #include "FlvAsMp4.h"
+#include "MediaConvert.h"
 #include "MediaExtensions.h"
 #include "MediaPlayer.h"
 #include "MediaSniff.h"
 #include "PathUtils.h"
+#include "ToolProcess.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -118,6 +121,84 @@ void TestExtensions(TestCounter& tc) {
         restOk = restOk && !IsVideoExtension(ext) && !IsAudioExtension(ext);
     }
     tc.Record(restOk, L"Stage15.Media.Extensions_NotForThePlayer");
+    // ... except where ffmpeg can convert the first of them; the others stay what they are
+    const bool before = MediaConverterPresent().exchange(true);
+    bool withConverter = true;
+    for (const wchar_t* ext : { L".rm", L".rmvb", L".mxf", L".ogv", L".mpg", L".vob" }) withConverter = withConverter && IsVideoExtension(ext) && !IsAudioExtension(ext);
+    for (const wchar_t* ext : { L".ts", L".mts", L".asf", L".mod", L".amr", L".txt", L"" }) withConverter = withConverter && !IsVideoExtension(ext);
+    MediaConverterPresent() = before;
+    for (const wchar_t* ext : { L".rm", L".rmvb", L".mxf", L".ogv", L".ogm", L".dv" }) withConverter = withConverter && IsUnknownToWindows(ext) && IsConvertibleVideoExtension(ext);
+    for (const wchar_t* ext : { L".mp4", L".mkv", L".mpg", L".flv" }) withConverter = withConverter && !IsUnknownToWindows(ext);
+    tc.Record(withConverter && !before, L"Stage15.Media.Extensions_MoreWithAConverter");
+}
+
+// What ffmpeg is told and how its answers are read (MediaConvert.h). Its own work is not tested here: it is not part
+// of Explorer2, and may not be installed. `--probe-media-convert` does that.
+void TestConversionPlans(TestCounter& tc) {
+    using namespace MediaConvert;
+    const SourceInfo hdr = ParseSourceInfo(
+        "Input #0, matroska,webm, from 'a: Video: h264.mkv':\r\n"
+        "  Duration: 01:02:03.50, start: 0.000000, bitrate: 289 kb/s\r\n"
+        "  Stream #0:0(eng): Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 3840x2160 [SAR 1:1 DAR 16:9], 25 fps\r\n"
+        "  Stream #0:1(eng): Audio: dts (dca) (DTS), 48000 Hz, 5.1(side), fltp, 1536 kb/s (default)\r\n"
+        "  Stream #0:2: Audio: aac (LC), 48000 Hz, stereo, fltp\r\n");
+    tc.Record(hdr.hasVideo && hdr.hasAudio && hdr.videoCodec == "hevc" && hdr.pixelFormat == "yuv420p10le" && hdr.audioCodec == "dts" &&
+              hdr.width == 3840 && hdr.height == 2160 && hdr.highDynamicRange && hdr.durationSec > 3723.4 && hdr.durationSec < 3723.6 && !CanCopyVideo(hdr), L"Stage15.Media.Convert_ReadsDescription");
+    const SourceInfo h264 = ParseSourceInfo(
+        "  Duration: N/A, start: 0.000000\n"
+        "  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 320x240, 25 fps\n"
+        "  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp\n");
+    tc.Record(CanCopyVideo(h264) && h264.width == 320 && h264.height == 240 && h264.audioCodec == "aac" && h264.durationSec == 0.0, L"Stage15.Media.Convert_CopiesPlainH264");
+    const SourceInfo hi10 = ParseSourceInfo("  Stream #0:0: Video: h264 (High 10), yuv420p10le(progressive), 320x240\n");
+    const SourceInfo song = ParseSourceInfo("  Stream #0:0: Audio: ac3, 48000 Hz, stereo, fltp, 192 kb/s\n"
+                                            "  Stream #0:1: Video: mjpeg (Baseline), yuvj420p(pc), 500x500, 90k tbr (attached pic)\n");
+    tc.Record(!CanCopyVideo(hi10) && !song.hasVideo && song.hasAudio, L"Stage15.Media.Convert_TenBitAndCoverNotCopied");
+    const SourceInfo nothing = ParseSourceInfo("junk.mkv: Invalid data found when processing input\n");
+    tc.Record(!nothing.hasVideo && !nothing.hasAudio, L"Stage15.Media.Convert_NoMediaNoPlan");
+
+    using E = Encoder;
+    tc.Record(WaysToConvert(h264, true) == std::vector<Way>{ { E::Copy }, { E::X264 }, { E::MediaFoundation } } &&
+              WaysToConvert(h264, false) == std::vector<Way>{ { E::X264 }, { E::MediaFoundation } } &&
+              WaysToConvert(hdr, true) == std::vector<Way>{ { E::QuickSync, true }, { E::Nvenc, true }, { E::Amf, true }, { E::X264, true },
+                                                            { E::QuickSync }, { E::Nvenc }, { E::Amf }, { E::X264 }, { E::MediaFoundation } } &&
+              WaysToConvert(song, true) == std::vector<Way>{ { E::Copy } }, L"Stage15.Media.Convert_WaysInOrder");
+
+    // The source is never the target, and only local files may be opened
+    const auto pairIn = [](const std::vector<std::wstring>& a, const wchar_t* name, const wchar_t* value) {
+        for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i] == name && a[i + 1] == value) return true;
+        return false;
+    };
+    bool safe = true;
+    for (const Way& way : { Way{ E::Copy }, Way{ E::QuickSync, true }, Way{ E::Nvenc }, Way{ E::Amf }, Way{ E::X264, true }, Way{ E::MediaFoundation } }) {
+        const auto a = Arguments(L"-odd name.mkv", L"out.mp4", hdr, way);
+        size_t whitelist = 0, input = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i] == L"-protocol_whitelist") whitelist = i;
+            if (a[i] == L"-i") input = i;
+        }
+        safe = safe && pairIn(a, L"-protocol_whitelist", L"file") && whitelist < input && pairIn(a, L"-i", L"-odd name.mkv") &&
+               a.back() == L"out.mp4" && std::count(a.begin(), a.end(), L"-odd name.mkv") == 1;
+    }
+    tc.Record(safe, L"Stage15.Media.Convert_LocalFilesOnly");
+    tc.Record(pairIn(Arguments(L"a", L"b", h264, { E::Copy }), L"-c:a", L"copy") && pairIn(Arguments(L"a", L"b", hdr, { E::Copy }), L"-c:a", L"aac"),
+              L"Stage15.Media.Convert_SoundCopiedOnlyWhenAac");
+
+    const double at = ProgressSeconds("out_time=00:00:01.000000\nprogress=continue\nout_time=00:01:02.500000\nprogress=continue\nout_time=00:0");
+    tc.Record(at > 62.4 && at < 62.6 && ProgressSeconds("out_time=N/A\n") < 0.0 && ProgressSeconds("") < 0.0, L"Stage15.Media.Convert_Progress");
+
+    // Without a converter, and for a file that is not there, nothing starts
+    tc.Record(Start(L"C:\\no such folder\\film.rmvb", true) == nullptr, L"Stage15.Media.Convert_MissingFileNotStarted");
+
+#ifdef _WIN32
+    // A long run tells what it has printed so far
+    std::atomic<bool> stop{ false };
+    ToolProcess::Options opt;
+    opt.background = true;
+    size_t calls = 0, last = 0;
+    opt.onOutput = [&](const std::string& soFar) { ++calls; last = soFar.size(); };
+    const auto r = ToolProcess::Run(ToolProcess::GetEnv(L"SystemRoot") + L"\\System32\\cmd.exe", { L"/c", L"echo progress" }, opt, stop);
+    tc.Record(r.ok() && calls > 0 && last == r.out.size() && r.out.rfind("progress", 0) == 0, L"Stage15.Media.Convert_OutputWhileRunning");
+#endif
 }
 
 void TestH264Profiles(TestCounter& tc, const std::wstring& work) {
@@ -443,6 +524,16 @@ void TestPlayer(TestCounter& tc, const std::wstring& work) {
     const bool removed = DeleteFileW(flashMoved.c_str()) != FALSE || DeleteFileW(flashCopy.c_str()) != FALSE;
     tc.Record(removed, L"Stage15.Media.Player_FlashFileFreeAfterClosing");
 
+    // A kind of file Windows does not know at all: said at once, without asking its media engine
+    const std::wstring dv = work + L"\\camera.dv";
+    WriteBytes(dv, Bytes(64 * 1024, 0x1F));
+    player.OpenAndPlay(dv);
+    tc.Record(player.Failed() && !player.IsPlaying() && !player.FailureText(false).empty() && !player.CanConvert() && !player.Converting(),
+              L"Stage15.Media.Player_KindUnknownToWindowsNotTried", player.FailureText(false));
+    player.CloseMedia();
+    tc.Record(!player.Failed(), L"Stage15.Media.Player_NothingLeftAfterClosing");
+    DeleteFileW(dv.c_str());
+
     // Flash Video as it was before H.264 (Sorenson video, MP3 sound): named as what it is, not played
     player.OpenAndPlay(TestDataDir() + L"\\media\\flash_sorenson_mp3.flv");
     const bool oldSaid = waitFor([&] { return player.Failed(); });
@@ -464,6 +555,7 @@ void RunFormatTestsMedia(TestCounter& tc) {
     CreateDirectoryW(work.c_str(), nullptr);
 
     TestExtensions(tc);
+    TestConversionPlans(tc);
     TestH264Profiles(tc, work);
     TestFailureTexts(tc);
     TestFlvAsMp4(tc);

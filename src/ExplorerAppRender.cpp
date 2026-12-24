@@ -4156,10 +4156,12 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
     uint32_t imgOrigW = 0, imgOrigH = 0;
     float effectiveZoomPct = 100.0f;
 
-    if (isMediaItem && m_mediaPlayer.HasMedia() && m_mediaPlayer.Failed()) {
+    if (isMediaItem && m_mediaPlayer.HasMedia() && (m_mediaPlayer.Failed() || m_mediaPlayer.Converting())) {
         // The film or the song cannot be played here: the card says why and offers the program the system opens
-        // it with, instead of a player that shows nothing
+        // it with, instead of a player that shows nothing. Where ffmpeg is installed the card also offers a
+        // conversion, and shows how far it has got.
         const bool polish = (m_lang == Lang::PL);
+        const bool converting = m_mediaPlayer.Converting();
         const float cardW = std::min(560.0f, (canvasR.right - canvasR.left) - 32.0f);
         const float cardH = 176.0f;
         const float cx = (canvasR.left + canvasR.right) * 0.5f;
@@ -4167,27 +4169,48 @@ void ExplorerApp::DrawFullViewerCanvas(const D2D1_RECT_F& rect, bool includeFilm
         const D2D1_RECT_F cardR = D2D1::RectF(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f);
         m_solidBrush->SetColor(HexColor(0x232731));
         m_rt->FillRoundedRectangle(D2D1::RoundedRect(cardR, 8.0f, 8.0f), m_solidBrush);
-        m_solidBrush->SetColor(HexColor(0xE5A50A, 0.8f));
+        m_solidBrush->SetColor(converting ? HexColor(0x0078D7, 0.8f) : HexColor(0xE5A50A, 0.8f));
         m_rt->DrawRoundedRectangle(D2D1::RoundedRect(cardR, 8.0f, 8.0f), m_solidBrush, 1.2f);
 
         m_fmtCenterSmall->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        const std::wstring title = L"\x26A0   " + m_items[activeIdx].name;
+        const std::wstring title = (converting ? L"" : L"\x26A0   ") + m_items[activeIdx].name;
         m_solidBrush->SetColor(HexColor(0xECEFF4));
         DrawTextCached(title.c_str(), static_cast<UINT32>(title.size()), m_fmtCenterSmall,
                        D2D1::RectF(cardR.left + 16.0f, cardR.top + 14.0f, cardR.right - 16.0f, cardR.top + 48.0f), m_solidBrush);
-        const std::wstring reason = (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + m_mediaPlayer.FailureText(polish);
-        m_solidBrush->SetColor(HexColor(0xE5C07B));
+        const std::wstring reason = converting ? m_mediaPlayer.ConversionText(polish)
+                                               : (polish ? L"Nie można odtworzyć. " : L"Cannot be played. ") + m_mediaPlayer.FailureText(polish);
+        m_solidBrush->SetColor(converting ? HexColor(0xECEFF4) : HexColor(0xE5C07B));
         DrawTextCached(reason.c_str(), static_cast<UINT32>(reason.size()), m_fmtCenterSmall,
-                       D2D1::RectF(cardR.left + 16.0f, cardR.top + 50.0f, cardR.right - 16.0f, cardR.bottom - 54.0f), m_solidBrush);
+                       D2D1::RectF(cardR.left + 16.0f, cardR.top + 50.0f, cardR.right - 16.0f, cardR.bottom - (converting ? 78.0f : 54.0f)), m_solidBrush);
+        if (converting) {
+            const D2D1_RECT_F barR = D2D1::RectF(cardR.left + 32.0f, cardR.bottom - 68.0f, cardR.right - 32.0f, cardR.bottom - 62.0f);
+            m_solidBrush->SetColor(HexColor(0x3B4252));
+            m_rt->FillRoundedRectangle(D2D1::RoundedRect(barR, 3.0f, 3.0f), m_solidBrush);
+            const float done = std::clamp(m_mediaPlayer.ConversionFraction(), 0.0f, 1.0f);
+            m_solidBrush->SetColor(HexColor(0x0078D7));
+            m_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barR.left, barR.top, barR.left + (barR.right - barR.left) * done, barR.bottom), 3.0f, 3.0f), m_solidBrush);
+        }
 
+        // One button in the middle, or two side by side
+        const auto button = [&](int id, const wchar_t* label, float left, float width) {
+            const D2D1_RECT_F r = D2D1::RectF(left, cardR.bottom - 44.0f, left + width, cardR.bottom - 14.0f);
+            m_ribbonHits.push_back({ id, r });
+            m_solidBrush->SetColor(m_hoverRibbonBtn == id ? HexColor(0x0078D7) : HexColor(0x2B303C));
+            m_rt->FillRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), m_solidBrush);
+            m_solidBrush->SetColor(HexColor(0xFEFEFE));
+            DrawTextCached(label, static_cast<UINT32>(wcslen(label)), m_fmtCenterSmall, r, m_solidBrush);
+        };
+        const wchar_t* const openLabel = polish ? L"Otwórz w programie domyślnym" : L"Open in the default program";
         const float btnW = std::min(250.0f, cardW - 32.0f);
-        const D2D1_RECT_F openBtnR = D2D1::RectF(cx - btnW * 0.5f, cardR.bottom - 44.0f, cx + btnW * 0.5f, cardR.bottom - 14.0f);
-        m_ribbonHits.push_back({ CMD_MEDIA_OPEN_EXTERNAL, openBtnR });
-        m_solidBrush->SetColor(m_hoverRibbonBtn == CMD_MEDIA_OPEN_EXTERNAL ? HexColor(0x0078D7) : HexColor(0x2B303C));
-        m_rt->FillRoundedRectangle(D2D1::RoundedRect(openBtnR, 4.0f, 4.0f), m_solidBrush);
-        m_solidBrush->SetColor(HexColor(0xFEFEFE));
-        const std::wstring openLabel = polish ? L"Otwórz w programie domyślnym" : L"Open in the default program";
-        DrawTextCached(openLabel.c_str(), static_cast<UINT32>(openLabel.size()), m_fmtCenterSmall, openBtnR, m_solidBrush);
+        if (converting) {
+            button(CMD_MEDIA_CONVERT_CANCEL, polish ? L"Anuluj" : L"Cancel", cx - btnW * 0.5f, btnW);
+        } else if (m_mediaPlayer.CanConvert()) {
+            const float half = std::min(250.0f, (cardW - 44.0f) * 0.5f);
+            button(CMD_MEDIA_CONVERT, polish ? L"Przekonwertuj i odtwórz" : L"Convert and play", cx - 6.0f - half, half);
+            button(CMD_MEDIA_OPEN_EXTERNAL, openLabel, cx + 6.0f, half);
+        } else {
+            button(CMD_MEDIA_OPEN_EXTERNAL, openLabel, cx - btnW * 0.5f, btnW);
+        }
         m_mediaSeekBarRect = {};
     } else if (isMediaItem && m_mediaPlayer.HasMedia()) {
         float transportH = 52.0f;

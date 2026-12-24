@@ -35,6 +35,7 @@ constexpr UINT WM_APP_UPDATE_INFO         = WM_APP + 116;   // lParam = heap std
 constexpr UINT WM_APP_VOLUME_MOUNTED      = WM_APP + 117;   // lParam = heap VolumeMountResult*: a volume was mounted, or not
 constexpr UINT WM_APP_DRAG_HANDOFF        = WM_APP + 118;   // a drag of items lost the mouse with the button held: go on as an OLE drag
 constexpr UINT WM_APP_MEMORY_CLOSED       = WM_APP + 119;   // lParam = heap MemoryCloseResult*: a program chosen in the memory menu was closed, or not
+constexpr UINT WM_APP_CONVERTER_FOUND     = WM_APP + 120;   // ffmpeg.exe is there: more kinds of film can be played (MediaConvert.h)
 
 enum class ViewMode : int {
     Details = 0,         // Szczegóły (table with columns)

@@ -256,7 +256,9 @@ private:
         HBTN_COPY_TRIGGERS = 20,
         HBTN_PAGE_PREV = 21,
         HBTN_PAGE_NEXT = 22,
-        HBTN_MEDIA_OPEN_EXTERNAL = 23
+        HBTN_MEDIA_OPEN_EXTERNAL = 23,
+        HBTN_MEDIA_CONVERT = 24,
+        HBTN_MEDIA_CONVERT_CANCEL = 25
     };
 
     struct HeaderHit {

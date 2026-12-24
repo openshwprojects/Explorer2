@@ -106,6 +106,7 @@ add_library(e2_viewers_tests_obj OBJECT
     ${E2_SRC}/PdfViewer.cpp
     ${E2_HAL_SRC}/PdfHal.cpp
     ${E2_SRC}/MediaPlayer.cpp
+    ${E2_SRC}/MediaConvert.cpp
     ${E2_SRC}/ToolProcess.cpp
     ${E2_SRC}/GitIntegration.cpp
     ${E2_SRC}/SvnWorkingCopy.cpp

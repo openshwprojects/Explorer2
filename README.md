@@ -35,6 +35,12 @@ Pre-built Windows x64 binaries (Setup installer, standalone `.exe`, portable `.z
   Flash Video (`.flv`) with H.264 video. A file it cannot play (HEVC, AV1, MPEG-2 or 10-bit H.264 inside,
   Flash Video with Sorenson or VP6 video) is not shown as an empty player: a card says why and offers to open it
   in the default program
+- With [ffmpeg](https://ffmpeg.org) installed (`ffmpeg.exe` in PATH or next to `Explorer2.exe`; it is not part of
+  Explorer2) those files play too, and so do RealMedia (`.rm`, `.rmvb`), MXF, Ogg video, MPEG (`.mpg`, `.vob`), WTV and
+  DV. Explorer2 has ffmpeg make an MP4 copy in the temporary folder, plays that, and deletes it when it closes; the
+  original is only read. The viewer starts this by itself, the preview pane offers a button. H.264 video is only
+  repacked, which takes seconds; anything else is converted (to at most 1920x1080, with the encoder of the graphics
+  card when it has one), which takes many minutes for a long film
 - The viewer turns a picture by 90° and crops it, and saves the result into the file (or, for a crop, into a copy
   next to it). Photos are shown upright, the way their EXIF orientation says (see [Things to know](#things-to-know))
 - A Settings tab with the language, the text size, the theme, how pictures and films open, and which ribbon tabs

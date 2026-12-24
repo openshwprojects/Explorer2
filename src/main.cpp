@@ -90,15 +90,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     }
 
     // Player diagnostics: `Explorer2.exe --probe-media <listFile> <resultFile>` opens every file of the list with
-    // the built-in player and records whether it plays, fails (and why) or gets no answer
+    // the built-in player and records whether it plays, fails (and why) or gets no answer. With --probe-media-convert
+    // a file that fails is converted with ffmpeg (when it is installed) and tried again, as the viewer does.
     if (lpCmdLine && wcsstr(lpCmdLine, L"--probe-media")) {
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(lpCmdLine, &argc);
         int code = 2;
         if (argv) {
             for (int i = 0; i + 2 < argc; ++i) {
-                if (wcscmp(argv[i], L"--probe-media") == 0) {
-                    code = Explorer2::MediaPlayer::ProbeFiles(argv[i + 1], argv[i + 2]);
+                const bool convert = wcscmp(argv[i], L"--probe-media-convert") == 0;
+                if (convert || wcscmp(argv[i], L"--probe-media") == 0) {
+                    code = Explorer2::MediaPlayer::ProbeFiles(argv[i + 1], argv[i + 2], convert);
                     break;
                 }
             }

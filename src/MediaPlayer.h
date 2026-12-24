@@ -1,4 +1,5 @@
 #pragma once
+#include "MediaConvert.h"
 #include "Types.h"
 #include <d2d1.h>
 #include <wincodec.h>
@@ -38,13 +39,25 @@ public:
     // decoder for, or no reader, fails here instead of showing an empty player.
     bool Failed() const;
     std::wstring FailureText(bool polish) const;
+
+    // A film that failed can be converted when ffmpeg.exe is there (MediaConvert.h); the converted copy then plays in
+    // its place, still under the path of the original. ContinueOpening() follows the conversion. CloseMedia() ends it.
+    bool CanConvert() const;
+    bool WantsConversion() const { return !m_conversionCancelled && CanConvert(); }     // nobody has said no yet
+    bool StartConversion();
+    void CancelConversion();
+    bool Converting() const { return m_conversion != nullptr; }
+    float ConversionFraction() const;                   // 0..1, negative while it is not known
+    std::wstring ConversionText(bool polish) const;
+
     // The same for an error the engine reports (MF_MEDIA_ENGINE_ERR and its HRESULT)
     static std::wstring DescribeEngineError(uint32_t errorKind, uint32_t errorResult, bool polish);
     // profile_idc of the H.264 video of an MP4 family or Matroska file; 0 when it has none or cannot be told
     static uint8_t H264ProfileOfFile(const std::wstring& path);
     // `Explorer2.exe --probe-media <listFile> <resultFile>`: opens every file of the list with this player and
     // writes what became of it (plays / fails and why / no answer), one line per file. Returns the process exit code.
-    static int ProbeFiles(const std::wstring& listFile, const std::wstring& resultFile);
+    // `convert` (--probe-media-convert): a file that fails is converted with ffmpeg and tried again.
+    static int ProbeFiles(const std::wstring& listFile, const std::wstring& resultFile, bool convert);
 
     double GetCurrentTimeSec() const;
     double GetDurationSec() const;
@@ -62,6 +75,11 @@ public:
 private:
     void RecreateEngine();
     void ApplyVolume();
+    // Hands a file on disk to the engine: from memory when it is small enough
+    void GiveToEngine(const std::wstring& file);
+    bool BeginConversion(bool allowCopy);
+    bool ContinueConversion();
+    std::wstring PlaybackFailureText(bool polish) const;    // without what became of a conversion
     // The error the engine holds for the file it has now; false while it has none
     bool EngineError(uint32_t& errorKind, uint32_t& errorResult) const;
 
@@ -70,12 +88,21 @@ private:
     HWND m_notifyHwnd = nullptr;
     bool m_mfInitialized = false;
     std::wstring m_currentPath;
+    bool m_unknownToWindows = false;    // the file was not given to the engine: Windows has no reader for its kind
     uint8_t m_refusedH264Profile = 0;   // the file was not given to the engine: its H.264 profile would hang it
     // A Flash Video file that cannot be played: the FLV CodecID of its video (Windows has no decoder for it), or
     // -1 when it holds no H.264 video at all; 0 while there is nothing to say
     int m_flvProblem = 0;
     struct FlvPreparation;
     std::shared_ptr<FlvPreparation> m_flvPreparation;   // the file being indexed, until ContinueOpening takes it
+
+    std::shared_ptr<MediaConvert::Job> m_conversion;    // running, until ContinueOpening takes its result
+    int m_conversionPercentShown = -1;
+    bool m_conversionOver = false;                      // it was tried: there is no second time for this file
+    bool m_conversionCancelled = false;
+    bool m_playingCopy = false;                         // what plays has the original's own video, only repacked
+    bool m_conversionNoSpace = false;
+    std::wstring m_conversionError;                     // what ffmpeg said when it failed
 
     Microsoft::WRL::ComPtr<IMFMediaEngine> m_engine;
     Microsoft::WRL::ComPtr<IMFMediaEngineEx> m_engineEx;
