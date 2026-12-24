@@ -1756,11 +1756,11 @@ def gen_domain_pentax_olympus_fuji(out_dir: _DomainSampleRouter) -> None:
     in the maker note, 14 bits) and two Fujifilm cameras (Bayer in 14 packed bits, X-Trans in words; both upright)."""
     gains = (500 / 256, 1.0, 420 / 256)
 
-    def head(magic, order, make, model, raw, note, size):
+    def head(magic, order, make, model, raw, note, size, exif=()):
         out = bytearray(size)
         first = [(271, 2, make + b"\0"), (272, 2, model + b"\0"), (274, 3, (1,)), (34665, 4, (512,))] + raw
-        note_at = 512 + 2 + 12 + 4
-        for at, part in ((0, magic + struct.pack(order + "I", 8) + _camera_ifd(first, 8, order)), (512, _camera_ifd([(37500, 7, note(note_at))], 512, order))):
+        note_at = 512 + 2 + 12 + 12 * len(exif) + 4
+        for at, part in ((0, magic + struct.pack(order + "I", 8) + _camera_ifd(first, 8, order)), (512, _camera_ifd([(37500, 7, note(note_at)), *exif], 512, order))):
             out[at:at + len(part)] = part
         assert len(out) == size
         return bytes(out)
@@ -1796,8 +1796,8 @@ def gen_domain_pentax_olympus_fuji(out_dir: _DomainSampleRouter) -> None:
 
     (out_dir / "pentax_huffman.pef").write_bytes(head(b"MM\0*", ">", b"PENTAX Corporation", b"PENTAX K10D", raw_tags(106, 70, 12, 65535, 1024, len(data)), pentax_note, 1024) + data)
 
-    # Olympus, 14 bits
-    rows = _camera_scene(104, 72, gains, 1024, 16383, 4, 2)
+    # Olympus, 14 bits; the sensor data are called a grey picture, their colours stand in the Exif part
+    rows = _camera_scene(104, 72, gains, 1024, 16383, 4, 2, (1, 0, 2, 1))
     constants = {0x640: 0, 0x641: 5, 0x642: 0, 0x643: 2, 0x644: 5, 0x645: 4, 0x646: 3, 0x647: 2, 0x648: 3, 0x649: 4, 0x650: 7, 0x651: 15, 0x652: 12, 0x653: 5}
     out = []
     for y, row in enumerate(rows):
@@ -1829,7 +1829,8 @@ def gen_domain_pentax_olympus_fuji(out_dir: _DomainSampleRouter) -> None:
         inner = [(0x100, 3, (500, 420)), (0x600, 3, (256,) * 4), (0x611, 3, (14, 0)), (0x612, 3, (4,)), (0x613, 3, (2,)), (0x614, 4, (96,)), (0x615, 4, (64,))]
         return b"OLYMPUS\0II\3\0" + _camera_ifd([(0x2040, 4, (64,))], 12).ljust(52, b"\0") + _camera_ifd(inner + [(k, 3, (v,)) for k, v in constants.items()], 64)
 
-    (out_dir / "olympus_adaptive_14bit.orf").write_bytes(head(b"IIRO", "<", b"OM Digital Solutions", b"OM-1MarkII", raw_tags(104, 72, 16, 1, 1024, len(data)), olympus_note, 1024) + data)
+    tags = [(262, 3, (1,)) if t[0] == 262 else t for t in raw_tags(104, 72, 16, 1, 1024, len(data)) if t[0] < 0x828D]
+    (out_dir / "olympus_adaptive_14bit.orf").write_bytes(head(b"IIRO", "<", b"OM Digital Solutions", b"OM-1MarkII", tags, olympus_note, 1024, [(0xA302, 7, struct.pack("<2H4B", 2, 2, 1, 0, 2, 1))]) + data)
 
     # Fujifilm: big-endian head, list of facts, and the samples behind a small TIFF directory
     def fuji(name, model, rows, bits, crop, layout, pattern=None):

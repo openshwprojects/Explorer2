@@ -3756,7 +3756,6 @@ inline bool ParseTiffRawIfds(
         }
 
         RawIfdDesc d;
-        bool sawPhotometric = false;
         std::vector<uint32_t> tmpU32;
         std::vector<float> tmpF32;
 
@@ -3791,7 +3790,6 @@ inline bool ParseTiffRawIfds(
                 case 0x0106: // PhotometricInterpretation
                     if (ReadTiffU32Values(data, size, ent, be, tmpU32, 1)) {
                         d.photometric = static_cast<uint16_t>(tmpU32[0]);
-                        sawPhotometric = true;
                     }
                     break;
                 case 0x0111: // StripOffsets
@@ -3979,8 +3977,8 @@ inline bool ParseTiffRawIfds(
             }
         }
 
-        if (!sawPhotometric && (magic == 0x4F52 || magic == 0x5352) && d.spp == 1 && d.bps >= 10) {
-            d.photometric = 32803; // Olympus ORF sensor IFDs may omit explicit CFA PhotometricInterpretation
+        if (isOlympus && d.spp == 1 && d.bps >= 10) {
+            d.photometric = 32803; // Olympus calls its sensor data a grey picture, or does not say what they are
         }
 
         // Panasonic: the size stands in tags of its own; the first cameras name the data only as a strip
@@ -4024,6 +4022,11 @@ inline bool ParseTiffRawIfds(
 
     for (auto& c : candidates) {
         if (c.orientation == 0) c.orientation = globalOrientation;
+        if (c.cfaPattern.empty() && !exifCfaPattern.empty()) {
+            c.cfaRows = exifCfaRows;
+            c.cfaCols = exifCfaCols;
+            c.cfaPattern = exifCfaPattern;
+        }
         if (c.panasonic && !c.hasNeutral) {
             const float* wb = panaMeta.wb;
             const float old[3] = { panaMeta.oldWb[0], 256.0f, panaMeta.oldWb[1] };
@@ -4086,11 +4089,6 @@ inline bool ParseTiffRawIfds(
         if (!c.hasCamCal1 && globalHasCc1) {
             c.hasCamCal1 = true;
             for (int k = 0; k < 9; ++k) c.camCal1[k] = globalCc1[k];
-        }
-        if (c.cfaPattern.empty() && !exifCfaPattern.empty()) {
-            c.cfaRows = exifCfaRows;
-            c.cfaCols = exifCfaCols;
-            c.cfaPattern = exifCfaPattern;
         }
     }
 
