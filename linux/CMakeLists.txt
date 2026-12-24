@@ -131,6 +131,7 @@ add_library(e2_viewers_tests_obj OBJECT
     ${E2_SRC}/FormatTestsDocsGameLoc.cpp
     ${E2_SRC}/FormatTestsDocsSubPcapTracker.cpp
     ${E2_SRC}/FormatTestsDocsAndroidAudioSys.cpp
+    ${E2_SRC}/FormatTestsDocsCaptionsAudio.cpp
     ${E2_SRC}/FormatTestsArchives.cpp
     ${E2_SRC}/FormatTestsArchivesSystemPak.cpp
     ${E2_SRC}/FormatTestsArchivesRetroEngine.cpp

@@ -72,6 +72,7 @@ Domain-organized sample files live in semantic subdirectories matching `src/form
 - [`tools/generate_samples_eda_waveforms.py`](../tools/generate_samples_eda_waveforms.py)
 - [`tools/generate_samples_archives.py`](../tools/generate_samples_archives.py)
 - [`tools/generate_samples_docs_data.py`](../tools/generate_samples_docs_data.py)
+- [`tools/generate_samples_captions_audio.py`](../tools/generate_samples_captions_audio.py)
 
 `archives/arj32_made_by_arj.arj` was packed with the ARJ32 3.10 program from text written for the
 test, so it shows what a genuine ARJ header looks like. `archives/deflate64_made_by_7zip.zip` and
@@ -86,6 +87,13 @@ as no current program writes RAR 2.0; WinRAR unpacks it to the same files. `arch
 sources of `acefile`, as WinACE is no longer sold; no file packed by WinACE itself was at hand.
 `archives/lha_rare_methods.lzh` comes from [`tools/generate_samples_lha.py`](../tools/generate_samples_lha.py);
 WinRAR unpacks its `-lh2-` file to the same bytes, but knows none of the other three methods.
+
+`archives/release_notes.txt.lzma`, `archives/source_tree.tlz`, `archives/release_notes.txt.lz` (two members) and
+`archives/source_tree.tar.lz` hold LZMA streams packed by liblzma (through Python) from texts written for the test; the
+lzip header and trailer around them are written by the script. `audio/lossless_album_track.ape`,
+`audio/sacd_stereo_dsd64.dsf`, `audio/field_recording.tta`, `audio/voice_memo.amr` and `audio/wideband_call.awb` have
+correct headers, frame tables and tags around placeholder bytes instead of sound: the readers list what such a file
+says about itself and do not decode it.
 
 `data/hdf5_indexes_and_packings.h5`, `data/hdf5_oldest_layout.h5`, `data/hdf5_shared_messages.h5` and
 `data/hdf5_types_and_attributes.h5` were written by the HDF5 library 1.14.4 from generated numbers and texts.

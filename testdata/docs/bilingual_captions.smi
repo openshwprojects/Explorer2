@@ -1,0 +1,18 @@
+<SAMI>
+<HEAD>
+<TITLE>Lighthouse Keeper</TITLE>
+<STYLE TYPE="text/css">
+<!--
+P { font-family: Arial; color: white; }
+.ENUSCC { Name: English; lang: en-US; }
+.PLPLCC { Name: Polski; lang: pl-PL; }
+-->
+</STYLE>
+</HEAD>
+<BODY>
+<SYNC Start=1000><P Class=ENUSCC>The lamp is lit at dusk.<P Class=PLPLCC>Lamp&#281; zapala si&#281; o zmierzchu.
+<SYNC Start=3500><P Class=ENUSCC>&nbsp;<P Class=PLPLCC>&nbsp;
+<SYNC Start=5000><P Class=ENUSCC>Ships pass<br>far below.
+<SYNC Start=8200><P Class=ENUSCC>&nbsp;
+</BODY>
+</SAMI>

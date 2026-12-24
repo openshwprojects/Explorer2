@@ -5479,6 +5479,7 @@ void RunFormatTestsDocs(TestCounter& tc) {
     tmp.Cleanup();
     RunFormatTestsDocsAnalyticsForensics(tc);
     RunFormatTestsDocsGameLoc(tc);
+    RunFormatTestsDocsCaptionsAudio(tc);
 }
 
 } // namespace Explorer2::SelfTestSuite

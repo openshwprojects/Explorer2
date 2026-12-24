@@ -62,6 +62,7 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc);           // FormatTestsEdaVlsi
 void RunFormatTestsEdaWaveformsBus(TestCounter& tc);       // FormatTestsEdaWaveformsBus.cpp
 void RunFormatTestsDocsAnalyticsForensics(TestCounter& tc);// FormatTestsDocsAnalyticsForensics.cpp
 void RunFormatTestsDocsGameLoc(TestCounter& tc);           // FormatTestsDocsGameLoc.cpp
+void RunFormatTestsDocsCaptionsAudio(TestCounter& tc);     // FormatTestsDocsCaptionsAudio.cpp
 void RunFormatTestsArchivesSystemPak(TestCounter& tc);     // FormatTestsArchivesSystemPak.cpp
 
 } // namespace Explorer2::SelfTestSuite

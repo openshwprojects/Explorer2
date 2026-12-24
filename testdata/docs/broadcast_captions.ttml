@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter"
+    xmlns:tts="http://www.w3.org/ns/ttml#styling" xml:lang="en" ttp:frameRate="25">
+  <head>
+    <metadata><ttm:title xmlns:ttm="http://www.w3.org/ns/ttml#metadata">Harbour Documentary</ttm:title></metadata>
+    <styling><style xml:id="s1" tts:color="white" tts:fontSize="100%"/></styling>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:01.000" end="00:00:03.500" style="s1">The harbour wakes before dawn.</p>
+      <p begin="00:00:04:00" end="00:00:06:12">Boats leave<br/>with the <span tts:fontStyle="italic">tide</span>.</p>
+      <p begin="7.5s" dur="2s">Gulls follow &amp; wait.</p>
+      <p begin="250f" end="300f">Nets come up full.</p>
+    </div>
+  </body>
+</tt>
