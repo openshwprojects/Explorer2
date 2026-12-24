@@ -1410,7 +1410,7 @@ def _camera_ifd(tags, at, order="<"):
     base = at + 2 + 12 * len(tags) + 4
     for tag, kind, v in sorted(tags):
         d = v if isinstance(v, bytes) else struct.pack(order + "%d%s" % (len(v), {1: "B", 3: "H", 4: "I", 8: "h"}[kind]), *v)
-        head += struct.pack(order + "HHI", tag, kind, len(v))
+        head += struct.pack(order + "HHI", tag, kind, len(v) // (8 if kind == 5 else 1))
         if len(d) <= 4:
             head += d.ljust(4, b"\0")
         else:
@@ -1683,11 +1683,79 @@ def gen_domain_panasonic_rw2(out_dir: _DomainSampleRouter) -> None:
         (0x48, 7, many("H", [64, 64], 12))])
 
 
+def gen_domain_nikon_nef(out_dir: _DomainSampleRouter) -> None:
+    """The camera scene as a Nikon packs it: lossless, lossy with a value curve and codes that change at a row, and plain 14 bits."""
+    w, h, gains = 96, 64, (500 / 256, 1.0, 420 / 256)
+    trees = {0: ([0, 1, 5, 1, 1, 1, 1, 1, 1, 2], [5, 4, 3, 6, 2, 7, 1, 0, 8, 9, 11, 10, 12]),
+             1: ([0, 1, 5, 1, 1, 1, 1, 1, 1, 2], [0x39, 0x5A, 0x38, 0x27, 0x16, 5, 4, 3, 2, 1, 0, 11, 12]),
+             5: ([0, 1, 4, 2, 2, 3, 1, 2], [7, 6, 8, 5, 9, 4, 10, 3, 11, 12, 2, 0, 1, 13, 14])}
+
+    def codes(which):
+        table, code, k = {}, 0, 0
+        for l, n in enumerate(trees[which][0]):
+            for _ in range(n):
+                if k < len(trees[which][1]):
+                    table[trees[which][1][k] & 15] = (code, l + 1, trees[which][1][k] >> 4)
+                code, k = code + 1, k + 1
+            code <<= 1
+        return table
+
+    def pack(rows, tree, start, split=0):
+        table, first, out = codes(tree), [[start, start], [start, start]], []
+        for y, row in enumerate(rows):
+            if split and y == split:
+                table = codes(tree + 1)
+            pred = [0, 0]
+            for x, a in enumerate(row):
+                p = first[y & 1][x] if x < 2 else pred[x & 1]
+                d = a - p
+                n = abs(d).bit_length()
+                code, l, cut = table[n]
+                out.append((code, l))
+                if cut:                                # only the upper bits of the difference
+                    half = 1 << (n - cut - 1)
+                    v = min(2 * half - 1, max(half, d >> cut)) if d > 0 else min(half - 1, max(0, (d + (1 << n)) >> cut))
+                    out.append((v, n - cut))
+                    d = (((v << 1) + 1) << cut >> 1) - (0 if d > 0 else 1 << n)
+                else:
+                    out.append(_camera_diff(d))
+                pred[x & 1] = p + d
+                if x < 2:
+                    first[y & 1][x] = p + d
+        return _camera_bits(out, "0") + bytes(4)
+
+    def write(name, model, data, compression, bits, black, kind, table, order=">"):
+        note = [(1, 7, b"0211"), (0x0C, 5, struct.pack(order + "8I", 500, 256, 420, 256, 256, 256, 256, 256)), (0x3D, 3, (black,) * 4), (0x93, 3, (kind,)), (0x96, 7, table)]
+        mark = b"MM\0*" if order == ">" else b"II*\0"
+        note = b"Nikon\0\x02\x11\0\0" + mark + struct.pack(order + "I", 8) + _camera_ifd(note, 8, order)
+        raw = [(254, 4, (0,)), (256, 4, (w,)), (257, 4, (h,)), (258, 3, (bits,)), (259, 3, (compression,)), (262, 3, (32803,)), (273, 4, (2048,)),
+               (277, 3, (1,)), (278, 4, (h,)), (279, 4, (len(data),)), (284, 3, (1,)), (0x828D, 3, (2, 2)), (0x828E, 1, (0, 1, 1, 2))]
+        first = [(254, 4, (1,)), (271, 2, b"NIKON CORPORATION\0"), (272, 2, model + b"\0"), (274, 3, (1,)), (330, 4, (256,)), (34665, 4, (512,))]
+        out = bytearray(2048)
+        for at, part in ((0, mark + struct.pack(order + "I", 8) + _camera_ifd(first, 8, order)), (256, _camera_ifd(raw, 256, order)), (512, _camera_ifd([(37500, 7, note)], 512, order))):
+            out[at:at + len(part)] = part
+        assert len(out) == 2048
+        (out_dir / name).write_bytes(bytes(out) + data)
+
+    fourteen = _camera_scene(w, h, gains, 600, 16383)
+    write("nikon_lossless_huffman.nef", b"NIKON D750", pack(fourteen, 5, 8192), 34713, 14, 600, 3, b"\x46\x30" + struct.pack(">4H", *(8192,) * 4) + bytes(10))
+    plain = b"".join(sum(v << 14 * i for i, v in enumerate(row)).to_bytes(168, "little") + bytes(8) for row in fourteen)
+    write("nikon_packed_14bit.nef", b"NIKON Z 6", plain, 34713, 14, 600, 10, bytes(16), "<")
+
+    # The values of the lossy kind go through a curve given by 257 points, every 16th of 4096
+    points = [round((i / 256) ** 2 * 4095) for i in range(257)]
+    curve = [(points[i >> 4] * (16 - i % 16) + points[(i >> 4) + 1] * (i % 16)) // 16 for i in range(4096)]
+    twelve = _camera_scene(w, h, gains, 150, 4095)
+    near = {v: min(range(4096), key=lambda i: abs(curve[i] - v)) for v in {a for row in twelve for a in row}}
+    table = (b"\x44\x20" + struct.pack(">5H", 512, 512, 512, 512, 257) + struct.pack(">257H", *points)).ljust(562, b"\0") + struct.pack(">H", 40)
+    write("nikon_lossy_curve.nef", b"NIKON D90", pack([[near[a] for a in row] for row in twelve], 0, 512, 40), 34713, 12, 600, 4, table)
+
+
 def _run_consolidated_domain_samples(td_root: Path) -> None:
 
-    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw', 'panasonic_12bit_blocks.rw2': 'raw', 'panasonic_14bit_steps.rw2': 'raw', 'panasonic_huffman_strips.rw2': 'raw'})
+    router = _DomainSampleRouter(td_root, {'ps2_hud_icon.tm2': 'images', 'wii_banner_cmpr.tpl': 'images', 'windwaker_rupee.bti': 'images', 'psp_xmb_icon.gim': 'images', 'alice_vorpal_blade.ftx': 'images', 'heretic2_mana_rune.m8': 'images', 'sof_hud_crosshair.m32': 'images', 'sonic_ring_gc.gvr': 'images', 'brawl_emblem.tex0': 'images', '3ds_badge_morton.bclim': 'images', 'wiiu_banner_icon.bflim': 'images', 'nolf_crate_wall.dtx': 'images', 'sin_sec_panel.swl': 'images', 'nfs_car_decal.fsh': 'images', 'mgs2_codec_icon.ctxr': 'images', 'cod4_reticle.iwi': 'images', 'hud_pixel_font.bmf': 'images', 'sony_arw2_tone_curve.arw': 'raw', 'sony_arw1_huffman.arw': 'raw', 'sony_packed_12bit.arw': 'raw', 'sony_lossless_tiles.arw': 'raw', 'panasonic_12bit_blocks.rw2': 'raw', 'panasonic_14bit_steps.rw2': 'raw', 'panasonic_huffman_strips.rw2': 'raw', 'nikon_lossless_huffman.nef': 'raw', 'nikon_packed_14bit.nef': 'raw', 'nikon_lossy_curve.nef': 'raw'})
 
-    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw, gen_domain_panasonic_rw2]:
+    for fn in [gen_domain_ps2_tm2, gen_domain_nintendo_tpl, gen_domain_nintendo_bti, gen_domain_psp_gim, gen_domain_ubertools_ftx, gen_domain_heretic2_m8, gen_domain_heretic2_m32, gen_domain_sega_gvr, gen_domain_tex0, gen_domain_bclim, gen_domain_bflim, gen_domain_dtx, gen_domain_swl, gen_domain_fsh, gen_domain_ctxr, gen_domain_iwi, gen_domain_bmf, gen_domain_sony_arw, gen_domain_panasonic_rw2, gen_domain_nikon_nef]:
 
         fn(router)
 

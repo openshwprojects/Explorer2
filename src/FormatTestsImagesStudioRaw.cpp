@@ -1368,10 +1368,9 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
     // 10. Camera RAW Sensor Unpackers & Color Matrices (.cr3, .arw, .nef, .rw2, .dng)
     // ========================================================================
     {
-        ExtendedImageInfo cr3Info, arwInfo, nefInfo, dngInfo;
+        ExtendedImageInfo cr3Info, arwInfo, dngInfo;
         bool okCr3 = ImageFormatLoader::DecodeImageFile(rawDir + L"\\canon_craw_cmp1_sensor.cr3", 0, cr3Info);
         bool okArw = ImageFormatLoader::DecodeImageFile(rawDir + L"\\sony_arw2_delta_cfa.arw", 0, arwInfo);
-        bool okNef = ImageFormatLoader::DecodeImageFile(rawDir + L"\\nikon_lossless_huffman.nef", 0, nefInfo);
         bool okDng = ImageFormatLoader::DecodeImageFile(rawDir + L"\\adobe_colormatrix_quad.dng", 0, dngInfo);
 
         bool cr3Ok = okCr3 && cr3Info.valid && cr3Info.width == 16 && cr3Info.height == 16 &&
@@ -1386,14 +1385,7 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
                      arwInfo.bgraPixels[(4 * 32 + 4) * 4 + 2] < 85 &&
                      arwInfo.bgraPixels[(4 * 32 + 24) * 4 + 2] > 215 &&
                      arwInfo.bgraPixels[(4 * 32 + 24) * 4 + 0] < 85;
-        bool nefOk = okNef && nefInfo.valid && nefInfo.width == 16 && nefInfo.height == 16 &&
-                     nefInfo.bgraPixels[(3 * 16 + 8) * 4 + 2] > 210 &&
-                     nefInfo.bgraPixels[(3 * 16 + 8) * 4 + 0] > 205 &&
-                     nefInfo.bgraPixels[(3 * 16 + 8) * 4 + 1] < 85 &&
-                     nefInfo.bgraPixels[(12 * 16 + 8) * 4 + 1] > 210 &&
-                     nefInfo.bgraPixels[(12 * 16 + 8) * 4 + 2] < 95;
-        tc.Record(arwOk && nefOk && HashBgraBytes(arwInfo.bgraPixels) != HashBgraBytes(nefInfo.bgraPixels),
-                  L"Stage15.Images.CameraRaw_SampleSonyArw2AndNikonHuffman");
+        tc.Record(arwOk, L"Stage15.Images.CameraRaw_SampleSonyArw2");
 
         bool dngOk = okDng && dngInfo.valid && dngInfo.width == 16 && dngInfo.height == 16 &&
                      dngInfo.bgraPixels[(4 * 16 + 3) * 4 + 2] > 220 &&
@@ -1408,7 +1400,8 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             { 0, 203, 89, 89 }, { 1, 89, 188, 108 }, { 2, 89, 108, 203 }, { 3, 203, 196, 89 }, { 6, 149, 149, 149 },
             { 10, 218, 218, 218 }, { 12, 118, 118, 118 }, { 13, 243, 243, 243 }, { 17, 39, 39, 39 }, { 22, 89, 89, 89 } };
         for (const wchar_t* file : { L"sony_arw2_tone_curve.arw", L"sony_arw1_huffman.arw", L"sony_packed_12bit.arw", L"sony_lossless_tiles.arw",
-                                     L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2" }) {
+                                     L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2",
+                                     L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef", L"nikon_packed_14bit.nef" }) {
             ExtendedImageInfo info;
             int worst = 999;
             if (ImageFormatLoader::DecodeImageFile(rawDir + L"\\" + file, 0, info) && info.valid && info.width == 96 && info.height == 64) {
@@ -1429,12 +1422,13 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
         }
 
         {
-            // Nor must a cut Panasonic file: each packing ends with missing samples
-            for (const wchar_t* file : { L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2" }) {
+            // Nor must a cut Panasonic or Nikon file: each packing ends with missing samples
+            for (const wchar_t* file : { L"panasonic_12bit_blocks.rw2", L"panasonic_14bit_steps.rw2", L"panasonic_huffman_strips.rw2",
+                                         L"nikon_lossless_huffman.nef", L"nikon_lossy_curve.nef" }) {
                 std::vector<uint8_t> cut;
                 PathUtils::ReadFileBytes(rawDir + L"\\" + file, 1024 * 1024, cut);
                 cut.resize(cut.size() * 7u / 10u);
-                AssertImgRejected(tc, (std::wstring(L"Stage15.Images.CameraRaw_RejectCut.") + file).c_str(), cut, L".rw2");
+                AssertImgRejected(tc, (std::wstring(L"Stage15.Images.CameraRaw_RejectCut.") + file).c_str(), cut, std::wstring(file).substr(std::wstring(file).rfind(L'.')).c_str());
             }
         }
 

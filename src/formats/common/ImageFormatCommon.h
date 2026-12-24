@@ -3540,10 +3540,13 @@ inline void DemosaicAndToneMapSensor(
 // Vendor-specific Camera RAW MakerNote / sensor unpacker forward declarations
 // (implementations live in formats/SonyArw.h, NikonNef.h, PanasonicRw2.h, PentaxPef.h, OlympusOrf.h, CanonCr2.h)
 struct NikonMetaParams {
-    bool valid = false;
-    uint16_t nefComp = 3; // 1=Lossy1, 3=Lossless, 4=Lossy2
-    uint16_t vpred[2][2] = { { 512, 512 }, { 512, 512 } };
-    std::vector<uint16_t> curveLut;
+    bool named = false;   // the model begins with NIKON
+    uint16_t nefComp = 3; // 1 and 4 lossy, 3 lossless, 8 small, 13 and 14 high efficiency
+    bool be = true;
+    std::vector<uint8_t> linearization; // tag 0x96: predictors and value table
+    float black[4] = { -1.0f, -1.0f, -1.0f, -1.0f }; // counts in 14 bits
+    float wb[3] = {}; // gains of red, green, blue
+    uint32_t crop[4] = {}; // left, top, width, height
 };
 
 struct PentaxMetaParams {
@@ -3599,7 +3602,8 @@ inline bool UnpackSony12BitSensor(
     const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height,
     std::vector<uint16_t>& outSamples);
 
-inline void ParseNikonMakerNote(const uint8_t* mn, size_t mnLen, uint16_t bps, NikonMetaParams& out);
+inline void ParseNikonMakerNote(const uint8_t* mn, size_t mnLen, NikonMetaParams& out);
+inline int UnpackNikonPlain(const uint8_t* src, size_t srcLen, uint32_t width, uint32_t height, uint16_t bps, bool named, std::vector<uint16_t>& out);
 
 inline bool UnpackNikonNefHuffmanSensor(
     const uint8_t* src, size_t srcLen,
@@ -3719,6 +3723,7 @@ inline bool ParseTiffRawIfds(
     SonyMetaParams sonyMeta;
     PanasonicMetaParams panaMeta;
     const bool isSony = fmtLabel.find(L"Sony") != std::wstring::npos;
+    const bool isNikon = fmtLabel.find(L"Nikon") != std::wstring::npos;
     std::vector<uint8_t> exifCfaPattern;
     uint16_t exifCfaRows = 2, exifCfaCols = 2;
 
@@ -3816,6 +3821,9 @@ inline bool ParseTiffRawIfds(
                         for (uint32_t subOff : tmpU32) enqueueIfd(subOff);
                     }
                     break;
+                case 0x0110: // Model
+                    if (isNikon && fcount > 4 && static_cast<uint64_t>(rawValOff) + fcount <= size) nikonMeta.named = data[rawValOff] == 'N';
+                    break;
                 case 0x0201: // JPEGInterchangeFormat
                     if (ReadTiffU32Values(data, size, ent, be, tmpU32, 1)) d.jpegOffset = tmpU32[0];
                     break;
@@ -3846,7 +3854,7 @@ inline bool ParseTiffRawIfds(
                     uint16_t pt = 0; uint32_t pc = 0;
                     const uint8_t* pp = GetTiffTagPayload(data, size, ent, be, pt, pc);
                     if (pp && pc >= 10) {
-                        if (pc >= 18) ParseNikonMakerNote(pp, pc, d.bps, nikonMeta);
+                        if (isNikon) ParseNikonMakerNote(pp, pc, nikonMeta);
                         ParsePentaxMakerNote(data, size, pp, pc, be, pentaxMeta);
                     }
                     break;
@@ -4020,17 +4028,27 @@ inline bool ParseTiffRawIfds(
             uint8_t p3 = c.cfaPattern.size() >= 4 ? c.cfaPattern[3] : 2;
             c.blackLevels = { level[p0 % 3] + more, level[p1 % 3] + more, level[p2 % 3] + more, level[p3 % 3] + more };
         }
-        if (!c.hasNeutral && sonyMeta.wb[0] > 0.0f && sonyMeta.wb[1] > 0.0f && sonyMeta.wb[2] > 0.0f) {
+        const float* const gains = isNikon ? nikonMeta.wb : sonyMeta.wb;
+        if (!c.hasNeutral && gains[0] > 0.0f && gains[1] > 0.0f && gains[2] > 0.0f) {
             c.hasNeutral = true;
-            for (int k = 0; k < 3; ++k) c.neutral[k] = sonyMeta.wb[1] / sonyMeta.wb[k];
+            for (int k = 0; k < 3; ++k) c.neutral[k] = gains[1] / gains[k];
         }
-        if (!c.hasActiveArea && c.photometric == 32803 && sonyMeta.cropW >= 16 && sonyMeta.cropH >= 16 && sonyMeta.cropW <= c.width && sonyMeta.cropH <= c.height) {
+        if (isNikon && c.photometric == 32803 && c.blackLevels.empty() && nikonMeta.black[0] >= 0.0f) {
+            c.blRows = c.blCols = 2;
+            for (const float b : nikonMeta.black) c.blackLevels.push_back(c.bps == 12 ? b * 0.25f : b);
+        }
+        const uint32_t sonyCrop[4] = { 0, 0, sonyMeta.cropW, sonyMeta.cropH };
+        const uint32_t* const crop = isNikon ? nikonMeta.crop : sonyCrop;
+        if (!c.hasActiveArea && c.photometric == 32803 && crop[2] >= 16 && crop[3] >= 16 &&
+            static_cast<uint64_t>(crop[0]) + crop[2] <= c.width && static_cast<uint64_t>(crop[1]) + crop[3] <= c.height) {
             c.hasActiveArea = true;
-            c.activeArea[2] = sonyMeta.cropH;
-            c.activeArea[3] = sonyMeta.cropW;
+            c.activeArea[0] = crop[1];
+            c.activeArea[1] = crop[0];
+            c.activeArea[2] = crop[1] + crop[3];
+            c.activeArea[3] = crop[0] + crop[2];
             if (bestRawW == c.width && bestRawH == c.height) {
-                bestRawW = sonyMeta.cropW;
-                bestRawH = sonyMeta.cropH;
+                bestRawW = crop[2];
+                bestRawH = crop[3];
             }
         }
         if (!c.hasNeutral && globalHasNeutral) {
@@ -4214,7 +4232,14 @@ inline bool ParseTiffRawIfds(
                 if (cLen >= count + count / 2) return UnpackSony12BitSensor(cPtr, cLen, bw, bh, blockOut);
                 return UnpackSonyArw1Sensor(cPtr, cLen, bw, bh, blockOut);
             }
-            if (ifd.compression == 34713 && blockSpp == 1) { // Nikon NEF Compressed / Lossless Huffman
+            if (isNikon && blockSpp == 1 && (ifd.compression == 34713 || (ifd.compression == 1 && ifd.bps == 14))) {
+                // Some cameras call plain samples compressed, and 14 bits can be packed from the lowest bit up
+                if (ifd.compression == 34713 || cLen != static_cast<size_t>(bw) * bh * 2u) {
+                    const int plain = UnpackNikonPlain(cPtr, cLen, bw, bh, ifd.bps, nikonMeta.named, blockOut);
+                    if (plain >= 0) return plain == 1;
+                }
+            }
+            if (ifd.compression == 34713 && blockSpp == 1) { // Nikon's differences
                 return UnpackNikonNefHuffmanSensor(cPtr, cLen, bw, bh, ifd.bps, nikonMeta, blockOut);
             }
             if (ifd.compression == 1) {
