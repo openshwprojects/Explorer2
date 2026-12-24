@@ -3242,7 +3242,8 @@ void ExplorerApp::DrawGridOrListView(const D2D1_RECT_F& rect) {
                 DrawDriveVectorIcon(drvR, item.isNetworkDrive, item.isOpticalDrive, item.isOffline);
             } else if (item.isDirectory) {
                 DrawFolderWithContentPreview(thumbBox, item);
-            } else if (item.isImage || item.isVideo) {
+            } else if ((item.isImage || item.isVideo) && !m_imageCache.ThumbnailFailed(item.fullPath)) {
+                // (a file no thumbnail can be made of gets its icon, further down)
                 ID2D1Bitmap* thumbBmp = m_imageCache.GetOrQueueThumbnail(m_rt, item.fullPath);
                 if (thumbBmp) {
                     D2D1_SIZE_F bmpSz = thumbBmp->GetSize();

@@ -65,6 +65,9 @@ public:
 
     // Returns cached thumbnail bitmap if ready, or queues high-priority async decode and returns nullptr
     ID2D1Bitmap* GetOrQueueThumbnail(ID2D1RenderTarget* rt, const std::wstring& path);
+    // No thumbnail could be made of the file (a film Windows has no thumbnail for, a damaged picture): the view
+    // then shows the file's icon instead of waiting
+    bool ThumbnailFailed(const std::wstring& path);
 
     // Returns cached 2x2 folder content preview items if ready, or queues fast async peek
     bool GetOrQueueFolderPreview(const std::wstring& folderPath, const std::wstring& normKey, FolderPreviewData& outPreview);

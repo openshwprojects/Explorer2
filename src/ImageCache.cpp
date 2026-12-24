@@ -799,6 +799,11 @@ FullImageMeta ImageCache::GetOrQueueFullImage(
     return meta;
 }
 
+bool ImageCache::ThumbnailFailed(const std::wstring& path) {
+    std::lock_guard<std::mutex> lock(m_thumbCacheMutex);
+    return m_failedThumbs.find(path) != m_failedThumbs.end();
+}
+
 void ImageCache::EvictPath(const std::wstring& path) {
     {
         std::lock_guard<std::mutex> lock(m_thumbCacheMutex);
