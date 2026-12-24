@@ -134,6 +134,133 @@ inline std::wstring JoinCueLines(const std::vector<std::wstring>& lines) {
     return r;
 }
 
+// ---- Markup-based subtitles (TTML, SAMI): tags, attributes and their text ----
+
+inline wchar_t LowerAscii(wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + 32) : c; }
+
+// Name of a tag given the text between '<' and '>', lower case and without a namespace prefix ("tt:p" -> "p");
+// closing is set for "</name>"
+inline std::wstring TagLocalName(std::wstring_view tag, bool& closing) {
+    closing = false;
+    size_t i = 0;
+    if (i < tag.size() && tag[i] == L'/') { closing = true; ++i; }
+    std::wstring name;
+    while (i < tag.size() && tag[i] != L' ' && tag[i] != L'\t' && tag[i] != L'\r' && tag[i] != L'\n' && tag[i] != L'/') {
+        if (tag[i] == L':') name.clear(); else name.push_back(LowerAscii(tag[i]));
+        ++i;
+    }
+    return name;
+}
+
+// Value of an attribute in the text between '<' and '>'. The name is compared without its namespace prefix and
+// without regard to case; the value may be quoted or bare (SAMI writes Start=1000).
+inline std::wstring TagAttr(std::wstring_view tag, std::wstring_view wantLower) {
+    auto isWs = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+    size_t i = 0;
+    while (i < tag.size() && !isWs(tag[i])) ++i; // the tag's own name
+    while (i < tag.size()) {
+        while (i < tag.size() && (isWs(tag[i]) || tag[i] == L'/')) ++i;
+        std::wstring name;
+        while (i < tag.size() && tag[i] != L'=' && !isWs(tag[i]) && tag[i] != L'/') {
+            if (tag[i] == L':') name.clear(); else name.push_back(LowerAscii(tag[i]));
+            ++i;
+        }
+        while (i < tag.size() && isWs(tag[i])) ++i;
+        if (i >= tag.size() || tag[i] != L'=') {
+            if (name.empty()) ++i;
+            continue; // an attribute without a value
+        }
+        ++i;
+        while (i < tag.size() && isWs(tag[i])) ++i;
+        std::wstring value;
+        if (i < tag.size() && (tag[i] == L'"' || tag[i] == L'\'')) {
+            const wchar_t quote = tag[i++];
+            while (i < tag.size() && tag[i] != quote) value.push_back(tag[i++]);
+            if (i < tag.size()) ++i;
+        } else {
+            while (i < tag.size() && !isWs(tag[i])) value.push_back(tag[i++]);
+        }
+        if (name == wantLower) return value;
+    }
+    return {};
+}
+
+// Text between two tags as the lines a viewer shows: <br> starts a new line, every other tag is dropped,
+// entities are decoded and white space (the no-break space included) is collapsed
+inline std::vector<std::wstring> MarkupToLines(std::wstring_view inner) {
+    std::vector<std::wstring> lines(1);
+    for (size_t i = 0; i < inner.size(); ++i) {
+        if (inner[i] == L'<') {
+            const size_t e = inner.find(L'>', i + 1);
+            if (e == std::wstring_view::npos) break;
+            bool closing = false;
+            if (TagLocalName(inner.substr(i + 1, e - i - 1), closing) == L"br") lines.emplace_back();
+            i = e;
+            continue;
+        }
+        lines.back().push_back(inner[i]);
+    }
+    std::vector<std::wstring> out;
+    for (auto& raw : lines) {
+        const std::wstring decoded = ::Explorer2::XmlTagScan::DecodeEntitiesWide(raw);
+        std::wstring line;
+        for (wchar_t c : decoded) {
+            const bool ws = (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == 0x00A0);
+            if (ws) { if (!line.empty() && line.back() != L' ') line.push_back(L' '); }
+            else line.push_back(c);
+        }
+        while (!line.empty() && line.back() == L' ') line.pop_back();
+        if (!line.empty()) out.push_back(std::move(line));
+    }
+    return out;
+}
+
+// The table of cues and the summary sheet that the cue-based readers produce
+struct CueTable {
+    SpreadsheetSheet sheet;
+    size_t cues = 0, overlaps = 0, skipped = 0;
+    int64_t lastEnd = 0, maxEnd = 0;
+
+    explicit CueTable(const wchar_t* sheetName) {
+        sheet.name = sheetName;
+        sheet.rows.push_back({ L"#", L"Start Time", L"End Time", L"Duration (s)", L"Dialogue Text" });
+    }
+
+    void Add(int64_t startMs, int64_t endMs, const std::wstring& text) {
+        ++cues;
+        if (startMs < lastEnd) ++overlaps;
+        lastEnd = endMs;
+        maxEnd = std::max(maxEnd, endMs);
+        if (sheet.rows.size() <= 20000) {
+            sheet.rows.push_back({ std::to_wstring(cues), FormatMs(startMs), FormatMs(endMs), FormatSeconds(endMs - startMs), text });
+        }
+    }
+
+    // Moves the cues into the document and adds the summary (extraRows: further "property, value" rows).
+    // false, and the document untouched, when there is no cue.
+    bool Finish(ParsedOfficeDocument& out, const std::wstring& title, const wchar_t* summaryName,
+                const std::vector<std::vector<std::wstring>>& extraRows = {}) {
+        if (cues == 0) return false;
+        out.kind = OfficeFileKind::CsvTable;
+        out.isSpreadsheet = true;
+        out.formatTitle = title;
+        sheet.maxCols = 5;
+        out.sheets.push_back(std::move(sheet));
+        SpreadsheetSheet summary;
+        summary.name = summaryName;
+        summary.rows.push_back({ L"Property", L"Value" });
+        summary.rows.push_back({ L"Cues", std::to_wstring(cues) });
+        summary.rows.push_back({ L"Running time", FormatMs(maxEnd) });
+        if (overlaps) summary.rows.push_back({ L"Cues starting before the previous one ends", std::to_wstring(overlaps) });
+        if (skipped) summary.rows.push_back({ L"Cues with unreadable timing (skipped)", std::to_wstring(skipped) });
+        for (const auto& r : extraRows) summary.rows.push_back(r);
+        summary.maxCols = 2;
+        out.sheets.push_back(std::move(summary));
+        out.valid = true;
+        return true;
+    }
+};
+
 } // namespace SubtitleText
 
 } // namespace Formats
