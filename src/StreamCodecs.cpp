@@ -461,7 +461,7 @@ void ApplyBcjX86Decode(uint8_t* data, size_t size, uint32_t ip) {
         if (d > 3) {
             prevMask = 0;
         } else {
-            prevMask >>= (d - 1);
+            prevMask = (prevMask << (d - 1)) & 0x7u;
             if (prevMask != 0) {
                 uint8_t b = data[pos + 4 - kMaskToBitNumber[prevMask]];
                 if (!kMaskToAllowedStatus[prevMask] || b == 0x00u || b == 0xFFu) {
@@ -496,6 +496,111 @@ void ApplyBcjX86Decode(uint8_t* data, size_t size, uint32_t ip) {
             ++pos;
         }
     }
+}
+
+bool ApplyBcjDecode(uint64_t filter, uint8_t* data, size_t size, uint32_t ip) {
+    const auto le = [&](size_t i) { return static_cast<uint32_t>(data[i]) | static_cast<uint32_t>(data[i + 1]) << 8 | static_cast<uint32_t>(data[i + 2]) << 16 | static_cast<uint32_t>(data[i + 3]) << 24; };
+    const auto be = [&](size_t i) { return static_cast<uint32_t>(data[i]) << 24 | static_cast<uint32_t>(data[i + 1]) << 16 | static_cast<uint32_t>(data[i + 2]) << 8 | static_cast<uint32_t>(data[i + 3]); };
+    const auto putLe = [&](size_t i, uint32_t v) { for (int k = 0; k < 4; ++k) data[i + static_cast<size_t>(k)] = static_cast<uint8_t>(v >> 8 * k); };
+    const auto putBe = [&](size_t i, uint32_t v) { for (int k = 0; k < 4; ++k) data[i + static_cast<size_t>(k)] = static_cast<uint8_t>(v >> (24 - 8 * k)); };
+    const auto here = [&](size_t i) { return ip + static_cast<uint32_t>(i); };
+    if (filter < 4u || filter > 11u) return false;
+    if (!data) return true;
+    switch (filter) {
+    case 4: ApplyBcjX86Decode(data, size, ip); break;
+    case 5:
+        for (size_t i = 0; i + 4 <= size; i += 4) {
+            const uint32_t v = be(i);
+            if ((v & 0xFC000003u) == 0x48000001u) putBe(i, 0x48000001u | ((v - here(i)) & 0x03FFFFFCu));
+        }
+        break;
+    case 6:
+        for (size_t i = 0; i + 16 <= size; i += 16) {
+            static const uint8_t kSlots[32] = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 4,4,6,6,0,0,7,7, 4,4,0,0,4,4,0,0 };
+            for (size_t slot = 0; slot < 3; ++slot) {
+                if (!(kSlots[data[i] & 0x1Fu] >> slot & 1)) continue;
+                const size_t bit = 5 + 41 * slot, at = i + bit / 8;
+                const unsigned off = static_cast<unsigned>(bit % 8);
+                uint64_t whole = 0;
+                for (size_t k = 0; k < 6; ++k) whole |= static_cast<uint64_t>(data[at + k]) << 8 * k;
+                uint64_t v = whole >> off;
+                if ((v >> 37 & 0xF) != 5 || (v >> 9 & 7) != 0) continue;
+                uint32_t to = static_cast<uint32_t>(v >> 13 & 0xFFFFF) | static_cast<uint32_t>(v >> 36 & 1) << 20;
+                to = ((to << 4) - here(i)) >> 4;
+                v = (v & ~(0x8FFFFFull << 13)) | static_cast<uint64_t>(to & 0xFFFFFu) << 13 | static_cast<uint64_t>(to >> 20 & 1u) << 36;
+                whole = (whole & ((1ull << off) - 1)) | v << off;
+                for (size_t k = 0; k < 6; ++k) data[at + k] = static_cast<uint8_t>(whole >> 8 * k);
+            }
+        }
+        break;
+    case 7:
+        for (size_t i = 0; i + 4 <= size; i += 4) {
+            const uint32_t v = le(i);
+            if (v >> 24 == 0xEBu) putLe(i, 0xEB000000u | ((v - ((here(i) + 8u) >> 2)) & 0xFFFFFFu));
+        }
+        break;
+    case 8:
+        for (size_t i = 0; i + 4 <= size; i += 2) {
+            const uint32_t v = le(i);
+            if ((v & 0xF800F800u) != 0xF800F000u) continue;
+            const uint32_t to = (((v & 0x7FFu) << 11 | (v >> 16 & 0x7FFu)) - ((here(i) + 4u) >> 1));
+            putLe(i, 0xF800F000u | (to >> 11 & 0x7FFu) | (to & 0x7FFu) << 16);
+            i += 2;
+        }
+        break;
+    case 9:
+        for (size_t i = 0; i + 4 <= size; i += 4) {
+            const uint32_t v = be(i);
+            if (v >> 22 != 0x100u && v >> 22 != 0x1FFu) continue;
+            const uint32_t to = ((v << 2) - here(i)) >> 2;
+            putBe(i, ((0u - (to >> 22 & 1u)) << 22 & 0x3FFFFFFFu) | (to & 0x3FFFFFu) | 0x40000000u);
+        }
+        break;
+    case 10:
+        for (size_t i = 0; i + 4 <= size; i += 4) {
+            const uint32_t v = le(i);
+            if (v >> 26 == 0x25u) { putLe(i, 0x94000000u | ((v - (here(i) >> 2)) & 0x03FFFFFFu)); continue; }
+            if ((v & 0x9F000000u) != 0x90000000u) continue;
+            const uint32_t page = (v >> 29 & 3u) | (v >> 3 & 0x1FFFFCu);
+            if ((page + 0x20000u) & 0x1C0000u) continue;
+            const uint32_t to = page - (here(i) >> 12);
+            putLe(i, (v & 0x9000001Fu) | (to & 3u) << 29 | (to & 0x3FFFCu) << 3 | ((0u - (to & 0x20000u)) & 0xE00000u));
+        }
+        break;
+    case 11:
+        for (size_t i = 0; i + 8 <= size; i += 2) {
+            if (data[i] == 0xEFu) {                             // a jump that keeps where it came from
+                const uint32_t b1 = data[i + 1], b2 = data[i + 2], b3 = data[i + 3];
+                if (b1 & 0x0Du) continue;
+                const uint32_t to = ((b1 & 0xF0u) << 13 | b2 << 9 | b3 << 1) - here(i);
+                data[i + 1] = static_cast<uint8_t>((b1 & 0x0Fu) | (to >> 8 & 0xF0u));
+                data[i + 2] = static_cast<uint8_t>((to >> 16 & 0x0Fu) | (to >> 7 & 0x10u) | (to << 4 & 0xE0u));
+                data[i + 3] = static_cast<uint8_t>((to >> 4 & 0x7Fu) | (to >> 13 & 0x80u));
+                i += 2;
+            } else if ((data[i] & 0x7Fu) == 0x17u) {            // an address in two instructions
+                uint32_t v = le(i), next = 0;
+                if (v & 0xE80u) {
+                    next = le(i + 4);
+                    if (((v << 8) ^ (next - 3u)) & 0xF8003u) { i += 4; continue; }
+                    const uint32_t to = (v & 0xFFFFF000u) + (next >> 20);
+                    v = 0x17u | 2u << 7 | next << 12;
+                    next = to;
+                } else {
+                    const uint32_t reg = v >> 27;
+                    if (((v - 0x3117u) << 18) >= (reg & 0x1Du)) { i += 2; continue; }
+                    const uint32_t to = be(i + 4) - here(i);
+                    next = v >> 12 | to << 20;
+                    v = 0x17u | reg << 7 | ((to + 0x800u) & 0xFFFFF000u);
+                }
+                putLe(i, v);
+                putLe(i + 4, next);
+                i += 6;
+            }
+        }
+        break;
+    default: break;
+    }
+    return true;
 }
 
 void ApplyXzDeltaDecode(uint8_t* data, size_t size, size_t dist) {
@@ -596,7 +701,7 @@ bool DecompressXzStream(const uint8_t* data, size_t size, std::vector<uint8_t>& 
                 if (fid == 0x21u) { // LZMA2
                     if (pLen != 1) return false;
                     filters[f].prop0 = data[hpos];
-                } else if (fid == 0x04u) { // BCJ x86
+                } else if (fid >= 0x04u && fid <= 0x0Bu) { // jumps and calls of a processor
                     if (pLen == 4) filters[f].startOff = ReadU32LE(data + hpos);
                     else if (pLen != 0) return false;
                 } else if (fid == 0x03u) { // Delta
@@ -631,9 +736,9 @@ bool DecompressXzStream(const uint8_t* data, size_t size, std::vector<uint8_t>& 
             if (hasUnpSize && blkOut.size() != unpSizeField) return false;
 
             for (int f = numFilters - 2; f >= 0; --f) {
-                if (filters[f].id == 0x04u) {
-                    ApplyBcjX86Decode(blkOut.data(), blkOut.size(), filters[f].startOff);
-                } else if (filters[f].id == 0x03u) {
+                if (filters[f].id != 0x03u) {
+                    if (!ApplyBcjDecode(filters[f].id, blkOut.data(), blkOut.size(), filters[f].startOff)) return false;
+                } else {
                     ApplyXzDeltaDecode(blkOut.data(), blkOut.size(), static_cast<size_t>(filters[f].prop0) + 1u);
                 }
             }
@@ -1101,6 +1206,7 @@ namespace {
 
 struct ZstdRevBitStream {
     const uint8_t* data = nullptr;
+    size_t size = 0;
     int64_t bitPos = 0; // Total remaining bits from bit 0 of data[0]
 
     bool Init(const uint8_t* buf, size_t len) {
@@ -1109,43 +1215,28 @@ struct ZstdRevBitStream {
         if (lastByte == 0) return false;
         uint32_t highBit = HighestBit32(lastByte);
         data = buf;
+        size = len;
         bitPos = static_cast<int64_t>(len - 1) * 8 + static_cast<int64_t>(highBit);
         return true;
     }
 
     uint32_t ReadBits(int n) {
-        if (n <= 0) return 0u;
-        bitPos -= n;
-        int64_t curPos = bitPos;
-        uint32_t res = 0u;
-        for (int i = n - 1; i >= 0; --i) {
-            int64_t idx = curPos + i;
-            if (idx >= 0) {
-                uint8_t b = data[static_cast<size_t>(idx >> 3)];
-                uint32_t bit = (b >> (idx & 7)) & 1u;
-                res = (res << 1) | bit;
-            } else {
-                res <<= 1;
-            }
-        }
-        return res;
+        const uint32_t v = PeekBits(n);
+        if (n > 0) bitPos -= n;
+        return v;
     }
 
+    // The n bits (up to 32) below the current place; those before the start of the data count as zero
     uint32_t PeekBits(int n) const {
         if (n <= 0) return 0u;
-        int64_t curPos = bitPos - n;
-        uint32_t res = 0u;
-        for (int i = n - 1; i >= 0; --i) {
-            int64_t idx = curPos + i;
-            if (idx >= 0) {
-                uint8_t b = data[static_cast<size_t>(idx >> 3)];
-                uint32_t bit = (b >> (idx & 7)) & 1u;
-                res = (res << 1) | bit;
-            } else {
-                res <<= 1;
-            }
-        }
-        return res;
+        const int64_t from = bitPos - n;
+        const int64_t first = from < 0 ? 0 : from;
+        if (first >= bitPos) return 0u;
+        const size_t at = static_cast<size_t>(first >> 3), have = std::min<size_t>(size - at, 5);
+        uint64_t v = 0;
+        for (size_t i = 0; i < have; ++i) v |= static_cast<uint64_t>(data[at + i]) << (8 * i);
+        v = v >> (first & 7) & ((uint64_t{ 1 } << (bitPos - first)) - 1u);
+        return static_cast<uint32_t>(v << (first - from));
     }
 
     void Consume(int n) {
@@ -1382,17 +1473,16 @@ bool ParseZstdHuffTree(const uint8_t* src, size_t srcLen, ZstdHuffTable& outHuff
         uint32_t state1 = bs.ReadBits(static_cast<int>(fseWeights.accuracyLog));
         uint32_t state2 = bs.ReadBits(static_cast<int>(fseWeights.accuracyLog));
 
+        // Two states take turns. When the bits run out the other one still holds a last weight (RFC 8878, 4.2.1.2)
         while (weights.size() < 255) {
-            const auto& e1 = fseWeights.entries[state1];
-            weights.push_back(e1.sym);
-            if (bs.bitPos < static_cast<int64_t>(e1.nbBits)) break;
-            state1 = e1.newStateBase + bs.ReadBits(e1.nbBits);
-
-            if (weights.size() >= 255) break;
-            const auto& e2 = fseWeights.entries[state2];
-            weights.push_back(e2.sym);
-            if (bs.bitPos < static_cast<int64_t>(e2.nbBits)) break;
-            state2 = e2.newStateBase + bs.ReadBits(e2.nbBits);
+            const auto& e = fseWeights.entries[state1];
+            weights.push_back(e.sym);
+            if (bs.bitPos < static_cast<int64_t>(e.nbBits)) {
+                weights.push_back(fseWeights.entries[state2].sym);
+                break;
+            }
+            state1 = e.newStateBase + bs.ReadBits(e.nbBits);
+            std::swap(state1, state2);
         }
         outTreeBytes = 1u + compSize;
     }
@@ -1757,10 +1847,11 @@ bool DecompressZstdFrame(const uint8_t* data, size_t size, std::vector<uint8_t>&
                     litPos += litLen;
 
                     if (actualOffset == 0u || out.size() - frameBase < actualOffset) return false;
-                    for (uint32_t k = 0; k < matchLen; ++k) {
-                        uint8_t b = out[out.size() - actualOffset];
-                        out.push_back(b);
-                    }
+                    const size_t to = out.size();
+                    out.resize(to + matchLen);
+                    uint8_t* const o = out.data() + to;
+                    if (actualOffset >= matchLen) std::memcpy(o, o - actualOffset, matchLen);
+                    else for (uint32_t k = 0; k < matchLen; ++k) o[k] = o[static_cast<std::ptrdiff_t>(k) - static_cast<std::ptrdiff_t>(actualOffset)];
 
                     // RFC 8878 §3.1.1.3.2: update FSE states in order LL, ML, OF
                     if (s + 1u < numSeq) {

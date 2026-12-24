@@ -449,7 +449,7 @@ void ApplyBcjX86Encode(uint8_t* data, size_t size, uint32_t ip = 0) {
         prevPos = pos;
         if (d > 3) prevMask = 0;
         else {
-            prevMask >>= (d - 1);
+            prevMask = (prevMask << (d - 1)) & 0x7u;
             if (prevMask != 0) {
                 uint8_t b = data[pos + 4 - kBitNum[prevMask]];
                 if (!kAllowed[prevMask] || b == 0x00u || b == 0xFFu) {

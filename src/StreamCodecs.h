@@ -91,6 +91,9 @@ bool DecompressLzma2(
 // In-place XZ/7z filters
 void ApplyBcjX86Decode(uint8_t* data, size_t size, uint32_t ip = 0);
 void ApplyXzDeltaDecode(uint8_t* data, size_t size, size_t dist);
+// Jumps and calls in programs back from the absolute form a packer gave them; the numbers are those of the .xz format:
+// 4 x86, 5 PowerPC, 6 Itanium, 7 ARM, 8 ARM Thumb, 9 SPARC, 10 ARM64, 11 RISC-V. False: no such filter
+bool ApplyBcjDecode(uint64_t filter, uint8_t* data, size_t size, uint32_t ip = 0);
 
 // Whole-stream containers
 bool DecompressXzStream(const uint8_t* data, size_t size, std::vector<uint8_t>& out, size_t maxOut = 128 * 1024 * 1024);

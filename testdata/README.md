@@ -76,7 +76,9 @@ Domain-organized sample files live in semantic subdirectories matching `src/form
 `archives/arj32_made_by_arj.arj` was packed with the ARJ32 3.10 program from text written for the
 test, so it shows what a genuine ARJ header looks like. `archives/deflate64_made_by_7zip.zip` and
 `.7z` and `archives/ppmd_made_by_7zip.zip` and `.7z` were packed with 7-Zip, as nothing in Python
-writes Deflate64 or PPMd. `archives/rar?_*_made_by_winrar.rar` were packed with WinRAR 6.02 from
+writes Deflate64 or PPMd. So was `archives/processor_filters_made_by_7zip.7z`, one filter per file;
+`archives/xz_processor_filters.xz` holds eight streams packed by liblzma 5.8.2, one filter each, and
+`archives/zstd_packed_weights.zst` was packed by libzstd. `archives/rar?_*_made_by_winrar.rar` were packed with WinRAR 6.02 from
 files generated for the test. `archives/rar20_solid.rar` comes from a packer written for the test,
 as no current program writes RAR 2.0; WinRAR unpacks it to the same files. `archives/rar4_parts.*` and
 `archives/rar5_parts.*` are one archive each in three parts, made by WinRAR 6.02 from generated texts.

@@ -1689,6 +1689,20 @@ void RunFormatTestsArchivesSystemPak(TestCounter& tc) {
                       (std::wstring(L"Stage15.Archives.Deflate64.") + (name + 23)).c_str());
         }
 
+        // Jumps and calls of eight processors turned absolute by liblzma 5.8.2 (.xz, eight streams) and by 7-Zip (.7z, a folder
+        // each, two of them with bytes turned round instead), and a .zst whose table of code lengths is packed too
+        const auto crcOf = [&](const wchar_t* name, const std::wstring& inner, size_t size) -> uint32_t {
+            std::vector<uint8_t> got;
+            return ArchiveReaders::ExtractSingleEntryToMemory(JoinFsPath(sampleArcDir, name), inner, got) && got.size() == size ? Checksum::Crc32(got.data(), got.size()) : 0u;
+        };
+        tc.Record(crcOf(L"xz_processor_filters.xz", L"xz_processor_filters", 12000) == 0x04AA2387u, L"Stage15.Archives.Xz.FiltersOfEightProcessors");
+        bool filters7z = true;
+        for (const auto& [name, crc] : { std::pair{ L"ppc.bin", 0xDC27E1CBu }, std::pair{ L"ia64.bin", 0xB845DF90u }, std::pair{ L"arm.bin", 0x4EE4627Fu }, std::pair{ L"armt.bin", 0xDB6F4C3Au },
+                                         std::pair{ L"sparc.bin", 0x8495533Du }, std::pair{ L"bcj.bin", 0x53B90DA5u }, std::pair{ L"swap2.bin", 0xD7DE41C6u }, std::pair{ L"swap4.bin", 0xBFA2B96Fu } })
+            filters7z = crcOf(L"processor_filters_made_by_7zip.7z", name, 1000) == crc && filters7z;
+        tc.Record(filters7z, L"Stage15.Archives.SevenZip.FiltersOfEightProcessors");
+        tc.Record(crcOf(L"zstd_packed_weights.zst", L"zstd_packed_weights", 400) == 0x8FB39D88u, L"Stage15.Archives.Zstd.PackedCodeLengths");
+
         // PPMd as 7-Zip writes it, with so little memory that the model fills up: the 7z file and restart.txt start over
         // then, cutoff.txt drops the oldest parts of the model
         auto pick = [&](uint32_t n) {

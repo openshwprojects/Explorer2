@@ -525,6 +525,19 @@ inline bool Decode7zBcj2Streams(
     return out.size() == wantOut;
 }
 
+// The .xz number of the filter that undoes a 7z method for jumps and calls, 0: another method
+inline uint64_t JumpFilterOf(uint64_t method) {
+    switch (method) {
+    case 0x03030103ULL: return 4;
+    case 0x03030205ULL: return 5;
+    case 0x03030401ULL: return 6;
+    case 0x03030501ULL: return 7;
+    case 0x03030701ULL: return 8;
+    case 0x03030805ULL: return 9;
+    default: return method >= 4 && method <= 11 ? method : 0;
+    }
+}
+
 inline bool Decode7zFolder(
     const uint8_t* arcData,
     size_t arcSize,
@@ -649,11 +662,16 @@ inline bool Decode7zFolder(
                     ok = StreamCodecs::DecompressLzma2(cd.props[0], inPtr, inLen, dst, maxOut, nullptr, wantOut);
                     if (ok && dst.size() > wantOut) dst.resize(static_cast<size_t>(wantOut));
                 }
-            } else if (cd.methodId == 0x03030103ULL) {
-                // BCJ x86 1-stream converter
+            } else if (const uint64_t jumps = JumpFilterOf(cd.methodId)) {
+                // Jumps and calls of a processor, one stream
                 uint32_t ip = (cd.props.size() == 4) ? ByteIO::RdU32LE(cd.props.data()) : 0u;
                 dst.assign(inPtr, inPtr + inLen);
-                StreamCodecs::ApplyBcjX86Decode(dst.data(), dst.size(), ip);
+                ok = StreamCodecs::ApplyBcjDecode(jumps, dst.data(), dst.size(), ip);
+            } else if (cd.methodId == 0x020302ULL || cd.methodId == 0x020304ULL) {
+                // Bytes of 16 or 32 bit numbers turned round
+                const size_t each = cd.methodId == 0x020302ULL ? 2 : 4;
+                dst.assign(inPtr, inPtr + inLen);
+                for (size_t i = 0; i + each <= dst.size(); i += each) std::reverse(dst.begin() + static_cast<std::ptrdiff_t>(i), dst.begin() + static_cast<std::ptrdiff_t>(i + each));
                 ok = true;
             } else if (cd.methodId == 0x0303011BULL) {
                 // BCJ2 x86 4-stream jump reassembler
