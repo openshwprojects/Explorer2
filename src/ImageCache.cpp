@@ -554,6 +554,14 @@ void ImageCache::ThumbWorkerLoop() {
         std::wstring ext = dot ? PathUtils::ToLower(dot) : L"";
         if (IsVideoExtension(ext)) {
             DecodeShellThumbnail(req.path, 384, decoded);
+        } else if (ArchiveReaders::IsComicBookExtension(ext)) {
+            // A comic book shows its cover: the first page, read out of the archive
+            std::wstring cover;
+            decoded.failed = true;
+            if (ArchiveReaders::FindComicFirstPage(req.path, cover)) {
+                std::replace(cover.begin(), cover.end(), L'/', L'\\');
+                DecodeImageFromDiskZeroLock(wicFactory.Get(), req.path + L"\\" + cover, 384, decoded);
+            }
         } else {
             DecodeImageFromDiskZeroLock(wicFactory.Get(), req.path, 384, decoded);
         }

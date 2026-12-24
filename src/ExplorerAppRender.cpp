@@ -3285,6 +3285,14 @@ void ExplorerApp::DrawGridOrListView(const D2D1_RECT_F& rect) {
                     DrawTextCached(rotTxt, static_cast<UINT32>(wcslen(rotTxt)), m_fmtSmall, pillR, m_solidBrush);
                     m_fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 }
+            } else if (ID2D1Bitmap* coverBmp = ArchiveReaders::IsComicBookExtension(item.ext)
+                                                   ? m_imageCache.GetOrQueueThumbnail(m_rt, item.fullPath) : nullptr) {
+                // A comic book shows its cover (until that is read, and for one without pictures, the icon below)
+                D2D1_SIZE_F bmpSz = coverBmp->GetSize();
+                D2D1_RECT_F destR = PathUtils::FitRectCentered(thumbBox, bmpSz.width, bmpSz.height);
+                m_rt->DrawBitmap(coverBmp, destR, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                m_solidBrush->SetColor(HexColor(0xD8D8D8));
+                m_rt->DrawRectangle(destR, m_solidBrush, 1.0f);
             } else {
                 const bool perFileIcon = (item.ext == L".exe" || item.ext == L".lnk" || item.ext == L".msi" ||
                                           item.ext == L".scr" || item.ext == L".url" || item.ext == L".cpl" || item.ext == L".msc");

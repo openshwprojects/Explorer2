@@ -7620,7 +7620,22 @@ void ExplorerApp::ActivateFocusedOrSelectedItem() {
         ArchiveSummaryInfo probe;
         browseArchive = ArchiveExplorer::InspectArchiveFile(item.fullPath, probe);
     }
-    if (item.isDirectory || browseArchive) {
+    std::wstring comicFirstPage;
+    if (browseArchive && !m_openImagesExternally && ArchiveReaders::IsComicBookExtension(item.ext) &&
+        ArchiveReaders::FindComicFirstPage(item.fullPath, comicFirstPage)) {
+        // A comic book opens on its first page, in the viewer. Its pages are the list one step back (Esc), and
+        // the arrows turn them.
+        std::replace(comicFirstPage.begin(), comicFirstPage.end(), L'/', L'\\');
+        const size_t slash = comicFirstPage.find_last_of(L'\\');
+        const std::wstring pageFolder = (slash == std::wstring::npos) ? item.fullPath
+                                                                      : item.fullPath + L"\\" + comicFirstPage.substr(0, slash);
+        const std::wstring pageName = (slash == std::wstring::npos) ? comicFirstPage : comicFirstPage.substr(slash + 1);
+        NavigateTo(pageFolder, true, pageName);         // (`item` is gone from here on: the list was replaced)
+        if (m_viewMode != ViewMode::FullViewer && m_focusedIndex >= 0 && m_focusedIndex < static_cast<int>(m_items.size()) &&
+            m_items[m_focusedIndex].isImage) {
+            ToggleFullViewerMode();
+        }
+    } else if (item.isDirectory || browseArchive) {
         NavigateTo(item.fullPath, true);
     } else if ((m_viewMode == ViewMode::FullViewer) ? (item.isImage || item.isVideo || item.isAudio)
                                                     : OpensInBuiltInViewer(item, m_openImagesExternally, m_openMediaExternally)) {
