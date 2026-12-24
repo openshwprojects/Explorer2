@@ -626,6 +626,50 @@ void RunFormatTestsEdaVlsiFpga(TestCounter& tc) {
                   HashEdaBoard(pcbLib) != HashEdaBoard(schLib),
                   L"Stage15.Eda.SigrokAltium.AltiumPcbLibAndSchLib");
 
+        // A whole sheet: colours, text with its size and direction, pins as their flags say, parameters, dots, a picture
+        {
+            ParsedEdaBoard sheet;
+            const bool okSheet = EdaViewer::InspectEdaFile(edaDir + L"\\altium_sheet_colours.schdoc", sheet);
+            const auto label = [&](const wchar_t* text) -> const EdaTextLabel* {
+                for (const auto& l : sheet.labels) if (l.text == text) return &l;
+                return nullptr;
+            };
+            const auto part = [&](const wchar_t* ref) -> const EdaComponent3D* {
+                for (const auto& c : sheet.components) if (c.refDes == ref) return &c;
+                return nullptr;
+            };
+            const auto dot = [&](float x, float y) {
+                for (const auto& c : sheet.circles) if (c.filled && std::fabs(c.cx - x * 0.254f) < 0.01f && std::fabs(c.cy - y * 0.254f) < 0.01f) return true;
+                return false;
+            };
+            bool yellow = false, wire = false;
+            for (const auto& f : sheet.fills) yellow = yellow || f.color == 0xFFFFFFB0u;
+            for (const auto& t : sheet.traces) wire = wire || (t.layer == EdaLayerId::SchWire && t.color == 0xFF000080u);
+            tc.Record(okSheet && sheet.ground && std::fabs(sheet.maxX - 292.1f) < 0.1f && std::fabs(sheet.maxY - 193.04f) < 0.1f && yellow && wire,
+                      L"Stage15.Eda.AltiumSchDoc_SheetSizeAndColours", L"fills=" + std::to_wstring(sheet.fills.size()));
+            tc.Record(sheet.components.size() == 5 && part(L"U1A") && part(L"U1A")->footprint == L"SOIC-8" && part(L"R2") && part(L"R2")->value == L"4.7k\x03A9",
+                      L"Stage15.Eda.AltiumSchDoc_PartsNamedValuedAndWithFootprints", L"parts=" + std::to_wstring(sheet.components.size()));
+            tc.Record(label(L"RST") && label(L"U1A") && label(L"U2") && label(L"40") && !label(L"HIDDEN") && !label(L"IN+") && !label(L"R\\S\\T\\"),
+                      L"Stage15.Eda.AltiumSchDoc_PinNamesAndNumbersAsTheFlagsSay", L"");
+            tc.Record(label(L"B2") && label(L"2026-12-24") && label(L"Sensor amplifier") && label(L"Power supply.SchDoc") && label(L"MISO"),
+                      L"Stage15.Eda.AltiumSchDoc_ParametersTitleBlockAndHarness", L"");
+            tc.Record(label(L"turn 1") && label(L"turn 1")->angle == 90.0f && label(L"turn 2") && label(L"turn 2")->align == 2 && label(L"turn 0") &&
+                          std::fabs(label(L"turn 0")->height - 6.0f * 0.254f) < 0.01f,
+                      L"Stage15.Eda.AltiumSchDoc_TextSizeAndDirection", L"");
+            tc.Record(dot(490.0f, 500.0f) && dot(260.0f, 485.0f) && !dot(380.0f, 420.0f), L"Stage15.Eda.AltiumSchDoc_DotsWhereWiresMeet", L"");
+            tc.Record(sheet.images.size() == 1 && sheet.images[0].w == 120 && sheet.images[0].h == 40, L"Stage15.Eda.AltiumSchDoc_EmbeddedPicture", L"");
+
+            ParsedEdaBoard lib;
+            const bool okLib = EdaViewer::InspectEdaFile(edaDir + L"\\altium_binary_pins.schlib", lib);
+            const auto titled = [&](const wchar_t* text) { for (const auto& l : lib.labels) if (l.text == text) return &l; return static_cast<const EdaTextLabel*>(nullptr); };
+            const EdaPadPrim *in = nullptr, *adj = nullptr;
+            for (const auto& p : lib.pads) { if (p.netName == L"VIN") in = &p; if (p.netName == L"ADJ") adj = &p; }
+            tc.Record(okLib && lib.components.size() == 3 && lib.pads.size() == 20 && titled(L"74HC00  (4/4)") && titled(L"LM317") &&
+                          in && adj && std::fabs((adj->x - in->x) - 60.5f * 0.254f) < 0.01f && std::fabs((in->y - adj->y) - 50.0f * 0.254f) < 0.01f,
+                      L"Stage15.Eda.AltiumSchLib_BinaryPinsAllPartsAndFractions",
+                      L"parts=" + std::to_wstring(lib.components.size()) + L" pins=" + std::to_wstring(lib.pads.size()));
+        }
+
         assertEdaRejected(L"Stage15.Eda.SigrokAltium.RejectGarbageSr",
                           writeEdaText(L"bad.sr", "PK\x03\x04CORRUPT_NOT_A_VALID_SIGROK_ZIP"));
         assertEdaRejected(L"Stage15.Eda.SigrokAltium.RejectGarbagePcbLib",

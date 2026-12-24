@@ -3979,7 +3979,7 @@ void RunFormatTestsEda(TestCounter& tc) {
     }
 
     // ------------------------------------------------------------------------
-    // 23. Altium .SchLib Binary Pins (flags=1, 0x02) + Polyline-Only Symbol Body
+    // 23. Altium .SchLib binary pins (blocks marked 1, record type 2) + polyline-only symbol body
     // ------------------------------------------------------------------------
     {
         auto hasLabelSubstr = [](const ParsedEdaBoard& b, std::wstring_view sub) -> bool {
@@ -3993,9 +3993,11 @@ void RunFormatTestsEda(TestCounter& tc) {
                                      uint8_t pinCong, const std::string& name, const std::string& desig,
                                      const std::string& desc = "") {
             std::vector<uint8_t> pay;
-            pay.push_back(0x02u); // Binary Pin record type
-            pay.insert(pay.end(), { 0u, 1u, 0u, 0u }); // ownerPartId = 1
-            pay.insert(pay.end(), { 0u, 0u, 0u, 0u }); // inner/outer edge symbols
+            AppendU32LE(pay, 2u);           // record type: pin
+            pay.push_back(0u);
+            AppendU16LE(pay, 1u);           // ownerPartId
+            pay.push_back(0u);              // display mode
+            pay.insert(pay.end(), { 0u, 0u, 0u, 0u }); // symbols at the inner edge, outer edge, inside, outside
             pay.push_back(static_cast<uint8_t>(desc.size()));
             pay.insert(pay.end(), desc.begin(), desc.end());
             pay.push_back(0u); // formalType
@@ -4021,9 +4023,9 @@ void RunFormatTestsEda(TestCounter& tc) {
         // Polyline diode triangle (3 edges) + cathode bar line (1 edge) — NO RECORD=14 rectangle!
         AppendAltiumLenBlock(symData, "|RECORD=6|OWNERINDEX=0|OWNERPARTID=1|LOCATIONCOUNT=4|X1=-10|Y1=-10|X2=-10|Y2=10|X3=10|Y3=0|X4=-10|Y4=-10|");
         AppendAltiumLenBlock(symData, "|RECORD=13|OWNERINDEX=0|OWNERPARTID=1|LOCATION.X=10|LOCATION.Y=-10|CORNER.X=10|CORNER.Y=10|");
-        // Two binary pins (flags == 1, record == 0x02): ANODE (180 deg left, showName|showDesig=0x0E) & CATHODE (0 deg right, 0x0C)
-        appendAltiumBinPin(symData, -10, 0, 20, 0x0Eu, "ANODE",   "1", "Schottky Anode");
-        appendAltiumBinPin(symData,  10, 0, 20, 0x0Cu, "CATHODE", "2", "Schottky Cathode");
+        // Two binary pins (flags == 1, record == 0x02): ANODE (180 deg left, name and number shown = 0x08 | 0x10) & CATHODE (0 deg right)
+        appendAltiumBinPin(symData, -10, 0, 20, 0x1Au, "ANODE",   "1", "Schottky Anode");
+        appendAltiumBinPin(symData,  10, 0, 20, 0x18u, "CATHODE", "2", "Schottky Cathode");
 
         std::vector<uint8_t> fh;
         AppendAltiumLenBlock(fh, "|HEADER=Protel for Windows - Schematic Library Editor Binary File Version 5.0|COMPCOUNT=1|LIBREF0=BAT54S|");

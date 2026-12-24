@@ -561,6 +561,19 @@ inline double Width(std::wstring_view text, double gap) {
     return text.empty() ? 0.0 : std::max(0.0, x - gap);
 }
 
+// Text on the paper of a schematic is set as wide as common outline fonts
+inline constexpr double kSheetGap = 4.0, kSheetWide = 0.9;
+
+// Its length for capitals of this height; letters the font lacks count as square ones
+inline double SheetWidth(std::wstring_view text, double height) {
+    double x = 0.0;
+    for (const wchar_t c : text) {
+        const Glyph* g = Find(c);
+        x += (g ? g->width * 0.5 : kCapital) + kSheetGap;
+    }
+    return text.empty() ? 0.0 : std::max(0.0, x - kSheetGap) * kSheetWide * height / kCapital;
+}
+
 // line(x1, y1, x2, y2) for every line of the text, which begins at (0, 0) and runs to the right
 template <typename Line>
 inline void Draw(std::wstring_view text, double gap, Line&& line) {

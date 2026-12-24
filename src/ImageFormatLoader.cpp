@@ -492,6 +492,23 @@ try {
     return page == 0 && DecodeImageMemory(data, size, extLower, maxDimension, outInfo);
 } E2_READER_CATCH(L"Image reader", extLower, { outInfo = ExtendedImageInfo(); outPages = 1; return false; })
 
+bool ImageFormatLoader::DecodeEmbeddedPicture(
+    const uint8_t* data,
+    size_t size,
+    const std::wstring& extLower,
+    uint32_t maxDimension,
+    ExtendedImageInfo& outInfo)
+{
+    if (DecodeImageMemory(data, size, extLower, maxDimension, outInfo)) return true;
+    outInfo = {};
+    try {
+        return Formats::DetailLayeredAndHdrImg::DecodeEmbeddedWicBuffer(data, size, L"Picture", outInfo);
+    } catch (const std::exception&) {
+        outInfo = {};
+        return false;
+    }
+}
+
 bool ImageFormatLoader::DecodeImageFile(
     const std::wstring& fullPath,
     uint32_t maxDimension,

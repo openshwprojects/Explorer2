@@ -59,6 +59,14 @@ public:
         uint32_t maxDimension,
         ExtendedImageInfo& outInfo);
 
+    // A picture inside another document: every format above, and what Windows itself reads (.bmp, .jpg, .png, .gif).
+    static bool DecodeEmbeddedPicture(
+        const uint8_t* data,
+        size_t size,
+        const std::wstring& extLower,
+        uint32_t maxDimension,
+        ExtendedImageInfo& outInfo);
+
     static bool TryDecodeConsoleOrGameImage(
         const uint8_t* data,
         size_t size,

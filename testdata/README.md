@@ -93,6 +93,8 @@ Group 4 with the bits of each byte reversed, Group 3 with two-dimensional rows a
 a drawing wider than 16,384 dots, and three pages packed in three ways. The checksums in the tests come from libtiff's own
 decoder. `images/cals_drawing_turned.cal` holds a fax Group 4 picture packed by libtiff under a CALS header written by a script.
 `eda/autocad_drawing_sheet.dxf` was written by a script: lines, line types, text, hatches, dimensions and blocks.
+`eda/altium_sheet_colours.schdoc` and `eda/altium_binary_pins.schlib` were written by a script from public descriptions of
+the format, not by Altium Designer: a sheet with every kind of record, and a library with pins in the binary form.
 `cad/autocad_solids_walls_blocks.dxf` too: walls, meshes, nested blocks and the two ACIS samples as solids.
 `images/coreldraw*_shapes.cdr` were written by a script from the description of the format in libcdr, not by CorelDRAW.
 

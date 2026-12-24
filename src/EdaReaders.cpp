@@ -8,12 +8,14 @@
 #include "ZipDeflate.h"
 #include "Ole2Compound.h"
 #include "ByteIO.h"
+#include "ImageFormatLoader.h"
 #include "formats/common/StrokeFont.h"
 
 #ifndef _WIN32
 #include <dirent.h>
 #endif
 
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -349,7 +351,7 @@ bool InspectEdaFile(const std::wstring& fullPath, ParsedEdaBoard& outBoard) try 
             okMod = DispatchEdaCanAscFallback(ext, raw.data(), raw.size(), outBoard);
         }
         if (okMod) {
-            FinalizeBoardBounds(outBoard);
+            if (!outBoard.ground) FinalizeBoardBounds(outBoard);
             outBoard.valid = true;
             return true;
         }

@@ -1237,19 +1237,6 @@ inline int GetKvInt(const KvMap& kv, const char* keyLower, int defVal = 0) {
     return (it != kv.end() && !it->second.empty()) ? std::atoi(it->second.c_str()) : defVal;
 }
 
-// Altium SchDoc: 1 DXP unit = 10 mils = 0.254 mm; _FRAC is 1/100,000 of a DXP unit
-inline float GetSchCoordMm(const KvMap& kv, const std::string& baseKeyLower, float defMm = 0.0f) {
-    auto it = kv.find(baseKeyLower);
-    if (it == kv.end() || it->second.empty()) return defMm;
-    double v = std::strtod(it->second.c_str(), nullptr);
-    auto itFrac = kv.find(baseKeyLower + "_frac");
-    if (itFrac != kv.end() && !itFrac->second.empty()) {
-        double frac = std::strtod(itFrac->second.c_str(), nullptr) / 100000.0;
-        v += (v < 0.0) ? - std::fabs(frac) : std::fabs(frac);
-    }
-    return static_cast<float>(v * 0.254);
-}
-
 // Altium PcbDoc ASCII coordinate string: "1250mil", "25.4mm", or internal units (1e4 = 1 mil = 0.0254 mm)
 inline float ParsePcbCoordStrMm(const std::string& s, float defMm = 0.0f) {
     if (s.empty()) return defMm;
@@ -1292,8 +1279,7 @@ inline EdaLayerId MapAltiumPcbLayerStr(const std::string& s) {
 inline void WalkLengthPrefixedBlocks(
     const std::vector<uint8_t>& stream,
     std::vector<KvMap>& outRecords,
-    bool onlyWithRecordKey,
-    bool decodeBinarySchPins = false)
+    bool onlyWithRecordKey)
 {
     size_t pos = 0;
     while (pos + 4 <= stream.size() && outRecords.size() < 32000) {
@@ -1308,52 +1294,6 @@ inline void WalkLengthPrefixedBlocks(
             if (!onlyWithRecordKey || DetailSiliconAndBusEda::ContainsAsciiI(sv, "RECORD=")) {
                 KvMap kv = ParsePipeRecord(sv);
                 if (!kv.empty()) outRecords.push_back(std::move(kv));
-            }
-        } else if (flags == 1 && decodeBinarySchPins && len >= 22 && stream[pos] == 0x02) {
-            // Altium .SchLib / .SchDoc binary pin record (record type 0x02)
-            const uint8_t* p = stream.data() + pos;
-            size_t descLen = p[9];
-            size_t base = 10u + descLen;
-            if (base + 9u <= len) {
-                uint8_t pinCong = p[base + 2u];
-                int16_t pinLenDxp = ::Explorer2::ByteIO::RdI16LE(p + base + 3u);
-                int16_t locXDxp   = ::Explorer2::ByteIO::RdI16LE(p + base + 5u);
-                int16_t locYDxp   = ::Explorer2::ByteIO::RdI16LE(p + base + 7u);
-
-                std::string pinName, pinDesig;
-                if (base + 14u <= len) {
-                    size_t nameLen = p[base + 13u];
-                    if (base + 14u + nameLen <= len) {
-                        pinName.assign(reinterpret_cast<const char*>(p + base + 14u), nameLen);
-                        size_t desigPos = base + 14u + nameLen;
-                        if (desigPos < len) {
-                            size_t desigLen = p[desigPos];
-                            if (desigPos + 1u + desigLen <= len) {
-                                pinDesig.assign(reinterpret_cast<const char*>(p + desigPos + 1u), desigLen);
-                            }
-                        }
-                    }
-                }
-
-                KvMap kv;
-                kv["record"] = "2";
-                kv["isbinarypin"] = "1";
-                kv["pinconglomerate"] = std::to_string(static_cast<int>(pinCong));
-                kv["pinlength"] = std::to_string(static_cast<int>(pinLenDxp));
-                kv["location.x"] = std::to_string(static_cast<int>(locXDxp));
-                kv["location.y"] = std::to_string(static_cast<int>(locYDxp));
-                if (!pinName.empty()) kv["name"] = std::move(pinName);
-                if (!pinDesig.empty()) kv["designator"] = std::move(pinDesig);
-
-                uint16_t partId = ::Explorer2::ByteIO::RdU16LE(p + 2u);
-                if (partId >= 1u && partId <= 64u) {
-                    kv["ownerpartid"] = std::to_string(static_cast<int>(partId));
-                }
-                int32_t rawOwner = DetailSiliconAndBusEda::RdI32LE(p + 1u);
-                if (rawOwner >= 0 && rawOwner < 32000 && p[3] == 0 && p[4] == 0) {
-                    kv["binownerraw"] = std::to_string(rawOwner);
-                }
-                outRecords.push_back(std::move(kv));
             }
         }
         pos += len;

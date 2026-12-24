@@ -70,6 +70,7 @@ private:
         const ParsedEdaBoard& board,
         Lang lang);
 
+    void DropPictures();
     void DrawDrawing(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmtSmall, const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board);
     static float DrawingScale(const D2D1_RECT_F& canvasR, const ParsedEdaBoard& board);
 
@@ -103,6 +104,8 @@ private:
 
     HWND m_notifyHwnd = nullptr;
     ID2D1Factory* m_d2dFactory = nullptr;
+    std::vector<ID2D1Bitmap*> m_pictures;              // m_board.images on m_pictureTarget
+    ID2D1RenderTarget* m_pictureTarget = nullptr;
     IDWriteTextFormat* m_fmtSmallTrim = nullptr;
     std::wstring m_lineScratch;
 

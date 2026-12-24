@@ -101,6 +101,17 @@ struct EdaTextLabel {
     std::wstring text;
     uint32_t color = 0;
     bool drawn = false; // its letters are among the traces already
+    float height = 0.0f; // of its capitals, in board units, with (x, y) on the base line; 0: a small text of one size
+    float angle = 0.0f; // degrees, counter-clockwise
+    uint8_t align = 0; // (x, y) is at the text's 0: beginning, 1: middle, 2: end
+    bool bold = false;
+};
+
+// A picture of a drawing, e.g. the logo in a title block
+struct EdaImagePrim {
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f; // bottom left, top right
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> bgra; // premultiplied, top row first
 };
 
 struct EdaComponent3D {
@@ -129,12 +140,14 @@ struct ParsedEdaBoard {
     std::vector<EdaViaPrim> vias;
     std::vector<EdaTextLabel> labels;
     std::vector<EdaFillPrim> fills;
+    std::vector<EdaImagePrim> images;
     std::vector<EdaComponent3D> components;
 
     float minX = -25.0f, minY = -20.0f;
     float maxX = 25.0f,  maxY = 20.0f;
     size_t netCount = 0;
     const wchar_t* unit = L"mm"; // of the coordinates; empty when a drawing does not say
+    uint32_t ground = 0; // 0xFFRRGGBB: a drawing on paper with this colour around it; its bounds are those the reader set
 };
 
 } // namespace Explorer2
