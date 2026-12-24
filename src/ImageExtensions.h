@@ -48,6 +48,7 @@ inline bool IsExtendedImageExt(std::wstring_view extLower) {
            extLower == L".ies" || extLower == L".ttf" || extLower == L".ttc" || extLower == L".otf" || extLower == L".woff" || extLower == L".woff2" ||
            extLower == L".cr2" || extLower == L".cr3" || extLower == L".nef" || extLower == L".arw" ||
            extLower == L".dng" || extLower == L".raf" || extLower == L".orf" || extLower == L".rw2" ||
+           extLower == L".nrw" || extLower == L".rwl" || // Nikon Coolpix and Leica: a NEF and an RW2 by another name
            extLower == L".pef" || extLower == L".eps" || extLower == L".ai"  || extLower == L".cdr" ||
            extLower == L".afphoto" || extLower == L".afdesign" || extLower == L".afpub" ||
            extLower == L".emf" || extLower == L".wmf" || extLower == L".emz" || extLower == L".wmz" || extLower == L".cgm" ||

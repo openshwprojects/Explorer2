@@ -428,7 +428,7 @@ try {
         ok = Formats::DecodeCanonCr2(data, size, outInfo);
     } else if (extLower == L".cr3") {
         ok = Formats::DecodeCanonCr3(data, size, outInfo);
-    } else if (extLower == L".nef") {
+    } else if (extLower == L".nef" || extLower == L".nrw") {
         ok = Formats::DecodeNikonNef(data, size, outInfo);
     } else if (extLower == L".arw") {
         ok = Formats::DecodeSonyArw(data, size, outInfo);
@@ -438,7 +438,7 @@ try {
         ok = Formats::DecodeFujifilmRaf(data, size, outInfo);
     } else if (extLower == L".orf") {
         ok = Formats::DecodeOlympusOrf(data, size, outInfo);
-    } else if (extLower == L".rw2") {
+    } else if (extLower == L".rw2" || extLower == L".rwl") {
         ok = Formats::DecodePanasonicRw2(data, size, outInfo);
     } else if (extLower == L".pef") {
         ok = Formats::DecodePentaxPef(data, size, outInfo);

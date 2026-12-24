@@ -1415,6 +1415,17 @@ void RunFormatTestsImagesStudioRaw(TestCounter& tc) {
             tc.Record(worst <= 4, (std::wstring(L"Stage15.Images.CameraRaw_Colours.") + file).c_str(), L"worst difference " + std::to_wstring(worst));
         }
         {
+            // The same formats under the names other cameras give them
+            const struct { const wchar_t *file, *ext; } kNames[] = { { L"nikon_packed_14bit.nef", L".nrw" }, { L"panasonic_12bit_blocks.rw2", L".rwl" } };
+            for (const auto& c : kNames) {
+                std::vector<uint8_t> bytes;
+                PathUtils::ReadFileBytes(rawDir + L"\\" + c.file, 1024 * 1024, bytes);
+                ExtendedImageInfo info;
+                const bool ok = ImageFormatLoader::DecodeImageMemory(bytes.data(), bytes.size(), c.ext, 0, info) && info.width == 96 && info.height == 64;
+                tc.Record(ok && ImageFormatLoader::IsExtendedImageExtension(c.ext), (std::wstring(L"Stage15.Images.CameraRaw_OtherName") + c.ext).c_str());
+            }
+        }
+        {
             // A cut ARW 1 must not become a picture with a black part
             std::vector<uint8_t> cut;
             PathUtils::ReadFileBytes(rawDir + L"\\sony_arw1_huffman.arw", 1024 * 1024, cut);
